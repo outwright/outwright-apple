@@ -6,7 +6,7 @@ import SwiftUI
 /// An OAuth account's sign-in: offered again, by its provider, once it is gone.
 extension AccountSettingsView {
     @ViewBuilder var providerSignInSection: some View {
-        if app.needsSignInAgain(account.id), let provider = app.provider(of: account) {
+        if app.setup.needsSignInAgain(account.id), let provider = app.setup.provider(of: account) {
             Section {
                 SignInAgainButton(app: app, account: account)
             } header: {

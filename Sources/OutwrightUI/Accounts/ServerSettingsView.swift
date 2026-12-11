@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// An account's servers: where its mail comes and goes, and the CardDAV and CalDAV addresses, which
@@ -9,62 +9,62 @@ import SwiftUI
 /// and Back ask; no swipe leaves without the answer).
 struct ServerSettingsView: View {
     let app: AppModel
-    let account: Account
-    @State private var cardDAV: String
-    @State private var calDAV: String
-    @State private var unsentContacts = 0
-    @State private var unsentEvents = 0
-    @State private var isConfirmingCardDAVOff = false
-    @State private var isConfirmingCalDAVOff = false
-    /// The owner pressed Back with an address blanked: a yes leaves the screen too.
-    @State private var isLeavingAfterAnswer = false
-    @State private var notSaved = false
+    let account: EngineAccount
+    /// Told whether this screen holds the sheet, for the screen it was pushed from, whose own
+    /// `interactiveDismissDisabled` would otherwise decide for the sheet.
+    @Binding var holdsSheet: Bool
+    @State private var model: ServerSettingsModel
     @Environment(\.dismiss) private var dismiss
 
-    init(app: AppModel, account: Account) {
+    init(app: AppModel, account: EngineAccount, holdsSheet: Binding<Bool>) {
         self.app = app
         self.account = account
-        let stored = app.accounts.first { $0.id == account.id } ?? account
-        _cardDAV = State(initialValue: stored.cardDAV ?? "")
-        _calDAV = State(initialValue: stored.calDAV ?? "")
+        _holdsSheet = holdsSheet
+        _model = State(initialValue: ServerSettingsModel(app: app, account: account))
     }
 
-    /// The account as stored now: a lookup or a switch changes the addresses behind this screen.
-    private var stored: Account {
-        app.accounts.first { $0.id == account.id } ?? account
-    }
+    private var stored: EngineAccountDetails? { model.stored }
 
     var body: some View {
         Form {
             Section {
                 LabeledContent {
-                    Text(verbatim: "\(account.imap.host):\(account.imap.port)")
+                    Text(verbatim: stored.map { "\($0.imap.host):\($0.imap.port)" } ?? "")
                 } label: {
                     Text(ui: "Incoming mail (IMAP)")
                 }
                 LabeledContent {
-                    Text(verbatim: "\(account.smtp.host):\(account.smtp.port)")
+                    Text(verbatim: stored.map { "\($0.smtp.host):\($0.smtp.port)" } ?? "")
                 } label: {
                     Text(ui: "Outgoing mail (SMTP)")
+                }
+                if model.showsUseJMAP {
+                    Toggle(isOn: Binding(
+                        get: { model.useJMAP },
+                        set: { value in model.chooseUseJMAP(value) }
+                    )) {
+                        Text(ui: "Use JMAP")
+                    }
+                        .accessibilityIdentifier("account.useJMAP")
                 }
             } header: {
                 Text(ui: "Mail")
             }
-            if account.contactsVia == .cardDAV, !stored.cardDAVOff {
+            if stored?.contacts.via == "cardDAV", stored?.contacts.isOff == false {
                 Section {
-                    TextField(text: $cardDAV) { Text(ui: "CardDAV address") }
+                    TextField(text: $model.cardDAV) { Text(ui: "CardDAV address") }
                         .emailEntry()
-                        .onSubmit { saveCardDAV() }
+                        .onSubmit { Task { await model.saveCardDAV() } }
                         .accessibilityIdentifier("account.cardDAV")
                 } header: {
                     Text(ui: "Contacts")
                 }
             }
-            if account.calendarVia == .calDAV, !stored.calDAVOff {
+            if stored?.calendars.via == "calDAV", stored?.calendars.isOff == false {
                 Section {
-                    TextField(text: $calDAV) { Text(ui: "CalDAV address") }
+                    TextField(text: $model.calDAV) { Text(ui: "CalDAV address") }
                         .emailEntry()
-                        .onSubmit { saveCalDAV() }
+                        .onSubmit { Task { await model.saveCalDAV() } }
                         .accessibilityIdentifier("account.calDAV")
                 } header: {
                     Text(ui: "Calendar")
@@ -74,139 +74,65 @@ struct ServerSettingsView: View {
         .navigationTitle(Text(ui: "Server settings"))
         .inlineNavigationTitle()
         // The hidden back button also stops the edge swipe; the Settings sheet is held the same way.
-        .navigationBarBackButtonHidden(isBlanking)
-        .interactiveDismissDisabled(isBlanking)
+        .navigationBarBackButtonHidden(model.isBlanking)
+        .interactiveDismissDisabled(model.isBlanking)
+        .holdsPageSheet(model.isBlanking)
+        .onChange(of: model.isBlanking, initial: true) { _, blanking in holdsSheet = blanking }
+        .onDisappear { holdsSheet = false }
         .toolbar {
-            if isBlanking {
+            if model.isBlanking {
                 ToolbarItem(placement: .navigation) {
-                    Button { leave() } label: { Label { Text(ui: "Back") } icon: { Image(systemName: Icons.back) } }
+                    Button { Task { if await model.leave() { dismiss() } } } label: {
+                        Label { Text(ui: "Back") } icon: { Image(systemName: Icons.back) }
+                    }
                         .accessibilityIdentifier("account.back")
                 }
             }
         }
-        .onDisappear {
-            saveCardDAV(leaving: true)
-            saveCalDAV(leaving: true)
+        .keepsOnLeaving {
+            // Waited for at Quit, which saves the screen whether it closes then (a sheet) or not (a window).
+            let model = model
+            app.keepUntilQuit(Task { await model.keepOnLeaving() })
         }
         // The stored address changed (a lookup found one, the switch, a refresh): the field shows it,
         // unless the owner has typed something else, so a field left behind is never saved over it.
-        .onChange(of: stored.cardDAV) { old, new in
-            if cardDAV == (old ?? "") { cardDAV = new ?? "" }
-        }
-        .onChange(of: stored.calDAV) { old, new in
-            if calDAV == (old ?? "") { calDAV = new ?? "" }
-        }
+        .onChange(of: model.storedCardDAV) { old, new in model.storedChanged(.contacts, from: old, to: new) }
+        .onChange(of: model.storedCalDAV) { old, new in model.storedChanged(.calendars, from: old, to: new) }
+        .closesForQuit($model.isConfirmingCardDAVOff)
         .confirmationDialog(
-            Text(ui: "\(unsentContacts) contact changes that haven't reached the server will be lost."),
-            isPresented: $isConfirmingCardDAVOff, titleVisibility: .visible
+            Text(ui: "\(model.unsentContacts) contact changes that haven't reached the server will be lost."),
+            isPresented: $model.isConfirmingCardDAVOff, titleVisibility: .visible
         ) {
             Button(role: .destructive) {
-                saveCardDAV(confirmed: true)
-                if isLeavingAfterAnswer { leaveAfterContacts() }
+                Task { if await model.confirmOff(.contacts) { dismiss() } }
             } label: {
                 Text(ui: "Turn off contacts")
             }
             Button(role: .cancel) {
-                cardDAV = stored.cardDAV ?? ""
-                isLeavingAfterAnswer = false
+                model.cancelOff(.contacts)
             } label: {
                 Text(ui: "Cancel")
             }
         }
+        .closesForQuit($model.isConfirmingCalDAVOff)
         .confirmationDialog(
-            Text(ui: "\(unsentEvents) event changes that haven't reached the server will be lost."),
-            isPresented: $isConfirmingCalDAVOff, titleVisibility: .visible
+            Text(ui: "\(model.unsentEvents) event changes that haven't reached the server will be lost."),
+            isPresented: $model.isConfirmingCalDAVOff, titleVisibility: .visible
         ) {
             Button(role: .destructive) {
-                saveCalDAV(confirmed: true)
-                if isLeavingAfterAnswer { dismiss() }
+                Task { if await model.confirmOff(.calendars) { dismiss() } }
             } label: {
                 Text(ui: "Turn off the calendar")
             }
             Button(role: .cancel) {
-                calDAV = stored.calDAV ?? ""
-                isLeavingAfterAnswer = false
+                model.cancelOff(.calendars)
             } label: {
                 Text(ui: "Cancel")
             }
         }
-        .alert(Text(ui: "The change couldn't be saved on this phone."), isPresented: $notSaved) {
-            Button { notSaved = false } label: { Text(ui: "OK") }
-        }
-    }
-}
-
-extension ServerSettingsView {
-    private var isBlanking: Bool { isBlanking(cardDAV, stored.cardDAV) || isBlanking(calDAV, stored.calDAV) }
-
-    /// The typed address is blank where a stored one is.
-    private func isBlanking(_ typed: String, _ stored: String?) -> Bool {
-        typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !(stored ?? "").isEmpty
-    }
-
-    /// Back with an address blanked: asks as Return does (one question at a time), and leaves once
-    /// answered yes.
-    private func leave() {
-        saveCardDAV()
-        if isConfirmingCardDAVOff {
-            isLeavingAfterAnswer = true
-            return
-        }
-        leaveAfterContacts()
-    }
-
-    /// The contacts settled: the calendar's question if it has one, else away.
-    private func leaveAfterContacts() {
-        saveCalDAV()
-        if isConfirmingCalDAVOff {
-            isLeavingAfterAnswer = true
-        } else {
-            dismiss()
-        }
-    }
-
-    /// Saves the typed CardDAV address when it differs from the stored one. A blank one with unsent
-    /// contact changes is asked about first (Back asks too); leaving any other way keeps it.
-    private func saveCardDAV(confirmed: Bool = false, leaving: Bool = false) {
-        let typed = cardDAV.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard typed != (stored.cardDAV ?? "") else { return }
-        if typed.isEmpty, !confirmed {
-            let count = app.unsentContactChanges(of: account.id)
-            guard count == 0 else {
-                if !leaving {
-                    unsentContacts = count
-                    isConfirmingCardDAVOff = true
-                }
-                return
-            }
-        }
-        do {
-            try app.setCardDAV(typed, for: account.id)
-            Task { await app.refreshContacts(account.id) }
-        } catch {
-            notSaved = true
-        }
-    }
-
-    /// Saves the typed CalDAV address, as `saveCardDAV` does the CardDAV one.
-    private func saveCalDAV(confirmed: Bool = false, leaving: Bool = false) {
-        let typed = calDAV.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard typed != (stored.calDAV ?? "") else { return }
-        if typed.isEmpty, !confirmed {
-            let count = app.unsentEventChanges(of: account.id)
-            guard count == 0 else {
-                if !leaving {
-                    unsentEvents = count
-                    isConfirmingCalDAVOff = true
-                }
-                return
-            }
-        }
-        do {
-            try app.setCalDAV(typed, for: account.id)
-            Task { await app.refreshCalendars(account.id) }
-        } catch {
-            notSaved = true
+        .closesForQuit($model.notSaved)
+        .alert(Text(uiNamingDevice: "The change couldn't be saved on this phone."), isPresented: $model.notSaved) {
+            Button { model.notSaved = false } label: { Text(ui: "OK") }
         }
     }
 }

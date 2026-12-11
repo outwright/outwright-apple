@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// One subscribed calendar: rename, colour, fetch now, remove.
 struct SubscriptionView: View {
     let app: AppModel
-    @State var subscription: CalendarSubscription
+    @State var subscription: CalendarRow
     let changed: () -> Void
     @State private var name: String
     @State private var color: Int?
@@ -16,12 +16,12 @@ struct SubscriptionView: View {
     @State private var failure: SubscriptionAddError?
     @Environment(\.dismiss) private var dismiss
 
-    init(app: AppModel, subscription: CalendarSubscription, changed: @escaping () -> Void) {
+    init(app: AppModel, subscription: CalendarRow, changed: @escaping () -> Void) {
         self.app = app
         _subscription = State(initialValue: subscription)
         self.changed = changed
-        _name = State(initialValue: subscription.calendar.name)
-        _color = State(initialValue: subscription.calendar.color)
+        _name = State(initialValue: subscription.name)
+        _color = State(initialValue: subscription.colorValue)
     }
 
     var body: some View {
@@ -40,7 +40,7 @@ struct SubscriptionView: View {
             }
             Section {
                 LabeledContent {
-                    Text(verbatim: subscription.host)
+                    Text(verbatim: subscription.host ?? "")
                 } label: {
                     Text(ui: "Server")
                 }
@@ -48,8 +48,8 @@ struct SubscriptionView: View {
                 Button {
                     isRefreshing = true
                     Task {
-                        await app.refreshSubscription(subscription.id)
-                        reload()
+                        await app.settings.refreshSubscriptions()
+                        await reload()
                         isRefreshing = false
                     }
                 } label: {
@@ -69,9 +69,10 @@ struct SubscriptionView: View {
                 if let failure { failure.text.foregroundStyle(Theme.delete) }
             }
         }
-        .navigationTitle(Text(verbatim: subscription.calendar.name))
+        .navigationTitle(Text(verbatim: subscription.name))
         .inlineNavigationTitle()
-        .onDisappear { save() }
+        .onDisappear { keepOnLeaving() }
+        .closesForQuit($isConfirmingRemoval)
         .confirmationDialog(
             Text(ui: "Remove this calendar from Outwright? The published calendar stays as it is."),
             isPresented: $isConfirmingRemoval, titleVisibility: .visible
@@ -85,32 +86,44 @@ struct SubscriptionView: View {
     }
 
     private func remove() {
-        do throws(SubscriptionAddError) {
-            try app.removeSubscription(subscription.id)
-            changed()
-            dismiss()
-        } catch {
-            failure = error
+        Task {
+            do throws(SubscriptionAddError) {
+                try await app.settings.removeSubscription(subscription.id)
+                changed()
+                dismiss()
+            } catch {
+                failure = error
+            }
         }
     }
 
     private func save() {
         let title = name.trimmingCharacters(in: .whitespaces)
-        let shade = color ?? subscription.calendar.color
-        let calendar = subscription.calendar
-        guard !title.isEmpty, title != calendar.name || shade != calendar.color else { return }
-        do {
-            try app.updateSubscription(subscription.id, name: title, color: shade)
-            reload()
-            changed()
-        } catch {
-            failure = error
-        }
+        let shade = color ?? subscription.colorValue
+        let calendar = subscription
+        guard !title.isEmpty, title != calendar.name || shade != calendar.colorValue else { return }
+        // Waited for at Quit, which closes the screen and so saves it.
+        app.keepUntilQuit(Task {
+            do throws(SubscriptionAddError) {
+                subscription = try await app.settings.updateSubscription(calendar.id, name: title, color: shade)
+                changed()
+            } catch {
+                failure = error
+            }
+        })
     }
 
-    private func reload() {
-        let held = app.subscriptions()
-        if let fresh = held.first(where: { $0.id == subscription.id }) {
+    /// The page closes: a change not saved yet is kept, and a failure told where the owner now is.
+    private func keepOnLeaving() {
+        let title = name.trimmingCharacters(in: .whitespaces)
+        let shade = color ?? subscription.colorValue
+        guard !title.isEmpty, title != subscription.name || shade != subscription.colorValue else { return }
+        let changed = changed
+        app.settings.keepSubscription(subscription, name: title, color: shade) { changed() }
+    }
+
+    private func reload() async {
+        if let fresh = await app.settings.subscriptions().first(where: { $0.id == subscription.id }) {
             subscription = fresh
         }
     }

@@ -18,6 +18,8 @@ custom_rules:
   no_web_view:
     name: "No web view"
     regex: '\bWKWebView\b'
-    excluded: 'Sources/OutwrightUI/Reading/'
-    message: "A web view is allowed only under Sources/OutwrightUI/Reading/."
+    excluded:
+      - 'Sources/OutwrightUI/Reading/'
+      - 'Sources/OutwrightUI/Compose/Editor/'
+    message: "A web view is allowed only under Sources/OutwrightUI/Reading/ and Sources/OutwrightUI/Compose/Editor/."
     severity: error

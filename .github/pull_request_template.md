@@ -1,4 +1,4 @@
-<!-- Thank you. Read AGENTS.md first; TESTING.md says how this will be tested. -->
+<!-- Thank you. TESTING.md says how this will be tested. -->
 
 What this changes and why:
 

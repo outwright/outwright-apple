@@ -1,16 +1,16 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightMIME
+import OutwrightClient
 import SwiftUI
 
 /// A recipient line: its label, the people added as chips (wrapping onto more lines), and a field for
 /// the next one. A typed address becomes a chip on return, a comma, a semicolon or a space. Backspace
 /// in the empty field selects the last chip, and a second one removes it; Return in the empty field
 /// moves on (`next`).
-struct RecipientField<Field: Hashable, Trailing: View>: View {
+struct RecipientField<Field: Hashable, Trailing: View, Person: RecipientAddress>: View {
     let label: LocalizedStringKey
-    @Binding var addresses: [Address]
+    @Binding var addresses: [Person]
     @Binding var typing: String
     var focus: FocusState<Field?>.Binding
     let field: Field
@@ -21,9 +21,11 @@ struct RecipientField<Field: Hashable, Trailing: View>: View {
     /// Opens a recipient's key (by address) from their chip when it has changed; nil offers nothing.
     var showKey: ((String) -> Void)?
     /// Adds the people typed (leaving out those already on the message); nil appends them here.
-    var add: (([Address]) -> Void)?
+    var add: (([Person]) -> Void)?
     /// Return in the empty field: the next field takes the keyboard; nil does nothing.
     var next: (() -> Void)?
+    /// Addresses dragged onto the line join it (the Mac, from a message's reading pane).
+    var acceptsDrops = false
     @ViewBuilder var trailing: () -> Trailing
     /// The chip backspace selected; a second backspace removes it.
     @State private var selected: Int?
@@ -54,6 +56,12 @@ struct RecipientField<Field: Hashable, Trailing: View>: View {
         .padding(.trailing, 8)
         .frame(minHeight: 50)
         .contentShape(Rectangle())
+        .modifier(AcceptsAddresses(enabled: acceptsDrops) { dropped in
+            let found = RecipientParser.dropped(dropped, as: Person.self)
+            guard !found.isEmpty else { return false }
+            if let add { add(found) } else { addresses += found }
+            return true
+        })
         .onTapGesture { focus.wrappedValue = field }
         .onChange(of: focus.wrappedValue) { _, now in if now != field { selected = nil } }
     }
@@ -77,7 +85,7 @@ struct RecipientField<Field: Hashable, Trailing: View>: View {
         }
     }
 
-    private func chip(_ address: Address, _ index: Int) -> some View {
+    private func chip(_ address: Person, _ index: Int) -> some View {
         Menu {
             Text(address.email)
             if keyState(of: address) == .changed, let showKey {
@@ -98,7 +106,7 @@ struct RecipientField<Field: Hashable, Trailing: View>: View {
                     Image(systemName: symbol)
                         .font(.caption)
                 }
-                Text(address.name ?? address.email)
+                Text(address.chipText)
                     .lineLimit(1)
             }
                 .padding(.horizontal, 10)
@@ -109,7 +117,7 @@ struct RecipientField<Field: Hashable, Trailing: View>: View {
         .accessibilityAddTraits(selected == index ? .isSelected : [])
     }
 
-    private func keyState(of address: Address) -> RecipientKey? {
+    private func keyState(of address: Person) -> RecipientKey? {
         keys[address.email.lowercased()] ?? (keys.isEmpty ? nil : RecipientKey.none)
     }
 
@@ -125,7 +133,7 @@ struct RecipientField<Field: Hashable, Trailing: View>: View {
 
     /// Every address typed or pasted becomes a chip; what isn't one stays in the field.
     private func commit() {
-        let (found, rest) = RecipientParser.split(typing)
+        let (found, rest) = RecipientParser.split(typing, as: Person.self)
         guard !found.isEmpty else { return }
         if let add {
             add(found)
@@ -138,7 +146,7 @@ struct RecipientField<Field: Hashable, Trailing: View>: View {
 
 extension RecipientField where Trailing == EmptyView {
     init(
-        label: LocalizedStringKey, addresses: Binding<[Address]>, typing: Binding<String>,
+        label: LocalizedStringKey, addresses: Binding<[Person]>, typing: Binding<String>,
         focus: FocusState<Field?>.Binding, field: Field, identifierPrefix: String = "compose"
     ) {
         self.init(
@@ -159,5 +167,19 @@ extension View {
         #else
         self.autocorrectionDisabled()
         #endif
+    }
+}
+
+/// Text dropped on a recipient line, read as addresses, where drops are taken.
+private struct AcceptsAddresses: ViewModifier {
+    let enabled: Bool
+    let drop: ([String]) -> Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled {
+            content.dropDestination(for: String.self) { items, _ -> Bool in drop(items) }
+        } else {
+            content
+        }
     }
 }

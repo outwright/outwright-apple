@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
+import OutwrightClient
 
 extension EventEditorModel {
     // MARK: Length and custom repeat
@@ -44,11 +45,32 @@ extension EventEditorModel {
     var customRepeat: CustomRepeat? {
         get {
             guard let rule = savedRule else { return CustomRepeat(start: start, phone: phone) }
-            return CustomRepeat(rule: rule, start: start, phone: phone, zones: series?.zones ?? [:])
+            return CustomRepeat(rule: rule, start: start, phone: phone)
         }
         set {
             guard let newValue else { return }
             rule = newValue.rule(startTime: details.start, start: start, phone: phone)
+            startOnRuleDay()
         }
+    }
+
+    /// Moves the start (and the end with it) forward whole days to the first day a weekly rule's days
+    /// hold, when the start is not one of them, as Outlook lays out such a series: the first
+    /// occurrence is the rule's, never an extra one on the start's own day. It counts from the start
+    /// the owner chose, so changing the days again, or the repeat, puts it back where it belongs.
+    func startOnRuleDay() {
+        let chosen = ruleAnchor ?? start
+        var target = chosen
+        if let rule, rule.freq == .weekly, !rule.byDay.isEmpty, rule.byDay.allSatisfy({ $0.ordinal == 0 }) {
+            let days = Set(rule.byDay.map(\.weekday))
+            target = (0..<7).lazy.compactMap { self.phone.date(byAdding: .day, value: $0, to: chosen) }
+                .first { days.contains(EditorTimes.isoWeekday($0, self.phone)) } ?? chosen
+        }
+        if target != start {
+            movingForRule = true
+            start = target
+            movingForRule = false
+        }
+        ruleAnchor = target == chosen ? nil : chosen
     }
 }

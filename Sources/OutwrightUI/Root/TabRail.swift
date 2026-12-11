@@ -15,15 +15,13 @@ struct TabRail: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            item(.mail, "Mail", Icons.mail)
-            item(.calendar, "Calendar", Icons.calendar)
-            item(.contacts, "Contacts", Icons.contacts)
+            ForEach(app.sections, id: \.self) { item($0) }
             if let drawer {
                 Rectangle().fill(Theme.separator).frame(width: itemSize - 16, height: 1)
                     .padding(.vertical, 8)
                 ScrollView {
                     VStack(spacing: 12) {
-                        AccountBadges(app: app, model: drawer, diameter: badgeDiameter)
+                        AccountBadges(app: app, model: drawer, diameter: badgeDiameter, listFollows: true)
                     }
                     .padding(.vertical, 4)
                 }
@@ -39,7 +37,7 @@ struct TabRail: View {
             }
             .accessibilityLabel(Text(ui: "Help"))
             Button {
-                app.showSettings(account: app.accountInView?.id)
+                app.showSettings(account: app.engineAccountInView?.id)
             } label: {
                 Image(systemName: Icons.settings).frame(width: itemSize, height: itemSize)
             }
@@ -55,12 +53,12 @@ struct TabRail: View {
         .background(Theme.drawerBackground.ignoresSafeArea())
     }
 
-    private func item(_ tab: Tab, _ name: LocalizedStringKey, _ icon: String) -> some View {
+    private func item(_ tab: Tab) -> some View {
         let isSelected = app.selectedTab == tab
         return Button {
             app.selectedTab = tab
         } label: {
-            ModuleLabel(name, systemImage: icon)
+            ModuleLabel(tab.name, systemImage: tab.icon)
                 .labelStyle(.iconOnly)
                 .foregroundStyle(isSelected ? Theme.accent : Color.primary)
                 .frame(width: itemSize, height: itemSize)
@@ -71,5 +69,25 @@ struct TabRail: View {
         }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("tab.\(tab)")
+    }
+}
+
+extension Tab {
+    /// The section's name, as its tab says it.
+    var name: LocalizedStringKey {
+        switch self {
+        case .mail: "Mail"
+        case .calendar: "Calendar"
+        case .contacts: "Contacts"
+        }
+    }
+
+    /// The section's icon.
+    var icon: String {
+        switch self {
+        case .mail: Icons.mail
+        case .calendar: Icons.calendar
+        case .contacts: Icons.contacts
+        }
     }
 }

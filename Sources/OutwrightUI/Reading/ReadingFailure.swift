@@ -24,8 +24,10 @@ enum ReadingFailure {
     }
 
     /// The page's process ended (hostile HTML can bring it down). Before anything showed, the text
-    /// stands in; a body already read loads again once, and a second end falls back.
-    static func afterTermination(shown: Bool, reloaded: Bool) -> Step {
-        shown && !reloaded ? .reload : .showText
+    /// stands in; a body already read loads again once, and a second end falls back. A view made
+    /// ahead (`SpareWebViews`) may have lost its process before it was taken, its notice coming only
+    /// now: its page loads again once too.
+    static func afterTermination(shown: Bool, reloaded: Bool, fromSpare: Bool = false) -> Step {
+        (shown || fromSpare) && !reloaded ? .reload : .showText
     }
 }

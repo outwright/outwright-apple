@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
 import SwiftUI
 
 /// The header every tab has: the account avatar that opens the drawer, the title in large type, a
@@ -99,17 +98,28 @@ struct TabHeader<Trailing: View, Below: View>: View {
 /// every account's. A tap goes where the item is put right.
 struct AttentionBanners: View {
     let app: AppModel
+    /// The page open for an item that explains itself; it stays open while the item changes or goes.
+    @State private var explanation: AnyView?
 
     var body: some View {
+        // The sheet hangs on a view that stays, never on a banner, which goes once its item is put right.
+        VStack(spacing: 0) {
+            banners
+        }
+        .explanation($explanation)
+    }
+
+    @ViewBuilder private var banners: some View {
         ForEach(app.attentionInView, id: \.self) { item in
             ProblemBanner(
-                text: "\(name(item.account)): \(item.text)", onTap: { app.act(on: item) },
-                tapHint: hint(item.action),
+                text: "\(name(item.account)): \(item.text)",
+                onTap: { tapped(item) },
+                tapHint: hint(item),
                 accessory: {
                     if item.action == .signInAgain {
                         if app.isSigningIn(item.account) {
                             ProgressView()
-                        } else if let account = app.accounts.first(where: { $0.id == item.account }) {
+                        } else if let account = app.engineAccounts.first(where: { $0.id == item.account }) {
                             SignInAgainButton(app: app, account: account)
                         }
                     }
@@ -117,17 +127,39 @@ struct AttentionBanners: View {
         }
     }
 
-    private func name(_ id: AccountID) -> String {
-        app.accounts.first { $0.id == id }?.displayName ?? ""
+    /// An item that explains itself opens its page here; any other goes where it is put right.
+    private func tapped(_ item: AttentionItem) {
+        if item.action == .explain {
+            explanation = app.explanation(of: item)
+        } else {
+            app.act(on: item)
+        }
     }
 
-    private func hint(_ action: AttentionItem.Action) -> Text {
-        switch action {
+    private func name(_ id: String) -> String {
+        app.engineAccounts.first { $0.id == id }?.name ?? ""
+    }
+
+    private func hint(_ item: AttentionItem) -> Text {
+        switch item.action {
         case .drafts: Text(ui: "Opens the account's Drafts")
         case .signInAgain: Text(ui: "Signs in again")
+        case .accountSettings where item.address != nil: Text(ui: "Opens the address's settings")
         case .accountSettings: Text(ui: "Opens the account's settings")
         case .dismiss: Text(ui: "Dismisses this")
+        case .explain: Text(ui: "Explains what to do")
         }
+    }
+}
+
+extension View {
+    /// The page of an item that explains itself, made once when it was tapped, as a sheet while it is set.
+    func explanation(_ page: Binding<AnyView?>) -> some View {
+        let isOpen = Binding(get: { page.wrappedValue != nil }, set: { if !$0 { page.wrappedValue = nil } })
+        return closesForQuit(isOpen)
+            .sheet(isPresented: isOpen) {
+                if let shown = page.wrappedValue { shown.sheetSize(.form) }
+            }
     }
 }
 

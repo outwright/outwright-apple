@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
-import OutwrightStore
+import OutwrightClient
 import Testing
 
 @testable import OutwrightUI
@@ -14,108 +13,143 @@ import Testing
         try #require(UserDefaults(suiteName: "selection-\(UUID().uuidString)"))
     }
 
-    /// Three messages, newest first in the list: `first`, `middle`, `last`.
+    /// Three messages, newest first in the list: `first`, `middle`, `last`; `middle` unread.
     private struct Three {
-        var box: Mailbox
-        let account: Account
-        let first: MessageID
-        let middle: MessageID
-        let last: MessageID
+        let world: MailWorld
+        let account: String
+        let first: String
+        let middle: String
+        let last: String
 
-        init() throws {
-            var box = try Mailbox()
-            account = try box.addAccount("anna@example.org")
-            last = try box.add(account, uid: 1, date: Date(timeIntervalSince1970: 1_800_000_000), read: true)
-            middle = try box.add(account, uid: 2, date: Date(timeIntervalSince1970: 1_800_000_060))
-            first = try box.add(account, uid: 3, date: Date(timeIntervalSince1970: 1_800_000_120), read: true)
-            self.box = box
+        @MainActor init() async throws {
+            var ids: [String] = []
+            var account = ""
+            world = try await MailWorld.make { mail in
+                account = await mail.addAccount("anna@example.org")
+                ids.append(await mail.add(account, unread: false))
+                ids.append(await mail.add(account))
+                ids.append(await mail.add(account, unread: false))
+            }
+            self.account = account
+            (last, middle, first) = (ids[0], ids[1], ids[2])
         }
     }
 
-    @Test func deletingTheSelectedMessageSelectsTheNext() throws {
-        let three = try Three()
-        let model = InboxModel(store: three.box.store, scope: .allAccounts, defaults: try defaults())
+    private func model(_ three: Three) async throws -> InboxModel {
+        let model = InboxModel(app: three.world.app, scope: .allAccounts, defaults: try defaults())
+        await model.settled()
+        return model
+    }
+
+    @Test func deletingTheSelectedMessageSelectsTheNext() async throws {
+        let three = try await Three()
+        let model = try await model(three)
         model.selected = three.middle
         model.swipe(.trailing, on: three.middle)
+        await model.settled()
         #expect(model.selected == three.last)
     }
 
-    @Test func deletingTheLastSelectsThePrevious() throws {
-        let three = try Three()
-        let model = InboxModel(store: three.box.store, scope: .allAccounts, defaults: try defaults())
+    @Test func deletingTheLastSelectsThePrevious() async throws {
+        let three = try await Three()
+        let model = try await model(three)
         model.selected = three.last
         model.swipe(.trailing, on: three.last)
+        await model.settled()
         #expect(model.selected == three.middle)
     }
 
     @Test func selectAllThenArchiveMovesEveryRow() async throws {
-        var three = try Three()
-        let bert = try three.box.addAccount("bert@example.org")
-        let fourth = try three.box.add(bert, uid: 1)
-        let model = InboxModel(store: three.box.store, scope: .allAccounts, defaults: try defaults())
+        let three = try await Three()
+        let bert = await three.world.mail.addAccount("bert@example.org")
+        let fourth = await three.world.mail.add(bert)
+        let model = try await model(three)
         model.beginSelecting(three.middle)
         #expect(model.selection == [three.middle])
         model.selectAll()
         #expect(model.selection == [three.first, three.middle, three.last, fourth])
         model.archiveSelected()
+        await model.settled()
         #expect(model.selection.isEmpty)
         #expect(model.sections.isEmpty)
         await model.pending.commit()
+        let mail = three.world.mail
         for id in [three.first, three.middle, three.last] {
-            #expect(try three.box.store.message(id)?.folderID == three.box.folder(three.account, .archive).id)
+            #expect(await mail.message(id)?.folder == mail.folder(three.account, .archive))
         }
-        #expect(try three.box.store.message(fourth)?.folderID == three.box.folder(bert, .archive).id)
+        #expect(await mail.message(fourth)?.folder == mail.folder(bert, .archive))
     }
 
-    @Test func aFilterThatHidesTheSelectionMovesIt() throws {
-        let three = try Three()
-        let model = InboxModel(store: three.box.store, scope: .allAccounts)
+    @Test func reportingTheSelectionAsPhishingMovesItToJunk() async throws {
+        let three = try await Three()
+        let model = try await model(three)
+        model.beginSelecting(three.middle)
+        model.reportSelected(.phishing)
+        await model.settled()
+        #expect(model.selection.isEmpty)
+        #expect(!model.isSelecting)
+        await model.pending.commit()
+        let sent = try #require(await three.world.commands("mail.report").last)
+        #expect(sent.params["phishing"] == "yes")
+        #expect(await three.world.mail.message(three.middle)?.folder == three.world.mail.folder(three.account, .junk))
+    }
+
+    @Test func aFilterThatHidesTheSelectionMovesIt() async throws {
+        let three = try await Three()
+        let model = try await model(three)
         model.selected = three.first
         model.filter = .unread
+        await model.settled()
         #expect(model.selected == three.middle)
     }
 
-    @Test func changingScopeClearsTheSelection() throws {
-        let three = try Three()
-        let model = InboxModel(store: three.box.store, scope: .allAccounts)
+    @Test func changingScopeClearsTheSelection() async throws {
+        let three = try await Three()
+        let model = try await model(three)
         model.selected = three.first
-        model.scope = .folder(try three.box.folder(three.account, .inbox).id)
+        model.scope = .folder(await three.world.mail.folder(three.account, .inbox))
         #expect(model.selected == nil)
     }
 
-    @Test func readingUnderTheUnreadFilterKeepsTheMessageShown() throws {
-        let three = try Three()
-        _ = try three.box.store.apply(.setRead(three.first, false))
-        _ = try three.box.store.apply(.setRead(three.last, false))
-        let model = InboxModel(store: three.box.store, scope: .allAccounts)
+    @Test func readingUnderTheUnreadFilterKeepsTheMessageShown() async throws {
+        let three = try await Three()
+        await three.world.mail.setUnread(three.first, true)
+        let model = try await model(three)
         model.filter = .unread
+        await model.settled()
         model.selected = three.first
         // Opening it marks it read: it stays in the list and selected, and nothing else is opened.
-        _ = try three.box.store.apply(.setRead(three.first, true))
+        await three.world.mail.setUnread(three.first, false)
         model.reload()
+        await model.settled()
         #expect(model.selected == three.first)
         #expect(model.shows(three.first))
     }
 
-    @Test func aReplyInTheOpenConversationKeepsIt() throws {
-        var box = try Mailbox()
-        let account = try box.addAccount("anna@example.org")
-        let other = try box.add(account, uid: 1, thread: "b", date: Date(timeIntervalSince1970: 1_800_000_000))
-        let open = try box.add(account, uid: 2, thread: "a", date: Date(timeIntervalSince1970: 1_800_000_060))
-        let model = InboxModel(store: box.store, scope: .allAccounts)
+    @Test func aReplyInTheOpenConversationKeepsIt() async throws {
+        var account = ""
+        var open = ""
+        let world = try await MailWorld.make { mail in
+            account = await mail.addAccount("anna@example.org")
+            await mail.add(account, thread: "b")
+            open = await mail.add(account, thread: "a")
+        }
+        let model = InboxModel(app: world.app, scope: .allAccounts, defaults: try defaults())
+        await model.settled()
         model.selected = open
-        let reply = try box.add(account, uid: 3, thread: "a", date: Date(timeIntervalSince1970: 1_800_000_120))
+        let reply = await world.mail.add(account, thread: "a")
         model.reload()
+        await model.settled()
         #expect(model.selected == reply)
-        _ = other
     }
 
-    @Test func aNewMessageKeepsTheSelection() throws {
-        let three = try Three()
-        let model = InboxModel(store: three.box.store, scope: .allAccounts)
+    @Test func aNewMessageKeepsTheSelection() async throws {
+        let three = try await Three()
+        let model = try await model(three)
         model.selected = three.middle
-        _ = try three.box.add(three.account, uid: 4, date: Date(timeIntervalSince1970: 1_800_000_180))
+        await three.world.mail.add(three.account)
         model.reload()
+        await model.settled()
         #expect(model.selected == three.middle)
     }
 }
@@ -125,55 +159,64 @@ import Testing
 @MainActor @Suite struct KeptMessageTests {
     /// Two unread Inbox messages, under the Unread filter with Focused shown, `open` read and kept.
     @MainActor private struct Kept {
-        var box: Mailbox
-        let account: Account
-        let open: MessageID
-        let next: MessageID
+        let world: MailWorld
+        let account: String
+        let open: String
+        let next: String
         let model: InboxModel
 
-        init() throws {
-            var box = try Mailbox()
-            account = try box.addAccount("anna@example.org")
-            next = try box.add(
-                account, uid: 1, from: "cia@example.org", date: Date(timeIntervalSince1970: 1_800_000_000))
-            open = try box.add(account, uid: 2, date: Date(timeIntervalSince1970: 1_800_000_060))
+        init() async throws {
+            var account = ""
+            var ids: [String] = []
+            world = try await MailWorld.make { mail in
+                account = await mail.addAccount("anna@example.org")
+                ids.append(await mail.add(account, from: "cia@example.org"))
+                ids.append(await mail.add(account))
+            }
+            self.account = account
+            (next, open) = (ids[0], ids[1])
             let defaults = try #require(UserDefaults(suiteName: "kept-\(UUID().uuidString)"))
-            model = InboxModel(store: box.store, scope: .allAccounts, defaults: defaults)
+            model = InboxModel(app: world.app, scope: .allAccounts, defaults: defaults)
             model.filter = .unread
+            await model.settled()
             model.selected = open
-            _ = try box.store.apply(.setRead(open, true))
+            await world.mail.setUnread(open, false)
             model.reload()
-            self.box = box
+            await model.settled()
         }
     }
 
-    @Test func theKeptMessageStaysAcrossReloads() throws {
-        let kept = try Kept()
+    @Test func theKeptMessageStaysAcrossReloads() async throws {
+        let kept = try await Kept()
         kept.model.reload()
+        await kept.model.settled()
         #expect(kept.model.shows(kept.open))
         #expect(kept.model.selected == kept.open)
     }
 
-    @Test func movingTheKeptMessageToAnotherFolderDropsIt() throws {
-        let kept = try Kept()
-        _ = try kept.box.store.apply(.move(kept.open, to: .archive))
+    @Test func movingTheKeptMessageToAnotherFolderDropsIt() async throws {
+        let kept = try await Kept()
+        await kept.world.mail.moveTo(kept.open, folder: await kept.world.mail.folder(kept.account, .archive))
         kept.model.reload()
+        await kept.model.settled()
         #expect(!kept.model.shows(kept.open))
         #expect(kept.model.selected == kept.next)
     }
 
-    @Test func movingTheKeptMessageToOtherDropsIt() throws {
-        let kept = try Kept()
-        try kept.box.store.setOverride("bo@example.org", .other)
+    @Test func movingTheKeptMessageToOtherDropsIt() async throws {
+        let kept = try await Kept()
+        await kept.world.mail.setFocus(kept.open, .other)
         kept.model.reload()
+        await kept.model.settled()
         #expect(!kept.model.shows(kept.open))
         #expect(kept.model.selected == kept.next)
     }
 
-    @Test func openingAnotherMessageDropsTheKeptOne() throws {
-        let kept = try Kept()
+    @Test func openingAnotherMessageDropsTheKeptOne() async throws {
+        let kept = try await Kept()
         kept.model.selected = kept.next
         kept.model.reload()
+        await kept.model.settled()
         #expect(!kept.model.shows(kept.open))
     }
 }

@@ -3,15 +3,14 @@
 
 import Foundation
 import Observation
-import OutwrightMIME
-import OutwrightModel
-import OutwrightStore
+import OutwrightClient
 
-/// A request to open the contact editor: for a new contact (perhaps from an address) or an existing one.
+/// A request to open the contact editor: for a new contact (perhaps from an address) or an existing
+/// one, by the engine's id.
 struct ContactEditorRequest: Identifiable, Equatable {
     let id = UUID()
-    var editing: ContactID?
-    var prefill: Address?
+    var editing: String?
+    var prefill: MailAddress?
     /// Opened from a card sheet, which opens again once the editor has gone.
     var returnsToCard = false
 }
@@ -21,66 +20,102 @@ enum ContactEditError: Error, Equatable {
     case noBook
     /// Nothing has been filled in.
     case empty
-    /// The store refused.
-    case store
+    /// The engine did not keep it.
+    case notSaved
 }
 
-/// The editor of one contact: a new one (in the chosen address book) or an existing one.
+/// The editor of one contact: a new one (in the chosen address book) or an existing one, read from
+/// and saved through the engine (`contacts.get`, `contacts.save`).
 @Observable @MainActor
 final class ContactEditorModel {
-    var details: ContactDetails
-    /// The contact's picture (an inline vCard PHOTO), as `ContactPhotos.prepared` made it; nil for none.
+    var details: ContactFields
+    /// The contact's picture, as `ContactPhotos.prepared` made it; nil for none.
     var photo: Data?
-    var book: AddressBookID?
+    var book: String?
     /// Where a new contact can go: the books that can be written to, by account.
-    private(set) var writableBooks: [(account: Account, books: [AddressBook])] = []
-    let editing: ContactID?
+    private(set) var writableBooks: [(account: EngineAccount, books: [AddressBookRow])] = []
+    let editing: String?
+    /// The engine could not give the contact to edit (or the books): nothing is saved over it.
+    private(set) var loadFailed = false
+    /// The picture last picked could not be read or made small; the one before stays.
+    private(set) var photoFailed = false
+    /// The contact's own book and its account, when it is in one that can't take new contacts.
+    private(set) var ownBook: (account: EngineAccount, book: AddressBookRow)?
 
     @ObservationIgnored private let app: AppModel
-    @ObservationIgnored private let original: ContactDetails?
+    @ObservationIgnored private var original: ContactFields?
     /// The details as the editor opened, to tell what the owner changed.
-    @ObservationIgnored private let opened: ContactDetails
-    @ObservationIgnored private let openedPhoto: Data?
+    @ObservationIgnored private var opened: ContactFields
+    @ObservationIgnored private var openedPhoto: Data?
+    @ObservationIgnored private var version: String?
+    /// A new contact's save the engine did not answer: it may have made the contact, so it is never
+    /// saved as new again.
+    @ObservationIgnored private(set) var madeUnconfirmed = false
 
-    init(app: AppModel, editing: ContactID?, prefill: Address?) {
+    init(app: AppModel, editing: String?, prefill: MailAddress?) {
         self.app = app
         self.editing = editing
-        let stored = editing.flatMap { try? app.store.contact($0) }
-        original = stored?.details
-        opened = stored?.details ?? Self.details(from: prefill)
+        opened = Self.details(from: prefill)
         details = opened
-        openedPhoto = stored?.photo
-        photo = openedPhoto
-        book = stored?.addressBookID
-        writableBooks = app.writableAccounts.compactMap { account in
-            let books = ((try? app.store.addressBooks(account.id)) ?? []).filter { !$0.isReadOnly }
-            return books.isEmpty ? nil : (account: account, books: books)
+    }
+
+    /// Reads the contact being edited, its photo and the books from the engine.
+    func load() async {
+        let editing = editing
+        let read = await app.onEngine { client throws(ClientError) in
+            let books = try await client.addressBooks()
+            guard let editing, let contact = try await client.contact(editing) else {
+                return (books, ContactRow?.none, Data?.none)
+            }
+            let photo = contact.hasPhoto ? try await client.contactPhoto(editing) : nil
+            return (books, Optional(contact), photo)
+        }
+        guard let read else {
+            loadFailed = true
+            return
+        }
+        let (books, stored, storedPhoto) = read
+        let writable = app.engineAccounts.filter { !app.setup.isUnavailable($0) }
+        writableBooks = writable.compactMap { account in
+            let open = books.filter { $0.account == account.id && !$0.readOnly }
+            return open.isEmpty ? nil : (account: account, books: open)
+        }
+        if let stored {
+            original = stored.details
+            opened = stored.details
+            details = stored.details
+            openedPhoto = storedPhoto
+            photo = storedPhoto
+            version = stored.version
+            book = stored.book
+            if let own = books.first(where: { $0.id == stored.book }),
+                let account = app.engineAccounts.first(where: { $0.id == own.account }) {
+                ownBook = (account, own)
+            }
         }
         if book == nil {
-            let inView = app.accountInView.flatMap { account in writableBooks.first { $0.account.id == account.id } }
+            let inView = app.engineAccountInView.flatMap { account in
+                writableBooks.first { $0.account.id == account.id }
+            }
             book = (inView ?? writableBooks.first)?.books.first?.id
         }
     }
 
     /// The book and its account, for showing which one the contact goes to.
-    var chosen: (account: Account, book: AddressBook)? {
+    var chosen: (account: EngineAccount, book: AddressBookRow)? {
         for group in writableBooks {
             if let found = group.books.first(where: { $0.id == book }) { return (group.account, found) }
         }
-        guard let editing, let stored = try? app.store.contact(editing),
-            let account = app.accounts.first(where: { $0.id == stored.accountID }),
-            let found = try? app.store.addressBooks(account.id).first(where: { $0.id == stored.addressBookID })
-        else { return nil }
-        return (account, found)
+        return ownBook.flatMap { $0.book.id == book ? $0 : nil }
     }
 
     /// A new contact has nowhere to go: no account has an address book that can be written to.
-    var hasNoBook: Bool { editing == nil && writableBooks.isEmpty }
+    var hasNoBook: Bool { editing == nil && !loadFailed && writableBooks.isEmpty }
 
     /// What the chosen account's server can hold: Graph has three addresses, one mobile number,
     /// no `other` phone and one address of each kind, and takes no removal of a photo.
     var limits: ContactLimits {
-        chosen?.account.contactsVia == .graph ? .graph : .none
+        chosen?.book.isGraph == true ? .graph : .none
     }
 
     var canAddEmail: Bool {
@@ -113,7 +148,19 @@ final class ContactEditorModel {
     /// Something has been typed, added or removed since the editor opened.
     var hasChanges: Bool { details != opened || photo != openedPhoto }
 
-    var canSave: Bool { book != nil && !cleaned().isBlank && !isOverLimits }
+    var canSave: Bool { book != nil && !loadFailed && !cleaned().isBlank && !isOverLimits }
+
+    /// Takes a picked picture (nil when it could not be loaded), made small away from the main
+    /// actor; one that can't be read keeps the photo there was and says so.
+    func usePhoto(_ data: Data?) async {
+        let prepared = await Task.detached { data.flatMap { ContactPhotos.prepared($0) } }.value
+        guard let prepared else {
+            photoFailed = true
+            return
+        }
+        photoFailed = false
+        photo = prepared
+    }
 
     /// What is typed holds more than the chosen book's server can (rows typed for another book):
     /// it is not saved until it fits, so nothing is dropped on the way.
@@ -133,37 +180,55 @@ final class ContactEditorModel {
         return Set(labels).count < labels.count || labels.contains { !ContactLimits.addressLabels.contains($0) }
     }
 
-    /// Stores the contact and queues it for the server.
-    func save() throws(ContactEditError) -> ContactID {
+    /// Saves the contact on the engine, which queues it for the server; its id.
+    func save() async throws(ContactEditError) -> String {
         guard let book else { throw .noBook }
         let result = cleaned()
         if result.isBlank { throw .empty }
-        do {
-            if let editing {
-                // Only what the owner changed goes over what is stored now (sync may have changed the rest).
-                let now = try app.store.contact(editing)?.details ?? opened
-                let merged = ContactDetails.merged(base: cleaned(opened), ours: result, server: now)
-                if photo != openedPhoto {
-                    try app.store.updateContact(editing, merged, photo: photo)
-                } else {
-                    try app.store.updateContact(editing, merged)
-                }
-                return editing
-            }
-            return try app.store.createContact(result, photo: limits.photoAndTitle ? photo : nil, in: book)
-        } catch {
-            throw .store
+        // #240 text: not confirmed
+        guard editing != nil || !madeUnconfirmed else { throw .notSaved }
+        let save = editing.map { changes(of: $0, result) }
+            ?? ContactSave(book: book, fields: result, photo: limits.photoAndTitle ? photo : nil)
+        // Left unconfirmed (not answered, or cut off after it went), a new contact may have been made.
+        let (saved, unconfirmed) = await EngineClient.writing { [app] () throws(ClientError) in
+            try await app.onEngineResult { client throws(ClientError) in try await client.saveContact(save) }.get()
         }
+        if unconfirmed, editing == nil { madeUnconfirmed = true }
+        guard case .success(let contact) = saved else { throw .notSaved }
+        if editing == nil { app.usage.signal(.contactCreated) }
+        app.contactsChanged([contact.id])
+        return contact.id
     }
 
-    /// Queues the contact's deletion; it is hidden at once.
-    func delete() throws(ContactEditError) {
-        guard let editing else { return }
-        do {
-            try app.store.deleteContact(editing)
-        } catch {
-            throw .store
+    /// Only what the owner changed goes: what the engine holds now keeps the rest (sync may have
+    /// changed it meanwhile).
+    private func changes(of id: String, _ result: ContactFields) -> ContactSave {
+        let base = cleaned(opened)
+        var save = ContactSave(id: id, version: version)
+        func changed<T: Equatable>(_ path: KeyPath<ContactFields, T>) -> T? {
+            result[keyPath: path] == base[keyPath: path] ? nil : result[keyPath: path]
         }
+        save.givenName = changed(\.givenName)
+        save.familyName = changed(\.familyName)
+        save.displayName = changed(\.displayName)
+        save.organization = changed(\.organization)
+        save.title = changed(\.title)
+        save.note = changed(\.note)
+        save.emails = changed(\.emails)
+        save.phones = changed(\.phones)
+        save.addresses = changed(\.addresses)
+        if photo != openedPhoto {
+            save.photo = photo.map(ContactSave.Photo.set) ?? .remove
+        }
+        return save
+    }
+
+    /// Deletes the contact on the engine; it is hidden at once.
+    func delete() async throws(ContactEditError) {
+        guard let editing else { return }
+        let deleted = await app.onEngineResult { client throws(ClientError) in try await client.deleteContact(editing) }
+        guard case .success = deleted else { throw .notSaved }
+        app.contactsChanged([editing])
     }
 
     /// An address that doesn't look like one (no `@` with something either side and a dot after
@@ -178,7 +243,7 @@ final class ContactEditorModel {
     }
 
     /// What is typed, trimmed, with the empty rows left out.
-    private func cleaned(_ details: ContactDetails? = nil) -> ContactDetails {
+    private func cleaned(_ details: ContactFields? = nil) -> ContactFields {
         let details = details ?? self.details
         let trim = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
         var result = details
@@ -188,14 +253,14 @@ final class ContactEditorModel {
         result.title = limits.photoAndTitle ? trim(details.title) : details.title
         result.note = trim(details.note)
         result.displayName = trim(details.displayName)
-        let rows = { (items: [Labeled]) in
-            items.map { Labeled(label: trim($0.label), value: trim($0.value), origin: $0.origin) }
+        let rows = { (items: [ContactEntry]) in
+            items.map { ContactEntry(label: trim($0.label), value: trim($0.value), origin: $0.origin) }
                 .filter { !$0.value.isEmpty }
         }
         result.emails = rows(details.emails)
         result.phones = rows(details.phones)
         result.addresses = details.addresses.map {
-            PostalAddress(
+            ContactPlace(
                 label: trim($0.label), street: trim($0.street), locality: trim($0.locality),
                 region: trim($0.region), postalCode: trim($0.postalCode), country: trim($0.country),
                 origin: $0.origin)
@@ -208,9 +273,9 @@ final class ContactEditorModel {
         return result
     }
 
-    private static func details(from address: Address?) -> ContactDetails {
-        guard let address else { return ContactDetails() }
-        var result = ContactDetails(emails: [Labeled(label: "", value: address.email)])
+    private static func details(from address: MailAddress?) -> ContactFields {
+        guard let address else { return ContactFields() }
+        var result = ContactFields(emails: [ContactEntry(label: "", value: address.email)])
         let name = (address.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !name.isEmpty && name.lowercased() != address.email.lowercased() {
             if let space = name.lastIndex(of: " ") {
@@ -224,18 +289,12 @@ final class ContactEditorModel {
     }
 }
 
-extension ContactDetails {
+extension ContactFields {
     /// Nothing worth keeping is filled in.
     fileprivate var isBlank: Bool {
         givenName.isEmpty && familyName.isEmpty && displayName.isEmpty && organization.isEmpty && title.isEmpty
             && note.isEmpty
             && emails.isEmpty && phones.isEmpty && addresses.isEmpty
-    }
-}
-
-extension PostalAddress {
-    fileprivate var isBlank: Bool {
-        street.isEmpty && locality.isEmpty && region.isEmpty && postalCode.isEmpty && country.isEmpty
     }
 }
 
@@ -262,4 +321,16 @@ struct ContactLimits: Equatable {
     static let graph = ContactLimits(
         maxEmails: 3, phoneLabels: ["mobile", "work", "home"], emailLabels: ["other"], maxMobile: 1,
         fixedPhoneLabels: true, onePerAddressLabel: true, photoAndTitle: true, removesPhoto: false)
+}
+
+extension ContactEditorModel: UnsavedWork {
+    /// Saved through `save`, as the editor's Save is.
+    func saveForQuit() async -> Bool {
+        do throws(ContactEditError) {
+            _ = try await save()
+            return true
+        } catch {
+            return false
+        }
+    }
 }

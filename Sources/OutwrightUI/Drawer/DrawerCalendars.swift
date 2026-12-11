@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// The drawer's right column on the Calendar tab: which calendars are shown, each under its account
@@ -13,12 +13,12 @@ struct DrawerCalendars: View {
     let app: AppModel
     @Bindable var model: CalendarModel
     /// The account chosen in the rail; nil is all accounts.
-    let account: AccountID?
+    let account: String?
     @State private var isAddingSubscription = false
     /// The subscribed calendar whose settings are open.
-    @State private var opened: CalendarID?
+    @State private var opened: String?
 
-    private var groups: [(account: Account, calendars: [CalendarInfo])] {
+    private var groups: [(account: EngineAccount, calendars: [CalendarRow])] {
         model.calendarGroups.filter { account == nil || $0.account.id == account }
     }
 
@@ -29,7 +29,7 @@ struct DrawerCalendars: View {
             }
             .buttonStyle(.plain)
             ForEach(groups, id: \.account.id) { group in
-                SectionHeader(verbatim: group.account.displayName)
+                SectionHeader(verbatim: group.account.name.isEmpty ? group.account.address : group.account.name)
                     .padding(.top, 14).padding(.bottom, 4)
                 ForEach(group.calendars) { cal in
                     HStack {
@@ -68,15 +68,17 @@ struct DrawerCalendars: View {
             onDismiss: { app.openPending() },
             content: {
                 NavigationStack {
-                    if let id = opened, let held = model.app.subscriptions().first(where: { $0.id == id }) {
+                    if let id = opened, let held = model.subscribedCalendars.first(where: { $0.id == id }) {
                         SubscriptionView(app: model.app, subscription: held) { model.reload() }
                     }
                 }
+                .sheetSize(.form)
             })
         .sheet(
             isPresented: $isAddingSubscription, onDismiss: { app.openPending() },
             content: {
                 SubscriptionAddView(model: SubscriptionAddModel(app: model.app)) { model.added($0) }
+                    .sheetSize(.form)
             }
         )
         .closesForEvents(isOpen: isAddingSubscription || opened != nil, inDrawer: true) {
@@ -85,11 +87,11 @@ struct DrawerCalendars: View {
         }
     }
 
-    private func calendarRow(_ cal: CalendarInfo) -> some View {
+    private func calendarRow(_ cal: CalendarRow) -> some View {
         Button { toggle(cal) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 row(
-                    Text(verbatim: cal.name), color: cal.color,
+                    Text(verbatim: cal.name), color: cal.colorValue,
                     isChosen: model.shownCalendars?.contains(cal.id) ?? true)
                 if let failure = model.subscriptionFailures[cal.id] {
                     failure.text
@@ -124,14 +126,14 @@ struct DrawerCalendars: View {
     }
 
     /// The palette's colours by name, and the calendar's own colour back.
-    private func colorMenu(_ cal: CalendarInfo) -> some View {
+    private func colorMenu(_ cal: CalendarRow) -> some View {
         Menu {
             ForEach(Array(CalendarPalette.colors.enumerated()), id: \.offset) { index, shade in
                 Button { model.setColor(shade, of: cal.id) } label: {
                     Label {
                         Text(ui: Self.colorName(index))
                     } icon: {
-                        Image(systemName: cal.color == shade ? Icons.confirm : Icons.colorDot)
+                        Image(systemName: cal.colorValue == shade ? Icons.confirm : Icons.colorDot)
                             .foregroundStyle(Color(calendar: shade))
                     }
                 }
@@ -162,7 +164,7 @@ struct DrawerCalendars: View {
     }
 
     /// Ticking the last unticked calendar is the same as all; unticking every one shows all again.
-    private func toggle(_ cal: CalendarInfo) {
+    private func toggle(_ cal: CalendarRow) {
         let every = Set(model.everyCalendar.map(\.id))
         var shown = model.shownCalendars ?? every
         if shown.contains(cal.id) { shown.remove(cal.id) } else { shown.insert(cal.id) }

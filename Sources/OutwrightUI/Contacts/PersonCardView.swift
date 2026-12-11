@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightMIME
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// A person: avatar, name, organisation, call, mail and message, the details, the latest mail
@@ -57,7 +56,7 @@ struct PersonCardView: View {
                     details
                     if let address = model.mailAddress?.email {
                         ForEach(Array(app.modules.protectionScreens.enumerated()), id: \.offset) { _, screens in
-                            screens.personSection(for: address)
+                            screens.personSection(for: address, changed: {})
                         }
                     }
                     messages
@@ -78,7 +77,7 @@ struct PersonCardView: View {
     private var header: some View {
         VStack(spacing: 8) {
             if let contact = model.contact {
-                ContactAvatar(contact: contact, size: 96)
+                ContactAvatar(app: app, contact: contact, size: 96, photo: model.photo)
             } else {
                 Avatar(name: model.name, email: model.emails.first?.value ?? model.name, size: 96)
             }
@@ -147,8 +146,8 @@ struct PersonCardView: View {
         ConflictBanner(
             title: "Your change was not saved",
             message: Self.conflictMessage,
-            primary: ("Apply again", { attempt { try model.applyAgain() } }),
-            secondary: ("Discard", { attempt { try model.discard() } }))
+            primary: ("Apply again", { attempt { () async throws(ClientError) in try await model.applyAgain() } }),
+            secondary: ("Discard", { attempt { () async throws(ClientError) in try await model.discard() } }))
     }
 
     /// The change the server did not take, sending it again when it is a photo, and giving it up
@@ -159,12 +158,16 @@ struct PersonCardView: View {
                 text: model.photoFailed
                     ? L10n.string("The photo couldn't be saved to the server") : L10n.string("Could not be saved"))
             if model.photoFailed {
-                Button { attempt { try model.retryPhoto() } } label: { Text(ui: "Retry") }
+                Button { attempt { () async throws(ClientError) in try await model.retryPhoto() } } label: {
+                    Text(ui: "Retry")
+                }
                     .buttonStyle(.bordered)
                     .padding(.leading, 8)
                     .accessibilityIdentifier("card.retryPhoto")
             }
-            Button(role: .destructive) { attempt { try model.discardFailedChange() } } label: {
+            Button(role: .destructive) {
+                attempt { () async throws(ClientError) in try await model.discardFailedChange() }
+            } label: {
                 Text(ui: "Discard")
             }
             .buttonStyle(.bordered)
@@ -173,12 +176,14 @@ struct PersonCardView: View {
         }
     }
 
-    private func attempt(_ change: () throws -> Void) {
-        do {
-            try change()
-            actionFailed = false
-        } catch {
-            actionFailed = true
+    private func attempt(_ change: @escaping () async throws(ClientError) -> Void) {
+        Task {
+            do throws(ClientError) {
+                try await change()
+                actionFailed = false
+            } catch {
+                actionFailed = true
+            }
         }
     }
 
@@ -221,7 +226,7 @@ struct PersonCardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private static func format(_ place: PostalAddress) -> String {
+    private static func format(_ place: ContactPlace) -> String {
         let town = [place.postalCode, place.locality].filter { !$0.isEmpty }.joined(separator: " ")
         return [place.street, town, place.region, place.country].filter { !$0.isEmpty }.joined(separator: "\n")
     }
@@ -282,13 +287,12 @@ extension PersonCardView {
             VStack(spacing: 0) {
                 ForEach(Array(model.events.enumerated()), id: \.offset) { index, event in
                     Button {
-                        app.afterCard { [app] in app.eventToShow = EventRequest(event) }
+                        app.afterCard { [app] in app.eventToShow = event.request }
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: event.occurrence.details.title.isEmpty
-                                ? L10n.string("(No title)") : event.occurrence.details.title)
+                            Text(verbatim: event.title.isEmpty ? L10n.string("(No title)") : event.title)
                                 .font(.body).lineLimit(1)
-                            let when = SearchEventRow.when(event.occurrence, now: app.now(), in: .autoupdatingCurrent)
+                            let when = SearchEventRow.when(event, now: app.now(), in: .autoupdatingCurrent)
                             Text(verbatim: when)
                                 .font(.subheadline).foregroundStyle(Theme.secondaryText).lineLimit(1)
                         }

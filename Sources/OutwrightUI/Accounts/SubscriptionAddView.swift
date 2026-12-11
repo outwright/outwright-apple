@@ -1,14 +1,13 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
 import SwiftUI
 
 /// Adding a subscribed calendar: the address and a check of it, its name and colour.
 struct SubscriptionAddView: View {
     @State var model: SubscriptionAddModel
     /// Told the new calendar once it is saved.
-    var onAdded: (CalendarID) -> Void = { _ in }
+    var onAdded: (String) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

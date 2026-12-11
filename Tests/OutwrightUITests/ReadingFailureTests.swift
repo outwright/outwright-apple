@@ -34,4 +34,11 @@ import Testing
         #expect(ReadingFailure.afterTermination(shown: true, reloaded: true) == .showText)
         #expect(ReadingFailure.afterTermination(shown: false, reloaded: true) == .showText)
     }
+
+    /// A view made ahead whose process ended before its notice came: the page loads again once,
+    /// rather than the text standing in for a page that never had a chance.
+    @Test func aSparesEndedProcessReloadsOnceBeforeAnythingShowed() {
+        #expect(ReadingFailure.afterTermination(shown: false, reloaded: false, fromSpare: true) == .reload)
+        #expect(ReadingFailure.afterTermination(shown: false, reloaded: true, fromSpare: true) == .showText)
+    }
 }

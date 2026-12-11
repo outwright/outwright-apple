@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 public import Foundation
-import OutwrightModel
+import OutwrightClient
 
 // MARK: Going to a day
 
@@ -16,6 +16,10 @@ extension CalendarModel {
 
     /// The agenda's days around a day chosen, kept within its reach from today so it can still grow.
     func resetAgenda(around day: Date) {
+        if let floor = agendaFloor {
+            agendaRange = floor...adding(2 * Self.agendaDays, to: floor)
+            return
+        }
         let nearest = adding(-Self.agendaReach + Self.agendaDays, to: today)
         let furthest = adding(Self.agendaReach - Self.agendaDays, to: today)
         agendaRange = Self.agenda(around: min(max(day, nearest), furthest), calendar: calendar)
@@ -24,11 +28,13 @@ extension CalendarModel {
     /// The agenda reached an end: a month more on that side, read alone and joined on, up to its reach
     /// from today. Past its window of days it lets go of as many at the other end.
     public func extendAgenda(_ edge: AgendaEdge) {
-        guard mode == .agenda, !showsWeek else { return }
+        // One growth at a time: a second would read from the same end.
+        guard mode == .agenda, !showsWeek, !extending, app.calendarReads.ready else { return }
         let added: (from: Date, to: Date)
         switch edge {
         case .top:
-            let from = max(adding(-Self.agendaDays, to: agendaRange.lowerBound), adding(-Self.agendaReach, to: today))
+            let floor = agendaFloor ?? adding(-Self.agendaReach, to: today)
+            let from = max(adding(-Self.agendaDays, to: agendaRange.lowerBound), floor)
             guard from < agendaRange.lowerBound else { return }
             added = (from, agendaRange.lowerBound)
         case .bottom:
@@ -37,14 +43,23 @@ extension CalendarModel {
             guard after < to else { return }
             added = (after, to)
         }
-        let events: [CalendarEvent]
-        do {
-            events = try app.store.occurrences(from: added.from, to: added.to, in: shownCalendars)
-        } catch {
-            daysFailed = true
-            return
+        let starts = dayStarts(added)
+        let number = dayReads
+        extending = true
+        loadingDays = Task {
+            let events = await occurrences(from: added.from, to: added.to)
+            extending = false
+            // The days were read again meanwhile: what this read found is not theirs.
+            guard number == dayReads else { return }
+            guard let events else {
+                daysFailed = true
+                return
+            }
+            join(columns(starts, events), at: edge)
         }
-        let new = columns(dayStarts(added), events)
+    }
+
+    private func join(_ new: [DayColumn], at edge: AgendaEdge) {
         var joined = edge == .top ? new + days : days + new
         if joined.count > Self.agendaWindow {
             joined = edge == .top ? Array(joined.prefix(Self.agendaWindow)) : Array(joined.suffix(Self.agendaWindow))
@@ -63,13 +78,20 @@ extension CalendarModel {
 
     /// Reads the open month's weeks; a failure shows as the calendar's banner.
     func loadMiniMonth() {
+        guard app.calendarReads.ready else { return }
         let range = monthRange(miniMonth)
-        do {
-            let events = try app.store.occurrences(from: range.from, to: range.to, in: shownCalendars)
-            miniMonthDays = columns(dayStarts(range), events)
+        monthReads &+= 1
+        let number = monthReads
+        let starts = dayStarts(range)
+        loadingMonth = Task {
+            let events = await occurrences(from: range.from, to: range.to)
+            guard number == monthReads else { return }
+            guard let events else {
+                miniMonthFailed = true
+                return
+            }
+            miniMonthDays = columns(starts, events)
             miniMonthFailed = false
-        } catch {
-            miniMonthFailed = true
         }
     }
 
@@ -79,12 +101,24 @@ extension CalendarModel {
         anchorDay = day
     }
 
-    /// A day chosen in the month or the week strip: shown, and the open month closes.
+    /// A day chosen in the month or the week strip: shown, and the open month closes. In the Today
+    /// pane the agenda starts at it instead, and the month stays open.
     public func jump(to day: Date) {
-        anchorDay = day
-        showsMiniMonth = false
+        if isTodayPane {
+            chosenStart = calendar.startOfDay(for: day)
+            resetAgenda(around: day)
+            anchorDay = day
+            reloadDays()
+        } else {
+            anchorDay = day
+            showsMiniMonth = false
+        }
         jumps &+= 1
     }
+
+    /// The first day the agenda may list: in the Today pane, the day chosen in its month or else today;
+    /// elsewhere none.
+    var agendaFloor: Date? { isTodayPane ? (chosenStart ?? today) : nil }
 
     /// A day's header was tapped: that day alone.
     public func openDay(_ day: Date) {
@@ -177,8 +211,12 @@ extension CalendarModel {
         }
     }
 
+    /// The start of the day `days` after the day (before it, negative). Always that day's own start:
+    /// a day that starts at 01:00 (the clocks go forward at midnight) never carries its hour to the
+    /// days after it.
     func adding(_ days: Int, to day: Date) -> Date {
-        calendar.date(byAdding: .day, value: days, to: day) ?? day.addingTimeInterval(Double(days) * 86_400)
+        let moved = calendar.date(byAdding: .day, value: days, to: day) ?? day.addingTimeInterval(Double(days) * 86_400)
+        return calendar.startOfDay(for: moved)
     }
 
     /// The day starts in the range, at most a year of them.
@@ -193,17 +231,18 @@ extension CalendarModel {
     }
 
     /// The days' columns, each event put in the days it falls on in one pass over the events.
-    func columns(_ starts: [Date], _ events: [CalendarEvent]) -> [DayColumn] {
+    func columns(_ starts: [Date], _ events: [CalendarEventRow]) -> [DayColumn] {
         guard let rangeStart = starts.first, let lastStart = starts.last else { return [] }
         let rangeEnd = adding(1, to: lastStart)
         let keys = starts.map(dayKey)
         var index: [Date: Int] = [:]
         for (position, day) in starts.enumerated() { index[day] = position }
-        var allDay = [[CalendarEvent]](repeating: [], count: starts.count)
-        var timed = [[CalendarEvent]](repeating: [], count: starts.count)
+        var allDay = [[CalendarEventRow]](repeating: [], count: starts.count)
+        var timed = [[CalendarEventRow]](repeating: [], count: starts.count)
         for event in events {
-            let occurrence = event.occurrence
-            if let first = occurrence.allDayStart, let last = occurrence.allDayEnd {
+            let occurrence = event
+            if event.allDay {
+                guard let first = event.allDayFirst, let last = event.allDayAfter else { continue }
                 let end = max(last, first + 1)
                 var position = firstIndex(in: keys, atLeast: first)
                 while position < keys.count, keys[position] < end {
@@ -265,12 +304,20 @@ extension CalendarModel {
     public var hasCalendars: Bool { !calendarGroups.isEmpty || !subscribedCalendars.isEmpty }
 
     /// Every calendar, the accounts' and the subscribed ones.
-    var everyCalendar: [CalendarInfo] { calendarGroups.flatMap(\.calendars) + subscribedCalendars }
+    var everyCalendar: [CalendarRow] { calendarGroups.flatMap(\.calendars) + subscribedCalendars }
 
     /// Whether any calendar takes new events (not one that is read-only, such as a subscription).
     public var canAddEvents: Bool {
-        calendarGroups.contains { group in group.calendars.contains { !$0.isReadOnly } }
+        calendarGroups.contains { group in group.calendars.contains { !$0.readOnly } }
     }
+
+    /// The calendars have been read and there is none: the tab says so. Before they are read it
+    /// does not know.
+    public var saysNoCalendars: Bool { calendarsRead && !hasCalendars }
+
+    /// The calendars have been read and none takes new events: New event says why instead of
+    /// opening the editor. Before they are read the editor opens, and reads them itself.
+    public var refusesNewEvents: Bool { calendarsRead && !canAddEvents }
 
     /// A kept choice of calendars keeps only those that still exist; none left, or every one, is all.
     /// True when the choice changed, which has read the days again.
@@ -293,7 +340,7 @@ extension CalendarModel {
     public func isToday(_ day: Date) -> Bool { calendar.isDate(day, inSameDayAs: now()) }
 
     /// A calendar was just added: it is shown, also when only some calendars are ticked.
-    func added(_ calendar: CalendarID) {
+    func added(_ calendar: String) {
         if shownCalendars != nil { shownCalendars?.insert(calendar) }
         reload()
     }

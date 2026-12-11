@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-public import OutwrightModel
+public import OutwrightClient
 import SwiftUI
 
 /// SF Symbols for the app's things, in one place.
 public enum Icons {
-    public static func folder(_ kind: FolderKind) -> String {
+    /// An engine folder's symbol.
+    public static func folder(_ kind: MailFolderKind) -> String {
         switch kind {
         case .inbox: "tray"
         case .sent: "paperplane"
@@ -19,9 +20,13 @@ public enum Icons {
     }
 
     public static let compose = "square.and.pencil"
+    /// The engine's work for an account waiting: the pause mark on its ring.
+    public static let workWaits = "pause.fill"
     /// The setup file: backing it up, moving it to another device, restoring it, copying its passphrase.
     public static let backUp = "arrow.up.doc"
     public static let moveDevice = "iphone.and.arrow.forward"
+    /// The handover's screen: the app moved onto its new engine.
+    public static let newEngine = "arrow.triangle.2.circlepath"
     public static let restore = "arrow.down.doc"
     /// Moving the setup without a file: the code the receiving device shows, sending it as a file instead,
     /// and the code hidden while the app is not in front.
@@ -29,6 +34,7 @@ public enum Icons {
     public static let sendAsFile = backUp
     public static let codeHidden = "eye.slash"
     public static let copy = "doc.on.doc"
+    public static let paste = "doc.on.clipboard"
     public static let share = "square.and.arrow.up"
     public static let drafts = "pencil.line"
     public static let search = "magnifyingglass"
@@ -40,12 +46,15 @@ public enum Icons {
     public static let delete = "trash"
     public static let archive = "archivebox"
     public static let junk = "nosign"
+    public static let phishing = "exclamationmark.shield"
     public static let unread = "envelope.badge"
     public static let more = "ellipsis"
     public static let reply = "arrowshape.turn.up.left"
     public static let replyAll = "arrowshape.turn.up.left.2"
     public static let forward = "arrowshape.turn.up.right"
     public static let back = "chevron.left"
+    /// A row that opens a page of its own.
+    public static let opensPage = "chevron.right"
     public static let fullWidth = "arrow.up.left.and.arrow.down.right"
     public static let showList = "arrow.down.right.and.arrow.up.left"
     public static let folded = "chevron.right"
@@ -56,6 +65,8 @@ public enum Icons {
     public static let warning = "exclamationmark.triangle"
     public static let warningFilled = "exclamationmark.triangle.fill"
     public static let confirm = "checkmark"
+    /// The quick event opened in the full editor.
+    public static let expand = "arrow.up.left.and.arrow.down.right"
     /// A step that went through (the account was added).
     public static let succeeded = "checkmark.circle.fill"
     public static let checkboxOn = "checkmark.square.fill"
@@ -145,6 +156,9 @@ public enum Icons {
         }
     }
 
+    /// The Mac's Today pane beside the mail, shown or hidden.
+    public static let todayPane = "sidebar.right"
+
     public static let previousMonth = "chevron.left"
     public static let nextMonth = "chevron.right"
 
@@ -171,7 +185,8 @@ public enum Icons {
 
 /// The name a folder is shown with: system folders by their kind, in the interface's language.
 enum FolderNames {
-    public static func name(_ folder: Folder) -> String {
+    /// An engine folder's name: system folders by their kind.
+    public static func name(_ folder: MailFolder) -> String {
         switch folder.kind {
         case .inbox: L10n.string("Inbox")
         case .sent: L10n.string("Sent")

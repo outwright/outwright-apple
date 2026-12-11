@@ -2,7 +2,8 @@
 <!-- SPDX-FileCopyrightText: Outwright contributors -->
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 <!-- The app's privacy manifest: no tracking, nothing collected; UserDefaults holds the app's own
-     settings and local ids (CA92.1). -->
+     settings and local ids (CA92.1), and Do Not Disturb in the app group's defaults, which the
+     notification extension reads (1C8F.1). -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -20,6 +21,7 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>CA92.1</string>
+				<string>1C8F.1</string>
 			</array>
 		</dict>
 	</array>

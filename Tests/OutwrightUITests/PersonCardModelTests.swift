@@ -2,89 +2,341 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightMIME
-import OutwrightModel
-import OutwrightStore
-import OutwrightSync
+import OutwrightClient
 import Testing
 
 @testable import OutwrightUI
 
 @MainActor @Suite struct PersonCardModelTests {
-    private func fixture() throws -> (app: AppModel, box: Mailbox, accounts: [Account], books: [AddressBook]) {
-        var box = try Mailbox()
-        let anna = try box.addAccount("anna@example.org", cardDAV: true)
-        let home = try box.addAccount("home@example.org", cardDAV: true)
-        try box.store.replaceAddressBooks([("/c/", "Contacts", false)], for: anna.id)
-        try box.store.replaceAddressBooks([("/c/", "Contacts", false)], for: home.id)
-        let books = try box.store.addressBooks(anna.id) + box.store.addressBooks(home.id)
-        let app = AppModel(store: box.store, sync: offlineSync(store: box.store, secrets: InMemorySecretStore()))
-        return (app, box, [anna, home], books)
+    /// Anna's and Home's books, one each.
+    private func world() async throws -> ContactsWorld {
+        try await ContactsWorld.make(books: [("Contacts", false)], home: [("Contacts", false)])
     }
 
-    private func details(_ name: String, email: String = "maja@example.org") -> ContactDetails {
-        ContactDetails(
-            givenName: name, organization: "Ek AB", emails: [Labeled(label: "work", value: email)],
-            phones: [Labeled(label: "mobile", value: "+46 70 000 00 00")])
+    private func maja(_ contacts: ContactsWorld, _ name: String = "Maja", in book: String? = nil) async -> String {
+        let fields = ContactFields(
+            givenName: name, organization: "Ek AB", emails: [ContactEntry(label: "work", value: "maja@example.org")],
+            phones: [ContactEntry(label: "mobile", value: "+46 70 000 00 00")])
+        return await contacts.mail.changeContacts { $0.add(fields, in: book ?? contacts.books[0]) }
     }
 
-    @Test func addressOfContactOpensThatContact() throws {
-        let (app, box, _, books) = try fixture()
-        let id = try box.store.createContact(details("Maja"), in: books[0].id)
-        let model = PersonCardModel(
-            app: app, request: PersonRequest(address: Address(name: nil, email: "Maja@Example.org")))
-        model.reload()
+    private func card(_ contacts: ContactsWorld, _ request: PersonRequest) async -> PersonCardModel {
+        let model = PersonCardModel(app: contacts.app, request: request)
+        await model.refresh()
+        return model
+    }
+
+    @Test func addressOfContactOpensThatContact() async throws {
+        let contacts = try await world()
+        let id = await maja(contacts)
+        let model = await card(contacts, PersonRequest(address: MailAddress(email: "Maja@Example.org")))
         #expect(model.contact?.id == id)
         #expect(model.name == "Maja")
         #expect(model.emails.map(\.value) == ["maja@example.org"])
         #expect(model.phones.count == 1)
         #expect(!model.canAddContact)
-        let byID = PersonCardModel(app: app, request: PersonRequest(contact: id))
-        byID.reload()
+        let byID = await card(contacts, PersonRequest(contact: id))
         #expect(byID.contact?.id == id)
     }
 
-    @Test func addressInTwoAccountsPrefersMessageAccount() throws {
-        let (app, box, accounts, books) = try fixture()
-        let first = try box.store.createContact(details("Aaa"), in: books[0].id)
-        let second = try box.store.createContact(details("Zzz"), in: books[1].id)
-        let address = Address(name: nil, email: "maja@example.org")
-        let preferred = PersonCardModel(app: app, request: PersonRequest(address: address, account: accounts[1].id))
-        preferred.reload()
+    @Test func addressInTwoAccountsPrefersMessageAccount() async throws {
+        let contacts = try await world()
+        let first = await maja(contacts, "Aaa")
+        let second = await maja(contacts, "Zzz", in: contacts.books[1])
+        let address = MailAddress(email: "maja@example.org")
+        let preferred = await card(contacts, PersonRequest(address: address, account: contacts.home))
         #expect(preferred.contact?.id == second)
-        let plain = PersonCardModel(app: app, request: PersonRequest(address: address))
-        plain.reload()
+        let plain = await card(contacts, PersonRequest(address: address))
         #expect(plain.contact?.id == first, "else the first by name")
     }
 
-    @Test func unknownAddressGivesCardWithAddContact() throws {
-        let (app, _, _, _) = try fixture()
-        let model = PersonCardModel(
-            app: app, request: PersonRequest(address: Address(name: "Stranger", email: "who@example.org")))
-        model.reload()
+    @Test func unknownAddressGivesCardWithAddContact() async throws {
+        let contacts = try await world()
+        let model = await card(contacts, PersonRequest(address: MailAddress(name: "Stranger", email: "who@example.org")))
         #expect(model.contact == nil)
         #expect(model.name == "Stranger")
         #expect(model.emails.map(\.value) == ["who@example.org"])
         #expect(model.canAddContact)
     }
 
-    @Test func latestMessagesAreThreeNewest() throws {
-        let (app, box, accounts, _) = try fixture()
-        for index in 1...5 {
-            try box.add(
-                accounts[0], uid: UInt32(index), from: "who@example.org", subject: "m\(index)",
-                date: Date(timeIntervalSince1970: 1_800_000_000 + Double(index) * 100))
+    @Test func contactInReadOnlyBookCannotBeEdited() async throws {
+        let contacts = try await world()
+        let id = await maja(contacts)
+        #expect(await card(contacts, PersonRequest(contact: id)).canEdit)
+        let anna = contacts.anna
+        await contacts.mail.changeContacts { contacts in
+            contacts.setBooks(contacts.books.map { book in
+                var shut = book
+                if book.account == anna { shut.readOnly = true }
+                return shut
+            })
         }
-        try box.add(accounts[0], uid: 9, from: "other@example.org", subject: "not theirs")
-        let model = PersonCardModel(
-            app: app, request: PersonRequest(address: Address(name: nil, email: "who@example.org")))
-        model.reload()
-        #expect(model.latest.map(\.subject) == ["m5", "m4", "m3"])
+        #expect(await !card(contacts, PersonRequest(contact: id)).canEdit)
+        #expect(await !card(contacts, PersonRequest(address: MailAddress(email: "who@example.org"))).canEdit,
+            "no contact, nothing to edit")
     }
 
-    @Test func editFromAPaneOpensAtOnce() throws {
-        let (app, box, _, books) = try fixture()
-        let id = try box.store.createContact(details("Maja"), in: books[0].id)
+    @Test func latestMessagesAreThreeNewest() async throws {
+        let contacts = try await world()
+        for index in 1...5 {
+            await contacts.mail.add(contacts.anna, subject: "m\(index)", from: "who@example.org")
+        }
+        await contacts.mail.add(contacts.anna, subject: "not theirs", from: "other@example.org")
+        let model = await card(contacts, PersonRequest(address: MailAddress(email: "who@example.org")))
+        #expect(model.latest.map(\.subject) == ["m5", "m4", "m3"])
+        #expect(model.messages.count == 5)
+    }
+
+    @Test func cardListsTheFilesOfTheMailWithThePerson() async throws {
+        let contacts = try await world()
+        let old = await contacts.mail.add(contacts.anna, subject: "Bilagor", from: "maja@example.org")
+        await contacts.mail.attach(old, name: "gammal.pdf", size: 11)
+        let new = await contacts.mail.add(contacts.anna, subject: "Bilagor", from: "maja@example.org")
+        await contacts.mail.attach(new, name: "ny.pdf", size: 11)
+        let carl = await contacts.mail.add(contacts.anna, subject: "Bilagor", from: "carl@example.org")
+        await contacts.mail.attach(carl, name: "carl.pdf")
+        let model = await card(contacts, PersonRequest(address: MailAddress(email: "maja@example.org")))
+        #expect(model.files.map(\.name) == ["ny.pdf", "gammal.pdf"])
+        #expect(model.files.first?.size == 11)
+    }
+
+    @Test func cardFilesAreCappedAtFifty() async throws {
+        let contacts = try await world()
+        for index in 1...30 {
+            let id = await contacts.mail.add(contacts.anna, subject: "f\(index)", from: "maja@example.org")
+            await contacts.mail.attach(id, name: "a\(index).pdf")
+            await contacts.mail.attach(id, name: "b\(index).pdf")
+        }
+        let model = await card(contacts, PersonRequest(address: MailAddress(email: "maja@example.org")))
+        #expect(model.files.count == 50)
+        #expect(model.files.first?.name == "a30.pdf")
+    }
+
+    @Test func cardListsEventsWithThePerson() async throws {
+        let contacts = try await world()
+        contacts.app.now = { calendarNow }
+        let calendar = await contacts.mail.changeCalendar { $0.addCalendar("Work", account: contacts.anna) }
+        func meeting(_ title: String, days: Double, attendees: [String] = [], organizer: String? = nil) async {
+            var extra: [String: JSONValue] = ["attendees": .array(attendees.map { .object(["email": .string($0)]) })]
+            if let organizer { extra["organizer"] = .object(["email": .string(organizer)]) }
+            let fields = extra
+            await contacts.mail.changeCalendar {
+                $0.addEvent(title, calendar: calendar, start: calendarNow.addingTimeInterval(days * 86_400), extra: fields)
+            }
+        }
+        await meeting("Planning", days: 2, attendees: ["anna@example.org", "Maja@Example.org"])
+        await meeting("Review", days: 10, organizer: "maja@example.org")
+        await meeting("Kickoff", days: -7, attendees: ["maja@example.org"])
+        await meeting("Without her", days: 3, attendees: ["bo@example.org"])
+        let model = await card(contacts, PersonRequest(address: MailAddress(name: "Maja", email: "maja@example.org")))
+        #expect(model.events.map(\.title) == ["Planning", "Review", "Kickoff"], "the coming ones first, then the past")
+        let asked = await contacts.world.commands("calendar.events").map { $0.params["people"] }
+        #expect(asked == ["maja@example.org", "maja@example.org"], "a year before now, then a year after")
+    }
+
+    @Test func anEventAddedWhileTheCardIsOpenShows() async throws {
+        let contacts = try await world()
+        contacts.app.now = { calendarNow }
+        let calendar = await contacts.mail.changeCalendar { $0.addCalendar("Work", account: contacts.anna) }
+        let gate = SleepGate()
+        let model = PersonCardModel(
+            app: contacts.app, request: PersonRequest(address: MailAddress(email: "maja@example.org")), sleep: gate.sleep)
+        let watching = Task { await model.observe() }
+        defer {
+            watching.cancel()
+            gate.release()
+        }
+        await whenTrue { model.lookups > 0 }
+        #expect(model.events.isEmpty)
+        let id = await contacts.mail.changeCalendar {
+            $0.addEvent("Planning", calendar: calendar, start: calendarNow.addingTimeInterval(86_400),
+                extra: ["attendees": .array([.object(["email": .string("maja@example.org")])])])
+        }
+        await contacts.world.engine.broadcast("calendar", .object([
+            "account": .string(contacts.anna), "added": .array([.string(id)]), "changed": .array([]), "removed": .array([]),
+            "calendars": .array([.string(calendar)])
+        ]))
+        await gate.parked()
+        gate.release()
+        await whenTrue { !model.events.isEmpty }
+        #expect(model.events.map(\.title) == ["Planning"])
+    }
+
+    /// A calendar change reads the card's events once and nothing else; a mail change reads its mail
+    /// and no events.
+    @Test func testPersonCardReadsOncePerCalendarChange() async throws {
+        let contacts = try await world()
+        contacts.app.now = { calendarNow }
+        let calendar = await contacts.mail.changeCalendar { $0.addCalendar("Work", account: contacts.anna) }
+        let gate = SleepGate()
+        let model = PersonCardModel(
+            app: contacts.app, request: PersonRequest(address: MailAddress(email: "maja@example.org")), sleep: gate.sleep)
+        let watching = Task { await model.observe() }
+        defer {
+            watching.cancel()
+            gate.release()
+        }
+        await whenTrue { model.lookups > 0 }
+        func count(_ command: String) async -> Int { await contacts.world.commands(command).count }
+        let perLookup = await count("calendar.events")
+        let searches = await count("mail.search")
+        #expect(perLookup > 0)
+        let id = await contacts.mail.changeCalendar {
+            $0.addEvent("Planning", calendar: calendar, start: calendarNow.addingTimeInterval(86_400),
+                extra: ["attendees": .array([.object(["email": .string("maja@example.org")])])])
+        }
+        await contacts.world.engine.broadcast("calendar", .object([
+            "account": .string(contacts.anna), "added": .array([.string(id)]), "changed": .array([]), "removed": .array([]),
+            "calendars": .array([.string(calendar)])
+        ]))
+        await gate.parked()
+        gate.release()
+        await whenTrue { !model.events.isEmpty }
+        #expect(!gate.isParked, "nothing more to look at")
+        #expect(model.events.map(\.title) == ["Planning"])
+        #expect(await count("calendar.events") == 2 * perLookup, "one read of the events")
+        #expect(await count("mail.search") == searches, "no mail read for a calendar change")
+
+        let mail = await contacts.mail.add(contacts.anna, subject: "fresh", from: "maja@example.org")
+        let inbox = await contacts.mail.folder(contacts.anna, .inbox)
+        await contacts.world.broadcast(MailBroadcast(account: contacts.anna, folder: inbox, added: [mail]))
+        await gate.parked()
+        gate.release()
+        await whenTrue { !model.latest.isEmpty }
+        #expect(model.latest.map(\.subject) == ["fresh"])
+        #expect(await count("calendar.events") == 2 * perLookup, "no events read for a mail change")
+    }
+
+    @Test func cardRefreshesWhenMailArrives() async throws {
+        let contacts = try await world()
+        let gate = SleepGate()
+        let model = PersonCardModel(
+            app: contacts.app, request: PersonRequest(address: MailAddress(email: "who@example.org")), sleep: gate.sleep)
+        let watching = Task { await model.observe() }
+        defer {
+            watching.cancel()
+            gate.release()
+        }
+        await whenTrue { model.lookups > 0 }
+        let id = await contacts.mail.add(contacts.anna, subject: "fresh", from: "who@example.org")
+        let inbox = await contacts.mail.folder(contacts.anna, .inbox)
+        await contacts.world.broadcast(MailBroadcast(account: contacts.anna, folder: inbox, added: [id]))
+        await gate.parked()
+        gate.release()
+        await whenTrue { !model.latest.isEmpty }
+        #expect(model.latest.map(\.subject) == ["fresh"])
+    }
+
+    /// A burst of mail while the card waits out its settle is one look, after it.
+    @Test func aBurstOfMailIsLookedUpOnceItSettles() async throws {
+        let contacts = try await world()
+        let gate = SleepGate()
+        let model = PersonCardModel(
+            app: contacts.app, request: PersonRequest(address: MailAddress(email: "who@example.org")), sleep: gate.sleep)
+        let watching = Task { await model.observe() }
+        defer {
+            watching.cancel()
+            gate.release()
+        }
+        await whenTrue { model.lookups > 0 }
+        let inbox = await contacts.mail.folder(contacts.anna, .inbox)
+        let before = model.lookups
+        for index in 1...20 {
+            let id = await contacts.mail.add(contacts.anna, subject: "burst \(index)", from: "who@example.org")
+            await contacts.world.broadcast(MailBroadcast(account: contacts.anna, folder: inbox, added: [id]))
+            if index == 1 { await gate.parked() }
+        }
+        gate.release()
+        await whenTrue { model.lookups > before }
+        #expect(model.latest.first?.subject == "burst 20")
+        #expect(model.lookups - before == 1, "one look for the whole burst")
+    }
+
+    @Test func applyAgainAndDiscardResolveConflict() async throws {
+        let contacts = try await world()
+        let id = await maja(contacts)
+        await contacts.mail.changeContacts { contacts in
+            contacts.change(id) { contact in
+                contact.fields.familyName = "Server"
+                contact.conflict = ContactFields(givenName: "Maja", familyName: "Mine2")
+            }
+        }
+        let model = await card(contacts, PersonRequest(contact: id))
+        #expect(model.conflict?.familyName == "Mine2")
+        #expect(model.name == "Maja Server")
+        try await model.applyAgain()
+        #expect(model.conflict == nil)
+        #expect(model.name == "Maja Mine2")
+
+        let other = await maja(contacts, "Bo")
+        await contacts.mail.changeContacts { contacts in
+            contacts.change(other) { $0.conflict = ContactFields(givenName: "Bo", familyName: "Mine") }
+        }
+        let second = await card(contacts, PersonRequest(contact: other))
+        try await second.discard()
+        #expect(second.conflict == nil)
+        #expect(second.name == "Bo")
+        #expect(await contacts.world.commands("contacts.resolve").map { $0.params["keep"] } == ["mine", "theirs"])
+    }
+
+    @Test func discardingAFailedChangeOnTheCardEndsIt() async throws {
+        let contacts = try await world()
+        let id = await maja(contacts)
+        await contacts.mail.changeContacts { contacts in
+            contacts.change(id) { contact in
+                contact.fields.familyName = "Own"
+                contact.changeFailed = true
+            }
+        }
+        let model = await card(contacts, PersonRequest(contact: id))
+        #expect(model.changeFailed)
+        try await model.discardFailedChange()
+        #expect(!model.changeFailed)
+        #expect(model.name == "Maja")
+    }
+
+    @Test func aRefusedPhotoOnTheCardCanBeTriedAgain() async throws {
+        let contacts = try await world()
+        let id = await maja(contacts)
+        await contacts.mail.changeContacts { contacts in
+            contacts.change(id) { contact in
+                contact.changeFailed = true
+                contact.photoFailed = true
+            }
+        }
+        let model = await card(contacts, PersonRequest(contact: id))
+        #expect(model.changeFailed && model.photoFailed)
+        try await model.retryPhoto()
+        #expect(!model.changeFailed && !model.photoFailed)
+    }
+
+    @Test func aRefusedActionThrows() async throws {
+        let contacts = try await world()
+        let id = await maja(contacts)
+        await contacts.mail.changeContacts { $0.failing["contacts.retry_photo"] = "server_failed" }
+        let model = await card(contacts, PersonRequest(contact: id))
+        await #expect(throws: ClientError.self) { try await model.retryPhoto() }
+    }
+
+    /// A pull on a contact's card syncs that account's contacts on the engine, and shows what came.
+    @Test func aPullOnTheCardBringsTheServersChange() async throws {
+        let contacts = try await world()
+        let id = await maja(contacts)
+        let model = await card(contacts, PersonRequest(contact: id))
+        #expect(model.name == "Maja")
+        await contacts.mail.whenRefreshed {
+            await contacts.mail.changeContacts { $0.change(id) { $0.fields.familyName = "Ek" } }
+        }
+        await model.pull()
+        #expect(model.name == "Maja Ek")
+        let refresh = try #require(await contacts.world.commands("sync.refresh").last)
+        #expect(refresh.params == ["area": "contacts", "account": contacts.anna])
+    }
+
+    @Test func editFromAPaneOpensAtOnce() async throws {
+        let contacts = try await world()
+        let id = await maja(contacts)
+        let app = contacts.app
         app.afterCard { app.contactEditor = ContactEditorRequest(editing: id) }
         #expect(app.contactEditor?.editing == id, "no card sheet in front: the editor opens now")
         app.contactEditor = nil
@@ -92,9 +344,10 @@ import Testing
         #expect(app.contactEditor == nil, "nothing was left waiting")
     }
 
-    @Test func editFromASheetWaitsForItToClose() throws {
-        let (app, box, _, books) = try fixture()
-        let id = try box.store.createContact(details("Maja"), in: books[0].id)
+    @Test func editFromASheetWaitsForItToClose() async throws {
+        let contacts = try await world()
+        let id = await maja(contacts)
+        let app = contacts.app
         app.personToShow = PersonRequest(contact: id)
         app.afterCard { app.contactEditor = ContactEditorRequest(editing: id) }
         #expect(app.personToShow == nil, "the card sheet closes")
@@ -103,53 +356,17 @@ import Testing
         #expect(app.contactEditor?.editing == id)
     }
 
-    @Test func aSecondTapWhileTheSheetGoesWaitsToo() throws {
-        let (app, box, _, books) = try fixture()
-        let id = try box.store.createContact(details("Maja"), in: books[0].id)
+    @Test func aSecondTapWhileTheSheetGoesWaitsToo() async throws {
+        let contacts = try await world()
+        let id = await maja(contacts)
+        let app = contacts.app
         app.personToShow = PersonRequest(contact: id)
         app.afterCard { app.contactEditor = ContactEditorRequest(editing: id) }
-        app.afterCard { app.compose(.to(Address(name: nil, email: "maja@example.org"))) }
+        app.afterCard { app.compose(.to(MailAddress(email: "maja@example.org"))) }
         #expect(app.composeRequest == nil && app.contactEditor == nil, "the sheet is still going")
         app.openPending()
         #expect(app.composeRequest != nil, "the last tap opens")
         #expect(app.contactEditor == nil, "the earlier one was replaced")
-    }
-
-    @Test func anEventAddedWhileTheCardIsOpenShows() async throws {
-        let fixture = try CalendarFixture()
-        fixture.app.now = { calendarNow }
-        let card = PersonCardModel(
-            app: fixture.app, request: PersonRequest(address: Address(name: "Maja", email: "maja@example.org")))
-        let watching = Task { await card.observe() }
-        defer { watching.cancel() }
-        for _ in 0..<100 where card.lookups == 0 { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(card.events.isEmpty)
-        let start = fixture.at(day: 12, 9)
-        try fixture.add(EventDetails(
-            title: "Planning", start: .utc(start), end: .utc(start.addingTimeInterval(3_600)),
-            attendees: [Attendee(email: "maja@example.org")]))
-        for _ in 0..<150 where card.events.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(card.events.map(\.occurrence.details.title) == ["Planning"])
-    }
-
-    @Test func cardListsEventsWithThePerson() throws {
-        let fixture = try CalendarFixture()
-        fixture.app.now = { calendarNow }
-        func meeting(_ title: String, day: Int, attendees: [String] = [], organizer: String? = nil) throws {
-            let start = fixture.at(day: day, 9)
-            try fixture.add(EventDetails(
-                title: title, start: .utc(start), end: .utc(start.addingTimeInterval(3_600)),
-                attendees: attendees.map { Attendee(email: $0) }, organizer: organizer))
-        }
-        try meeting("Planning", day: 12, attendees: ["anna@example.org", "Maja@Example.org"])
-        try meeting("Review", day: 20, organizer: "maja@example.org")
-        try meeting("Kickoff", day: 3, attendees: ["maja@example.org"])
-        try meeting("Without her", day: 13, attendees: ["bo@example.org"])
-        let card = PersonCardModel(
-            app: fixture.app, request: PersonRequest(address: Address(name: "Maja", email: "maja@example.org")))
-        card.reload()
-        #expect(card.events.map(\.occurrence.details.title) == ["Planning", "Review", "Kickoff"],
-            "the coming ones first, then the past")
     }
 
     @Test func dialUrlsKeepOnlyDialCharacters() {
@@ -161,75 +378,20 @@ import Testing
         #expect(long?.absoluteString.count == 4 + 64)
     }
 
-    @Test func mailButtonOpensComposeToAddress() throws {
-        let (app, box, _, books) = try fixture()
-        _ = try box.store.createContact(details("Maja"), in: books[0].id)
-        let model = PersonCardModel(
-            app: app, request: PersonRequest(address: Address(name: nil, email: "maja@example.org")))
-        model.reload()
-        app.personToShow = PersonRequest(address: Address(name: nil, email: "maja@example.org"))
+    @Test func mailButtonOpensComposeToAddress() async throws {
+        let contacts = try await world()
+        _ = await maja(contacts)
+        let app = contacts.app
+        let model = await card(contacts, PersonRequest(address: MailAddress(email: "maja@example.org")))
+        app.personToShow = PersonRequest(address: MailAddress(email: "maja@example.org"))
         model.mail()
         #expect(app.composeRequest == nil, "waits for the card sheet to close")
         app.openPending()
-        #expect(app.composeRequest?.kind == .to(Address(name: "Maja", email: "maja@example.org")))
-        let bare = PersonCardModel(app: app, request: PersonRequest(contact: ContactID(raw: 9_999)))
-        bare.reload()
+        #expect(app.composeRequest?.kind == .to(MailAddress(name: "Maja", email: "maja@example.org")))
+        let bare = await card(contacts, PersonRequest(contact: "c9999"))
         app.composeRequest = nil
         bare.mail()
         app.openPending()
         #expect(app.composeRequest == nil, "nothing to write to")
     }
-
-    // MARK: - Files
-
-    private func mail(from sender: String, files: [(name: String, inline: Bool)], minutes: Double) throws -> Data {
-        try MIMEWriter.write(
-            OutgoingMessage(
-                from: Address(name: nil, email: sender), to: [Address(name: nil, email: "anna@example.org")],
-                cc: [], bcc: [], subject: "Bilagor", textBody: "Se bilagorna.", htmlBody: nil,
-                attachments: files.map { file in
-                    Attachment(
-                        filename: file.name, mimeType: file.inline ? "image/png" : "application/pdf",
-                        contentID: file.inline ? "pic@example.org" : nil, isInline: file.inline,
-                        data: Data("data \(file.name)".utf8))
-                },
-                inReplyTo: nil, references: [], date: Date(timeIntervalSince1970: 1_800_000_000 + minutes * 60),
-                messageID: "\(UUID().uuidString)@example.org"),
-            includeBcc: false)
-    }
-
-    private func addMail(
-        _ box: Mailbox, _ account: Account, uid: UInt32, from: String, files: [(name: String, inline: Bool)]
-    ) throws {
-        let id = try box.add(
-            account, uid: uid, from: from, date: Date(timeIntervalSince1970: 1_800_000_000 + Double(uid) * 60),
-            body: try mail(from: from, files: files, minutes: Double(uid)))
-        var row = try #require(try box.store.message(id))
-        row.hasAttachment = true
-        _ = try box.store.upsert([row])
-    }
-
-    @Test func cardListsTheFilesOfTheMailWithThePerson() throws {
-        let (app, box, accounts, _) = try fixture()
-        try addMail(box, accounts[0], uid: 1, from: "maja@example.org", files: [("gammal.pdf", false)])
-        try addMail(
-            box, accounts[0], uid: 2, from: "maja@example.org", files: [("ny.pdf", false), ("logga.png", true)])
-        try addMail(box, accounts[0], uid: 3, from: "carl@example.org", files: [("carl.pdf", false)])
-        let model = PersonCardModel(app: app, request: PersonRequest(address: Address(name: nil, email: "maja@example.org")))
-        model.reload()
-        #expect(model.files.map(\.name) == ["ny.pdf", "gammal.pdf"])
-        #expect(model.files.first?.size == Data("data ny.pdf".utf8).count)
-    }
-
-    @Test func cardFilesAreCappedAtFifty() throws {
-        let (app, box, accounts, _) = try fixture()
-        for uid in UInt32(1)...30 {
-            try addMail(box, accounts[0], uid: uid, from: "maja@example.org", files: [("a\(uid).pdf", false), ("b\(uid).pdf", false)])
-        }
-        let model = PersonCardModel(app: app, request: PersonRequest(address: Address(name: nil, email: "maja@example.org")))
-        model.reload()
-        #expect(model.files.count == 50)
-        #expect(model.files.first?.name == "a30.pdf")
-    }
 }
-

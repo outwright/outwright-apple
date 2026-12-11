@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The layers below are enforced by the package itself: a module can only import what its
-// target lists as a dependency. Keep the graph as it is drawn in AGENTS.md.
-// OutwrightFakes is test support and is never a dependency of a product target.
+// target lists as a dependency. Keep the graph as docs/architecture/apple-apps.md describes it.
+// OutwrightClientFakes and OutwrightHandoverFakes are test support and are never dependencies of
+// a product target.
 
 import PackageDescription
 
@@ -19,82 +20,80 @@ let package = Package(
     platforms: [.iOS(.v26), .macOS(.v26)],
     products: [
         .library(name: "OutwrightUI", targets: ["OutwrightUI"]),
-        // The notification service extension finds new mail with it, without the interface.
-        .library(name: "OutwrightSync", targets: ["OutwrightSync"]),
-        // The integration tests (TESTING.md) read the test server's state back with the real client.
-        .library(name: "OutwrightIMAP", targets: ["OutwrightIMAP", "OutwrightNet"]),
-        // ... and the contacts the same way, over CardDAV.
-        .library(name: "OutwrightDAV", targets: ["OutwrightDAV"]),
-        // What a package that builds on this one (a provider) speaks and stores through.
-        .library(name: "OutwrightModel", targets: ["OutwrightModel"]),
-        .library(name: "OutwrightStore", targets: ["OutwrightStore"]),
-        .library(name: "OutwrightMIME", targets: ["OutwrightMIME"]),
-        .library(name: "OutwrightGraph", targets: ["OutwrightGraph"]),
-        .library(name: "OutwrightNet", targets: ["OutwrightNet"]),
-        .library(name: "OutwrightPush", targets: ["OutwrightPush"]),
-        .library(name: "OutwrightSetup", targets: ["OutwrightSetup"]),
-        .library(name: "OutwrightSMTP", targets: ["OutwrightSMTP"]),
+        .library(name: "OutwrightClient", targets: ["OutwrightClient"]),
+        // The closed parts of the handover build on it.
+        .library(name: "OutwrightHandover", targets: ["OutwrightHandover"]),
+        // Gmail and Google Workspace with an app password, a provider every build lists.
+        .library(name: "OutwrightGmail", targets: ["OutwrightGmail"]),
+        // The app shells' logic: the phone's (its app and notification extension) and the Mac's.
+        .library(name: "OutwrightPhone", targets: ["OutwrightPhone"]),
+        .library(name: "OutwrightMacShell", targets: ["OutwrightMacShell"]),
         // The fakes, for the tests of a package that builds on this one.
-        .library(name: "OutwrightFakes", targets: ["OutwrightFakes"]),
-        // A fake Microsoft (sign-in, Graph, IMAP and SMTP) on this Mac, for the end-to-end tests.
-        .executable(name: "outwright-fake-microsoft", targets: ["OutwrightFakeMicrosoft"]),
+        .library(name: "OutwrightClientFakes", targets: ["OutwrightClientFakes"]),
+        .library(name: "OutwrightHandoverFakes", targets: ["OutwrightHandoverFakes"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift", from: "7.0.0"),
     ],
     targets: [
-        // L0: connections and Internet messages, no model.
-        .target(name: "OutwrightNet", swiftSettings: strict),
-        .target(name: "OutwrightMIME", swiftSettings: strict),
-        // L1: the protocols, and the model with its edits (no I/O).
-        .target(name: "OutwrightIMAP", dependencies: ["OutwrightNet", "OutwrightMIME"], swiftSettings: strict),
-        .target(name: "OutwrightSMTP", dependencies: ["OutwrightNet", "OutwrightMIME"], swiftSettings: strict),
-        .target(name: "OutwrightDAV", dependencies: ["OutwrightNet"], swiftSettings: strict),
-        .target(name: "OutwrightGraph", dependencies: ["OutwrightNet"], swiftSettings: strict),
-        .target(name: "OutwrightPush", dependencies: ["OutwrightNet"], swiftSettings: strict),
-        .target(name: "OutwrightSetup", resources: [.process("Resources")], swiftSettings: strict),
-        .target(name: "OutwrightJMAP", dependencies: ["OutwrightNet"], swiftSettings: strict),
-        .target(name: "OutwrightModel", dependencies: ["OutwrightMIME"], swiftSettings: strict),
-        // L2: SQLite storage of the model.
-        .target(name: "OutwrightStore", dependencies: ["OutwrightModel", "OutwrightMIME", .product(name: "GRDB", package: "GRDB.swift")], swiftSettings: strict),
-        // L3: synchronisation between protocols, store and model.
-        .target(name: "OutwrightSync", dependencies: ["OutwrightNet", "OutwrightMIME", "OutwrightModel", "OutwrightStore", "OutwrightIMAP", "OutwrightSMTP", "OutwrightDAV", "OutwrightGraph", "OutwrightPush", "OutwrightJMAP", "OutwrightSetup"], swiftSettings: strict),
-        // L4: SwiftUI; reads Model, Store and Sync, never speaks a protocol.
+        // The engine's protocol over a byte stream: how the app (and any Swift client) talks to the
+        // Go engine, and the build's values the app and its extension read.
+        .target(name: "OutwrightClient", swiftSettings: strict),
+        // SwiftUI; reads and acts through the engine's protocol (OutwrightClient), never speaks a
+        // mail protocol.
         .target(
-            name: "OutwrightUI", dependencies: ["OutwrightModel", "OutwrightMIME", "OutwrightStore", "OutwrightSync", "OutwrightPush", "OutwrightSetup"],
+            name: "OutwrightUI", dependencies: ["OutwrightClient", "OutwrightHandover"],
+            // The licence texts of what the app is made of stay together under Licenses/, copied as
+            // a folder; so do the help topics every build carries, under Help/.
+            resources: [
+                .process("Resources/Localizable.xcstrings"), .copy("Resources/Licenses"), .copy("Resources/Help"),
+            ], swiftSettings: strict),
+        // The handover: the frozen remnant of the Swift engine that reads its store, keychain items
+        // and push registry once on an upgraded phone and writes them as a setup file for the engine.
+        // No sync and no protocol; removed once every tester has upgraded.
+        .target(
+            name: "OutwrightHandover", dependencies: [.product(name: "GRDB", package: "GRDB.swift")],
             resources: [.process("Resources")], swiftSettings: strict),
-        // Test support: in-process fake servers, never a dependency of a product target.
-        .target(name: "OutwrightFakes", dependencies: ["OutwrightNet", "OutwrightMIME", "OutwrightSetup"], swiftSettings: strict),
-        .executableTarget(name: "OutwrightFakeMicrosoft", dependencies: ["OutwrightFakes"], swiftSettings: strict),
+        // Gmail and Google Workspace as Add account offers them: an app password, the engine's servers.
+        .target(
+            name: "OutwrightGmail", dependencies: ["OutwrightUI"],
+            resources: [.process("Resources/Localizable.xcstrings")], swiftSettings: strict),
+        // The phone's shell: what the app and its notification extension do around the engine and
+        // the screens (taps, push, background work, the engine's host and the platform's services
+        // for it), with iOS's own APIs and the bound engine behind protocols the app implements.
+        .target(
+            name: "OutwrightPhone", dependencies: ["OutwrightClient", "OutwrightUI"],
+            swiftSettings: strict),
+        // The Mac app's shell: the daemon's launch, command-line access, Quit, the menus and windows.
+        .target(
+            name: "OutwrightMacShell", dependencies: ["OutwrightClient", "OutwrightUI"],
+            resources: [.process("Resources/Localizable.xcstrings")], swiftSettings: strict),
+        // Test support: an engine answering from a script and a fake HTTP server on loopback, never
+        // a dependency of a product target.
+        .target(name: "OutwrightClientFakes", dependencies: ["OutwrightClient"], swiftSettings: strict),
+        // Test support: a keychain in memory for the handover's tests, never a dependency of a
+        // product target.
+        .target(name: "OutwrightHandoverFakes", dependencies: ["OutwrightHandover"], swiftSettings: strict),
         // Tests, one target per module.
-        .testTarget(name: "OutwrightNetTests", dependencies: ["OutwrightNet", "OutwrightFakes"], swiftSettings: strict),
-        .testTarget(name: "OutwrightMIMETests", dependencies: ["OutwrightMIME", "OutwrightFakes"], swiftSettings: strict),
-        .testTarget(name: "OutwrightIMAPTests", dependencies: ["OutwrightIMAP", "OutwrightFakes"], swiftSettings: strict),
-        .testTarget(name: "OutwrightSMTPTests", dependencies: ["OutwrightSMTP", "OutwrightFakes"], swiftSettings: strict),
-        .testTarget(name: "OutwrightDAVTests", dependencies: ["OutwrightDAV", "OutwrightFakes"], swiftSettings: strict),
-        .testTarget(name: "OutwrightGraphTests", dependencies: ["OutwrightGraph", "OutwrightFakes", "OutwrightNet"], swiftSettings: strict),
-        .testTarget(name: "OutwrightPushTests", dependencies: ["OutwrightPush", "OutwrightFakes"], swiftSettings: strict),
+        .testTarget(name: "OutwrightClientTests", dependencies: ["OutwrightClient", "OutwrightClientFakes"], swiftSettings: strict),
         .testTarget(
-            name: "OutwrightSetupTests", dependencies: ["OutwrightSetup", "OutwrightFakes"], resources: [.copy("Fixtures")],
-            swiftSettings: strict),
-        .testTarget(
-            name: "OutwrightJMAPTests", dependencies: ["OutwrightJMAP", "OutwrightFakes", "OutwrightNet", "OutwrightPush"],
-            swiftSettings: strict),
-        .testTarget(name: "OutwrightModelTests", dependencies: ["OutwrightModel", "OutwrightMIME"], swiftSettings: strict),
-        .testTarget(name: "OutwrightStoreTests", dependencies: ["OutwrightStore", "OutwrightModel", "OutwrightMIME"], swiftSettings: strict),
-        .testTarget(
-            name: "OutwrightSyncTests",
+            name: "OutwrightHandoverTests",
             dependencies: [
-                "OutwrightSync", "OutwrightFakes", "OutwrightModel", "OutwrightStore", "OutwrightMIME", "OutwrightNet", "OutwrightIMAP",
-                "OutwrightDAV", "OutwrightPush", "OutwrightJMAP", "OutwrightGraph", "OutwrightSMTP", "OutwrightSetup", .product(name: "GRDB", package: "GRDB.swift"),
+                "OutwrightHandover", "OutwrightHandoverFakes", "OutwrightUI", "OutwrightClient", "OutwrightClientFakes",
+                .product(name: "GRDB", package: "GRDB.swift"),
             ],
+            swiftSettings: strict),
+        .testTarget(
+            name: "OutwrightPhoneTests",
+            dependencies: ["OutwrightPhone", "OutwrightUI", "OutwrightClient", "OutwrightClientFakes"],
+            swiftSettings: strict),
+        .testTarget(
+            name: "OutwrightMacShellTests",
+            dependencies: ["OutwrightMacShell", "OutwrightUI", "OutwrightClient", "OutwrightClientFakes"],
             swiftSettings: strict),
         .testTarget(
             name: "OutwrightUITests",
-            dependencies: [
-                "OutwrightUI", "OutwrightModel", "OutwrightMIME", "OutwrightStore", "OutwrightSync", "OutwrightNet",
-                "OutwrightFakes", "OutwrightPush", "OutwrightDAV", "OutwrightSetup",
-            ],
+            dependencies: ["OutwrightUI", "OutwrightClient", "OutwrightClientFakes", "OutwrightHandover"],
             swiftSettings: strict),
     ]
 )

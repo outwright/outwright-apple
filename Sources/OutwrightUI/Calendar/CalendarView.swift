@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// The Calendar tab: the header, the chosen view, and the floating New event button. Everything is
-/// read from the store, so today's events are there the moment the tab opens.
+/// read from the engine's store, so today's events are there the moment the tab opens.
 struct CalendarView: View {
     let app: AppModel
     @Bindable var model: CalendarModel
@@ -22,10 +22,10 @@ struct CalendarView: View {
             if model.failed {
                 ProblemBanner(text: L10n.string("The calendar couldn't be read. Try again."))
             }
-            if app.accounts.isEmpty {
+            if app.hasNoAccount {
                 NoAccountView(app: app, icon: Icons.calendar, message: "Add an account to see your calendar.")
                     .frame(maxHeight: .infinity)
-            } else if !model.hasCalendars {
+            } else if model.saysNoCalendars {
                 noCalendars.frame(maxHeight: .infinity)
             } else {
                 above
@@ -38,7 +38,12 @@ struct CalendarView: View {
         }
         .background(Theme.background)
         .safeAreaInset(edge: .bottom) { newEvent }
-        .task { await model.observe() }
+        // Shown (the tab is built only when first chosen, after what came before it), the engine
+        // answering (at launch, after the background), its accounts and each `calendar` broadcast:
+        // what the engine has shows.
+        .onChange(of: app.calendarReads, initial: true) { _, reads in
+            if reads.ready { model.reload() }
+        }
         // A restored setup's view shows without a relaunch.
         .task { await model.observeSettings() }
         // Back in front, or past midnight: today is shown again, and the grid goes back to now.
@@ -50,6 +55,7 @@ struct CalendarView: View {
         .onChange(of: verticalSizeClass, initial: true) { _, size in model.isLandscape = size == .compact }
         // A wide screen offers the weeks too.
         .onChange(of: horizontalSizeClass, initial: true) { _, size in model.isRegularWidth = size == .regular }
+        .closesForQuit($cannotAdd)
         .alert(Text(ui: "No calendar takes new events"), isPresented: $cannotAdd) {
             Button(role: .cancel) {} label: { Text(ui: "OK") }
         } message: {
@@ -59,6 +65,7 @@ struct CalendarView: View {
             isPresented: $isAddingSubscription, onDismiss: { app.openPending() },
             content: {
                 SubscriptionAddView(model: SubscriptionAddModel(app: app)) { model.added($0) }
+                    .sheetSize(.form)
             })
         .closesForEvents(isOpen: isAddingSubscription) { isAddingSubscription = false }
     }
@@ -121,7 +128,7 @@ struct CalendarView: View {
 
     /// A slot tapped in the hour grid: a new event at its time, or why there can't be one.
     private func addEvent(at start: Date) {
-        if model.canAddEvents { app.showNewEvent(start: start) } else { cannotAdd = true }
+        if model.refusesNewEvents { cannotAdd = true } else { app.showNewEvent(start: start) }
     }
 
     /// New event opens the editor on the day in view, at the next half hour; with no calendar that
@@ -130,7 +137,7 @@ struct CalendarView: View {
         HStack {
             Spacer()
             Button {
-                if model.canAddEvents { app.showNewEvent(day: model.anchorDay) } else { cannotAdd = true }
+                if model.refusesNewEvents { cannotAdd = true } else { app.showNewEvent(day: model.anchorDay) }
             } label: {
                 Image(systemName: Icons.newEvent)
                     .font(.title2)
@@ -146,13 +153,6 @@ struct CalendarView: View {
     }
 }
 
-extension EventRequest {
-    /// The details of this occurrence of the event.
-    init(_ event: CalendarEvent) {
-        self.init(event: event.id, occurrence: event.occurrence.recurrenceID)
-    }
-}
-
 extension Color {
     /// A calendar's colour (0xRRGGBB).
     init(calendar color: Int) {
@@ -162,9 +162,9 @@ extension Color {
 
 extension View {
     /// One VoiceOver element for an event: title, hours and state as the label, the place as the value.
-    func spokenEvent(_ event: CalendarEvent, calendar: Calendar) -> some View {
+    func spokenEvent(_ event: CalendarEventRow, calendar: Calendar) -> some View {
         accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: EventText.spoken(event, in: calendar)))
-            .accessibilityValue(Text(verbatim: event.occurrence.details.place))
+            .accessibilityValue(Text(verbatim: event.place))
     }
 }

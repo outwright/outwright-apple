@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
-import OutwrightStore
+import OutwrightClient
 import SwiftUI
 
 /// Mail's header: the bell and search in the capsule; under it Focused / Other and Filter.
@@ -38,19 +37,19 @@ struct InboxHeader: View {
         }
     }
 
-    private var isQuiet: Bool { app.doNotDisturbValue.isActive(at: Date()) }
+    private var isQuiet: Bool { app.push.doNotDisturbValue.isActive(at: Date()) }
 
-    private var chosen: DoNotDisturb.Preset? { app.doNotDisturbValue.choice(at: Date()) }
+    private var chosen: DoNotDisturb.Preset? { app.push.doNotDisturbValue.choice(at: Date()) }
 
     private var quietValue: Text {
-        guard isQuiet, let until = app.doNotDisturbValue.until else { return Text(ui: "Off") }
+        guard isQuiet, let until = app.push.doNotDisturbValue.until else { return Text(ui: "Off") }
         return Text(String(format: L10n.string("On until %@"), until.formatted(date: .abbreviated, time: .shortened)))
     }
 
     /// One of the bell's choices; the one in force carries a check mark.
     private func choice(_ title: LocalizedStringKey, isOn: Bool, _ value: DoNotDisturb) -> some View {
         Button {
-            app.setDoNotDisturb(value)
+            app.push.setDoNotDisturb(value)
         } label: {
             if isOn { Label(title, systemImage: Icons.confirm) } else { Text(title) }
         }
@@ -78,8 +77,8 @@ struct HeaderAvatar: View {
     @ScaledMetric(relativeTo: .title3) private var size: CGFloat = 34
 
     var body: some View {
-        if let account = app.accountInView ?? (app.accounts.count == 1 ? app.accounts.first : nil) {
-            Avatar(name: account.displayName, email: account.email, size: size, colorIndex: account.colorIndex)
+        if let account = app.engineAccountInView ?? (app.engineAccounts.count == 1 ? app.engineAccounts.first : nil) {
+            Avatar(account: account, size: size)
                 .overlay(Circle().stroke(Theme.header, lineWidth: 1.5))
         } else {
             Circle()
@@ -96,7 +95,7 @@ struct HeaderAvatar: View {
 
 /// Focused and Other as a capsule: the chosen side in the accent.
 struct FocusedOtherPicker: View {
-    @Binding var selection: InboxClass
+    @Binding var selection: MailFocus
 
     var body: some View {
         HStack(spacing: 0) {
@@ -107,7 +106,7 @@ struct FocusedOtherPicker: View {
         .background(Capsule().fill(Theme.headerTrack))
             }
 
-    private func side(_ value: InboxClass, _ key: LocalizedStringKey) -> some View {
+    private func side(_ value: MailFocus, _ key: LocalizedStringKey) -> some View {
         Button {
             withAnimation(.snappy) { selection = value }
         } label: {

@@ -1,24 +1,26 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightMIME
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// Show details: who, to whom, when.
 struct MessageDetails: View {
     @Environment(\.dismiss) private var dismiss
-    let row: MessageRow
+    let row: MailRow
     let content: MessageContent?
-    let onPerson: (Address) -> Void
+    let onPerson: (MailAddress) -> Void
 
     var body: some View {
         NavigationStack {
             Form {
                 LabeledContent { people([row.from]) } label: { Text(ui: "From") }
                 LabeledContent { people(content?.to ?? row.to) } label: { Text(ui: "To") }
-                if !(content?.cc ?? row.cc).isEmpty {
-                    LabeledContent { people(content?.cc ?? row.cc) } label: { Text(ui: "Cc") }
+                if !(content?.cc ?? []).isEmpty {
+                    LabeledContent { people(content?.cc ?? []) } label: { Text(ui: "Cc") }
+                }
+                if !(content?.bcc ?? []).isEmpty {
+                    LabeledContent { people(content?.bcc ?? []) } label: { Text(ui: "Bcc") }
                 }
                 LabeledContent { Text(row.date.formatted(date: .complete, time: .shortened)) } label: {
                     Text(ui: "Date")
@@ -36,11 +38,11 @@ struct MessageDetails: View {
     }
 
     /// Each address on its own line; tapping one opens its person card.
-    private func people(_ addresses: [Address]) -> some View {
+    private func people(_ addresses: [MailAddress]) -> some View {
         VStack(alignment: .trailing, spacing: 6) {
             ForEach(Array(addresses.prefix(100).enumerated()), id: \.offset) { _, address in
                 Button { onPerson(address) } label: {
-                    Text(verbatim: format(address)).multilineTextAlignment(.trailing)
+                    Text(verbatim: Self.format(address)).multilineTextAlignment(.trailing)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.accent)
@@ -49,7 +51,7 @@ struct MessageDetails: View {
         }
     }
 
-    private func format(_ address: Address) -> String {
+    static func format(_ address: MailAddress) -> String {
         guard let name = address.name, !name.isEmpty else { return address.email }
         return "\(name) <\(address.email)>"
     }

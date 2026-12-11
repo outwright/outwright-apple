@@ -34,9 +34,7 @@ struct ContactPhotoCard: View {
         .onChange(of: picked) { _, item in
             guard let item else { return }
             Task {
-                let data = try? await item.loadTransferable(type: Data.self)
-                let prepared = await Task.detached { data.flatMap { ContactPhotos.prepared($0) } }.value
-                if let prepared { model.photo = prepared }
+                await model.usePhoto(try? await item.loadTransferable(type: Data.self))
                 picked = nil
             }
         }

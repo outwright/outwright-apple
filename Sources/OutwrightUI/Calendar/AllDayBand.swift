@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// The all-day band over the hour grid: each all-day event one bar across the days it lasts, in lanes.
@@ -83,9 +83,9 @@ struct AllDayBand: View {
     }
 
     private func allDayBar(_ bar: AllDayBar) -> some View {
-        Button { app.eventToShow = EventRequest(bar.event) } label: {
+        Button { app.eventToShow = bar.event.request } label: {
             EventBlock(
-                event: bar.event, color: Color(calendar: model.color(of: bar.event.calendarID)),
+                event: bar.event, color: Color(calendar: model.color(of: bar.event.calendar)),
                 calendar: model.calendar, showsPlace: false)
         }
         .buttonStyle(.plain)

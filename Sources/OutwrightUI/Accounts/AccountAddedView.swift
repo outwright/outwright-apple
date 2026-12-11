@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// How Add account ended.
 struct AddAccountOutcome {
-    let account: Account
+    let account: EngineAccount
     /// The address was already on the phone and its sign-in was renewed.
     let signedInAgain: Bool
 }
@@ -26,7 +26,7 @@ struct AccountAddedView: View {
                 .foregroundStyle(Theme.success)
                 .accessibilityHidden(true)
             if outcome.signedInAgain {
-                Text(ui: "Signed in again to \(outcome.account.email)")
+                Text(ui: "Signed in again to \(outcome.account.address)")
                     .font(.title3.weight(.semibold))
                     .multilineTextAlignment(.center)
                     .accessibilityIdentifier("addAccount.signedInAgain")
@@ -34,12 +34,10 @@ struct AccountAddedView: View {
                 Text(ui: "Account added")
                     .font(.title3.weight(.semibold))
                 HStack(spacing: 12) {
-                    Avatar(
-                        name: outcome.account.displayName, email: outcome.account.email, size: 40,
-                        colorIndex: outcome.account.colorIndex)
+                    Avatar(account: outcome.account, size: 40)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(outcome.account.displayName)
-                        Text(outcome.account.email)
+                        Text(outcome.account.name)
+                        Text(outcome.account.address)
                             .font(.subheadline)
                             .foregroundStyle(Theme.secondaryText)
                     }

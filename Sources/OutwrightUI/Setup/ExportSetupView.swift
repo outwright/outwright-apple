@@ -1,13 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightSetup
 import SwiftUI
-
-#if canImport(UIKit)
-    import UIKit
-    import UniformTypeIdentifiers
-#endif
 
 /// Back up, or move to another device as a file: what goes in, the unlock, then the passphrase and
 /// the share sheet. The file is removed when the screen goes.
@@ -18,6 +12,10 @@ struct ExportSetupView: View {
     @State private var made: Made?
     @State private var isWorking = false
     @State private var failed = false
+    /// The owner's own passphrase, and it typed again; both empty to have six words made.
+    @State private var own = ""
+    @State private var again = ""
+    @State private var weak = false
     /// Something in the setup can never go in a file: trying again would end the same.
     @State private var cannotBeMade = false
     @State private var copied = false
@@ -25,16 +23,22 @@ struct ExportSetupView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// How long a copied passphrase stays on the clipboard.
     static let clipboardLife: Duration = .seconds(120)
+    /// The longest passphrase typed, in characters (the engine takes 1 KiB).
+    static let longestPassphrase = 256
 
     struct Made {
         let url: URL
-        let passphrase: Passphrase
+        let passphrase: SetupPassphrase
     }
 
     var body: some View {
         Form {
             if let made, let model {
-                passphrase(made.passphrase, canCopy: model.canCopyPassphrase)
+                if made.passphrase.isChosen {
+                    chosenNotice
+                } else {
+                    passphrase(made.passphrase, canCopy: model.canCopyPassphrase)
+                }
                 Section {
                     ShareLink(item: made.url) {
                         if purpose == .backup {
@@ -59,8 +63,7 @@ struct ExportSetupView: View {
         .navigationTitle(purpose == .backup ? Text(ui: "Back up") : Text(ui: "Move to another device"))
         .inlineNavigationTitle()
         .onAppear {
-            guard model == nil else { return }
-            let model = app.setupModel()
+            guard model == nil, let model = app.setup.setupModel() else { return }
             self.model = model
             Task { await model.loadItems() }
         }
@@ -83,9 +86,48 @@ struct ExportSetupView: View {
                     Image(systemName: Icons.locked)
                 }
             } footer: {
-                Text(ui: "You unlock first. Then six words are shown: the file opens only with them.")
+                Text(
+                    ui: """
+                        You unlock first. Then six words are shown, or the passphrase you chose is used: the file \
+                        opens only with it.
+                        """)
             }
             if let model { SetupItemSections(items: model.items) }
+            Section {
+                SecureField(text: $own) { Text(ui: "Your own passphrase") }
+                    .textContentType(.newPassword)
+                    .accessibilityIdentifier("setup.own")
+                if !own.isEmpty {
+                    SecureField(text: $again) { Text(ui: "Type it again") }
+                        .textContentType(.newPassword)
+                        .accessibilityIdentifier("setup.ownAgain")
+                }
+            } header: {
+                Text(ui: "Passphrase")
+            } footer: {
+                if weak {
+                    Text(
+                        ui: """
+                            That is too easy to guess, or empty. Use a longer phrase, or leave it empty to get \
+                            six words.
+                            """
+                    )
+                    .foregroundStyle(Theme.delete)
+                } else if !own.isEmpty && again != own && !again.isEmpty {
+                    Text(ui: "The two don't match.").foregroundStyle(Theme.delete)
+                } else {
+                    Text(
+                        ui: """
+                            Leave it empty and six words are made for you. A few ordinary words together is \
+                            enough.
+                            """)
+                }
+            }
+            .onChange(of: own) {
+                weak = false
+                own = String(own.prefix(Self.longestPassphrase))
+            }
+            .onChange(of: again) { again = String(again.prefix(Self.longestPassphrase)) }
             Section {
                 Button {
                     Task { await make() }
@@ -99,7 +141,7 @@ struct ExportSetupView: View {
                         Text(ui: "Make the file")
                     }
                 }
-                .disabled(isWorking || model == nil || cannotBeMade)
+                .disabled(isWorking || model == nil || cannotBeMade || (!own.isEmpty && again != own))
                 .accessibilityIdentifier("setup.make")
             } footer: {
                 if cannotBeMade {
@@ -112,8 +154,28 @@ struct ExportSetupView: View {
         }
     }
 
+    /// What a file sealed with the owner's own passphrase says instead of the words.
+    private var chosenNotice: some View {
+        Section {
+            Label {
+                Text(ui: "The file is sealed with the passphrase you chose.")
+            } icon: {
+                Image(systemName: Icons.locked)
+            }
+            .accessibilityIdentifier("setup.chosen")
+        } header: {
+            Text(ui: "Passphrase")
+        } footer: {
+            if purpose == .backup {
+                Text(ui: "Remember it. Without it the file can't be opened.")
+            } else {
+                Text(ui: "Type it on your other device when you open the file there.")
+            }
+        }
+    }
+
     /// The six words in pairs, large; the copy button only for a backup.
-    private func passphrase(_ passphrase: Passphrase, canCopy: Bool) -> some View {
+    private func passphrase(_ passphrase: SetupPassphrase, canCopy: Bool) -> some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
                 if scenePhase == .active {
@@ -155,7 +217,7 @@ struct ExportSetupView: View {
         }
     }
 
-    static func pairs(_ passphrase: Passphrase) -> [String] {
+    static func pairs(_ passphrase: SetupPassphrase) -> [String] {
         var pairs: [String] = []
         var first: String?
         for word in passphrase.words {
@@ -175,8 +237,13 @@ struct ExportSetupView: View {
         isWorking = true
         failed = false
         defer { isWorking = false }
-        switch await model.export(purpose: purpose) {
-        case .file(let url, let passphrase): made = Made(url: url, passphrase: passphrase)
+        weak = false
+        switch await model.export(purpose: purpose, passphrase: own.isEmpty ? nil : own) {
+        case .file(let url, let passphrase):
+            made = Made(url: url, passphrase: passphrase)
+            own = ""
+            again = ""
+        case .weakPassphrase: weak = true
         case .cancelled: break
         case .failed: failed = true
         case .cannotBeMade: cannotBeMade = true
@@ -184,19 +251,15 @@ struct ExportSetupView: View {
     }
 
     /// On this device only, and gone from the clipboard after two minutes.
-    private func copy(_ passphrase: Passphrase) {
-        #if canImport(UIKit)
-            let life = Self.clipboardLife
-            let expiry = Date().addingTimeInterval(Double(life.components.seconds))
-            UIPasteboard.general.setItems(
-                [[UTType.plainText.identifier: passphrase.display]],
-                options: [.localOnly: true, .expirationDate: expiry])
-            copied = true
-            Task {
-                // "Copied" lasts as long as the clipboard keeps the words.
-                try? await Task.sleep(for: life)
-                copied = false
-            }
-        #endif
+    private func copy(_ passphrase: SetupPassphrase) {
+        let life = Self.clipboardLife
+        let expiry = Date().addingTimeInterval(Double(life.components.seconds))
+        SetupClipboard().copyExpiring(passphrase.display, until: expiry, localOnly: true)
+        copied = true
+        Task {
+            // "Copied" lasts as long as the clipboard keeps the words.
+            try? await Task.sleep(for: life)
+            copied = false
+        }
     }
 }

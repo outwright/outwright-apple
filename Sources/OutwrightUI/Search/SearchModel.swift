@@ -3,10 +3,7 @@
 
 public import Foundation
 public import Observation
-public import OutwrightMIME
-public import OutwrightModel
-public import OutwrightStore
-public import OutwrightSync
+public import OutwrightClient
 
 /// The chips under the search field.
 public enum SearchChip: CaseIterable, Sendable {
@@ -22,11 +19,35 @@ public struct SearchSection: Identifiable, Sendable {
     public var id: Kind { kind }
 }
 
+/// What narrows a list of mail in search: unread, flagged, with files, older than an instant.
+public struct SearchFilters: Hashable, Sendable {
+    public var unread: Bool
+    public var flagged: Bool
+    public var attachments: Bool
+    /// Only mail from before this instant.
+    public var olderThan: Date?
+
+    public init(unread: Bool = false, flagged: Bool = false, attachments: Bool = false, olderThan: Date? = nil) {
+        self.unread = unread
+        self.flagged = flagged
+        self.attachments = attachments
+        self.olderThan = olderThan
+    }
+
+    /// How many of unread, flagged and attachments are on.
+    public var count: Int { [unread, flagged, attachments].filter { $0 }.count }
+}
+
+/// Mail a person sent (`from`), or mail to them or copied to them (`to`).
+public enum SearchDirection: Hashable, Sendable {
+    case from, to
+}
+
 /// The last searches the owner made and the messages opened from search, newest first, kept on
-/// this phone (`UserDefaults`; no message text, only local ids).
+/// this phone (`UserDefaults`; no message text, only the engine's ids).
 public struct RecentSearches: @unchecked Sendable {
     static let key = "recentSearches"
-    static let itemsKey = "recentSearchItems"
+    static let itemsKey = "recentSearchMessages"
     static let limit = 10
     static let itemLimit = 5
     let defaults: UserDefaults
@@ -46,14 +67,13 @@ public struct RecentSearches: @unchecked Sendable {
         defaults.set(Array(([text] + rest).prefix(Self.limit)), forKey: Self.key)
     }
 
-    public var items: [MessageID] {
-        let raw = defaults.array(forKey: Self.itemsKey) as? [Int64] ?? []
-        return raw.prefix(Self.itemLimit).map(MessageID.init(raw:))
+    public var items: [String] {
+        Array((defaults.stringArray(forKey: Self.itemsKey) ?? []).prefix(Self.itemLimit))
     }
 
-    public func addItem(_ id: MessageID) {
-        let rest = items.map(\.raw).filter { $0 != id.raw }
-        defaults.set(Array(([id.raw] + rest).prefix(Self.itemLimit)), forKey: Self.itemsKey)
+    public func addItem(_ id: String) {
+        let rest = items.filter { $0 != id }
+        defaults.set(Array(([id] + rest).prefix(Self.itemLimit)), forKey: Self.itemsKey)
     }
 
     public func clear() {
@@ -63,8 +83,8 @@ public struct RecentSearches: @unchecked Sendable {
 }
 
 /// Search: before typing, frequent people, recent items and recent searches; while typing (after
-/// a short pause), what the phone holds (full-text), with attachments read off the main actor; on
-/// submit, also the servers for mail older than the sync window, which goes again when search closes.
+/// a short pause), what the engine holds; on submit, also the servers for mail older than the sync
+/// window. A `mail` broadcast runs the search again.
 @Observable @MainActor
 public final class SearchModel {
     nonisolated static let localLimit = 200
@@ -72,8 +92,10 @@ public final class SearchModel {
     nonisolated static let allLimit = 3
     /// Most people under People.
     nonisolated static let peopleLimit = 50
-    public typealias FileScan = @Sendable (MailStore, [MessageRow]) async -> [FileHit]
-    public typealias ServerSearch = @Sendable (ServerQuery) async -> [MessageID]
+    /// Most addresses one person's mail is looked up by.
+    nonisolated static let personAddresses = 5
+    /// The most pages one search of a person's mail is read for.
+    nonisolated static let maxPages = 10
 
     public var query = "" {
         didSet {
@@ -82,18 +104,20 @@ public final class SearchModel {
             if query.isEmpty {
                 reloadRecentItems()
                 submitted = false
+                timedOutAccounts = []
+                failedAccounts = []
                 // The filter row goes with nothing left to filter, and so do its filters.
-                if token == nil { filter = SearchFilter() }
+                if token == nil { filter = SearchFilters() }
             }
             schedule(after: debounce)
         }
     }
     /// The person whose mail is shown (From / To), the typed words narrowing it.
     public private(set) var token: SearchPerson?
-    public var direction: PersonDirection = .from {
+    public var direction: SearchDirection = .from {
         didSet { if direction != oldValue { changedAsking() } }
     }
-    public var filter = SearchFilter() {
+    public var filter = SearchFilters() {
         didSet {
             guard filter != oldValue else { return }
             if filter.olderThan == oldValue.olderThan {
@@ -116,7 +140,7 @@ public final class SearchModel {
         didSet { if chip != oldValue { schedule(after: .zero) } }
     }
     public private(set) var recentSearches: [String]
-    public private(set) var recentItems: [MessageRow] = []
+    public private(set) var recentItems: [MailRow] = []
     public private(set) var frequentPeople: [Address]
     /// Everything found, staged messages too.
     var allResults: [SearchResult] = []
@@ -129,61 +153,82 @@ public final class SearchModel {
             return !hidden.contains(message)
         }
     }
+    /// The engine could not be searched for what is shown now (all of it, or a part): not the same
+    /// as nothing found.
+    public internal(set) var readFailed = false
     /// Kinds that have more than the three shown under All.
     var moreFound: Set<SearchSection.Kind> = []
     public internal(set) var isAskingServers = false
+    /// The accounts the engine said it asks in the search on the servers under way, by id: none
+    /// until it has said.
+    var searchingAccounts: [String] = []
+    /// Of those, the accounts told done, which may be told before the engine's list is taken in.
+    var doneAccounts: Set<String> = []
+    /// The accounts that ran out of time in the last search on the servers, by id.
+    var timedOutAccounts: [String] = []
+    /// The accounts whose servers could not be searched in the last search on the servers, by id.
+    var failedAccounts: [String] = []
 
-    @ObservationIgnored let store: MailStore
+    @ObservationIgnored let app: AppModel
     @ObservationIgnored let recents: RecentSearches
     @ObservationIgnored let debounce: Duration
-    @ObservationIgnored let scanFiles: FileScan
-    @ObservationIgnored let searchServer: ServerSearch?
     @ObservationIgnored let now: @Sendable () -> Date
     /// The deletes and moves waiting out their undo; their messages are left out.
     @ObservationIgnored let staged: PendingMail?
-    @ObservationIgnored let people: [Address]
-    @ObservationIgnored let ownAddresses: Set<String>
-    @ObservationIgnored var serverHits: [ServerQuery: [MessageID]] = [:]
-    /// Rows the servers' search brought in; they go when search closes.
-    @ObservationIgnored var broughtIn: Set<MessageID> = []
+    @ObservationIgnored private(set) var people: [Address]
+    /// Which search on the servers is under way, so an account told late for an earlier one is
+    /// not taken as done with this one.
+    @ObservationIgnored var askRound = 0
+    /// The servers' searches asked, which are not asked again.
+    @ObservationIgnored var asked: Set<MailSearchAsk> = []
     @ObservationIgnored var pending: Task<Void, Never>?
     /// The servers being asked, when they are.
     @ObservationIgnored var asking: Task<Void, Never>?
-    /// Search has closed: what the servers still bring in goes at once.
+    /// Search has closed: nothing more is asked.
     @ObservationIgnored var isClosed = false
-    @ObservationIgnored private var folderNames: [FolderID: String] = [:]
+    /// A run again for changed mail is scheduled: more changes meanwhile join it.
+    @ObservationIgnored var rerunWaits = false
+    /// What the servers' searches brought in, let go when search closes.
+    @ObservationIgnored var broughtIn: Set<String> = []
+    /// The letting go under way.
+    @ObservationIgnored var forgetting: Task<Void, Never>?
     @ObservationIgnored var generation = 0
-
-    public convenience init(
-        store: MailStore, sync: SyncCoordinator?, recents: RecentSearches = RecentSearches(), staged: PendingMail? = nil
-    ) {
-        var server: ServerSearch?
-        if let sync {
-            server = { query in await sync.searchServer(query) }
-        }
-        self.init(store: store, recents: recents, searchServer: server, staged: staged)
-    }
+    /// The recent items being read.
+    @ObservationIgnored private var recentLoad: Task<Void, Never>?
+    /// The people being read, for a test to wait on.
+    @ObservationIgnored var peopleLoad: Task<Void, Never>?
 
     init(
-        store: MailStore, recents: RecentSearches = RecentSearches(), debounce: Duration = .milliseconds(250),
-        scanFiles: @escaping FileScan = { store, rows in SearchModel.attachmentFiles(store, rows) },
-        searchServer: ServerSearch? = nil, now: @escaping @Sendable () -> Date = { Date() },
+        app: AppModel, recents: RecentSearches = RecentSearches(),
+        debounce: Duration = .milliseconds(250), now: @escaping @Sendable () -> Date = { Date() },
         staged: PendingMail? = nil
     ) {
+        self.app = app
         self.staged = staged
-        self.store = store
         self.recents = recents
         self.debounce = debounce
-        self.scanFiles = scanFiles
-        self.searchServer = searchServer
         self.now = now
-        let accounts = (try? store.accounts()) ?? []
-        ownAddresses = Set(accounts.map { $0.email.lowercased() })
-        people = PeopleIndex.known(store, accounts: accounts)
-        frequentPeople = Array(people.prefix(10))
+        people = []
+        frequentPeople = []
         recentSearches = recents.all
         recentItems = []
+        app.listenToMail(self)
         reloadRecentItems()
+        peopleLoad = Task { [weak self] in await self?.loadPeople() }
+    }
+
+    /// The people the owner knows, from the engine (`mail.people`): the frequent ones show before
+    /// typing, the rest are found by name or address.
+    func loadPeople() async {
+        let own = ownAddresses
+        let known = await app.onEngine { client throws(ClientError) in try await client.people() } ?? []
+        people = known.filter { !own.contains($0.email.lowercased()) }.map { Address(name: $0.name, email: $0.email) }
+        frequentPeople = Array(people.prefix(10))
+    }
+
+    /// The owner's own addresses, lower-cased: never a person to find.
+    var ownAddresses: Set<String> {
+        Set(app.engineAccounts.map { $0.address.lowercased() })
     }
 
     /// The chips offered: a person's mail has no events.
@@ -205,32 +250,37 @@ public final class SearchModel {
         }
     }
 
-    /// What the list says when it has nothing to show.
-    public enum EmptyState: Sendable { case hasResults, pressSearch, nothingAnywhere }
+    /// What the list says when it has nothing to show: `failed` when the engine could not be searched.
+    public enum EmptyState: Sendable { case hasResults, pressSearch, nothingAnywhere, failed }
 
     public var emptyState: EmptyState {
         guard results.isEmpty, !isAskingServers else { return .hasResults }
+        if readFailed { return .failed }
         return submitted ? .nothingAnywhere : .pressSearch
     }
 
-    /// The name of a folder, for the rows of a person's mail.
-    public func folderName(_ id: FolderID) -> String? {
-        if folderNames.isEmpty {
-            for account in (try? store.accounts()) ?? [] {
-                for folder in (try? store.folders(account.id)) ?? [] { folderNames[folder.id] = folder.name }
-            }
-        }
-        return folderNames[id]
+    /// The name of a folder, for the rows of a person's mail: as the folder list names it.
+    public func folderName(_ id: String) -> String? {
+        app.engineFolders.first { $0.id == id }.map(FolderNames.name)
     }
 
     private func reloadRecentItems() {
-        recentItems = recents.items.compactMap { try? store.message($0) }
+        let ids = recents.items
+        let previous = recentLoad
+        recentLoad = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            let found = await app.onEngine { client throws(ClientError) in try await client.rows(ids) }
+            recentItems = found ?? []
+        }
     }
 
     /// Waits until the results for the current query and chip are in (for tests and the view).
     public func settled() async {
         if let asking { await asking.value }
         await resultsSettled()
+        await recentLoad?.value
+        await forgetting?.value
     }
 
     /// Waits until the results for the current query and chip are in, not for the servers.
@@ -245,16 +295,17 @@ public final class SearchModel {
     public func submit() async {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        app.usage.signal(.searchSubmitted)
         recents.add(text)
         recentSearches = recents.all
         submitted = true
-        enqueueAsk(serverQuery)
+        enqueueAsk(serverAsks)
         await asking?.value
         await resultsSettled()
     }
 
     /// A result was opened: it is shown among the recent items next time.
-    public func opened(_ id: MessageID) {
+    public func opened(_ id: String) {
         recents.addItem(id)
         reloadRecentItems()
         // Opened from search: it stays, so the message view has something to show.
@@ -267,21 +318,12 @@ public final class SearchModel {
         recentItems = []
     }
 
-    /// Search closes: the mail the servers' search brought in goes again (unless it was opened or
-    /// a change to it still waits for the server), so it does not linger in folder lists.
+    /// Search closes: nothing more is asked, and the mail the servers' search brought in goes
+    /// again (unless it was opened or a change to it still waits for the server).
     public func close() {
         isClosed = true
         pending?.cancel()
-        removeBroughtIn()
-    }
-
-    /// The mail the servers brought in goes, unless a change to it still waits for the server.
-    func removeBroughtIn() {
-        let waiting = Set(((try? store.pendingActions()) ?? []).compactMap { Self.message(of: $0.action) })
-        for id in broughtIn where !waiting.contains(id) {
-            try? store.removeMessage(id)
-        }
-        broughtIn = []
+        forgetBroughtIn()
     }
 
     /// The person's mail is shown instead of the search; false (and nothing changes) for a person
@@ -298,12 +340,8 @@ public final class SearchModel {
     public func removeToken() {
         guard token != nil else { return }
         token = nil
-        if !submitted { filter = SearchFilter() }
+        if !submitted { filter = SearchFilters() }
         schedule(after: .zero)
-    }
-
-    static func message(of action: MailAction) -> MessageID? {
-        action.target
     }
 
     // MARK: - Highlighting

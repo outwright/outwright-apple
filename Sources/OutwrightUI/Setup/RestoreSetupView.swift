@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightSync
+import OutwrightClient
 import SwiftUI
 
 /// Restoring a setup file: its six words, then what it holds, then what was added. The model is
@@ -21,10 +21,9 @@ struct RestoreSetupView: View {
         }
         .interactiveDismissDisabled(model?.state == .restoring)
         .onAppear {
-            guard model == nil else { return }
-            let model = app.setupModel()
-            model.open(url)
+            guard model == nil, let model = app.setup.setupModel() else { return }
             self.model = model
+            Task { await model.open(url) }
         }
         .onDisappear { model?.dismissed() }
     }
@@ -35,6 +34,7 @@ private struct RestoreSetupFlow: View {
     let app: AppModel
     let model: SetupModel
     @State private var typed = ""
+    @State private var suggestions: [String] = []
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -42,6 +42,7 @@ private struct RestoreSetupFlow: View {
             .navigationTitle(Text(ui: "Import"))
             .inlineNavigationTitle()
             .toolbar { toolbar }
+            .setupQuestion(model)
     }
 
     @ViewBuilder private var content: some View {
@@ -99,11 +100,11 @@ private struct RestoreSetupFlow: View {
     private func entry(_ problem: RestoreState.EntryProblem?) -> some View {
         Form {
             Section {
-                TextField(text: $typed) { Text(ui: "Six words") }
+                TextField(text: $typed) { Text(ui: "Passphrase") }
                     .passphraseEntry()
                     .onSubmit { open() }
                     .accessibilityIdentifier("restore.passphrase")
-                let suggestions = SetupModel.suggestions(for: typed)
+                    .task(id: typed) { suggestions = await model.suggestions(for: typed) }
                 if !suggestions.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -123,12 +124,12 @@ private struct RestoreSetupFlow: View {
             } footer: {
                 switch problem {
                 case .notTheWords:
-                    Text(ui: "Type the six words shown when the file was made.").foregroundStyle(Theme.delete)
+                    Text(ui: "Type the passphrase the file was made with.").foregroundStyle(Theme.delete)
                 case .wrongPassphrase:
-                    Text(ui: "These words don't open the file. Check them and try again.")
+                    Text(ui: "This passphrase doesn't open the file. Check it and try again.")
                         .foregroundStyle(Theme.delete)
                 case nil:
-                    Text(ui: "The six words shown on the device the file was made on.")
+                    Text(ui: "The six words shown on the device the file was made on, or the passphrase chosen there.")
                 }
             }
             Section {
@@ -149,7 +150,7 @@ private struct RestoreSetupFlow: View {
     private func previewForm(_ preview: SetupPreview) -> some View {
         Form {
             made(preview)
-            SetupItemSections(items: preview.items.flatMap(\.items), choosing: model)
+            SetupItemSections(items: preview.items, choosing: model)
             if !preview.notInThisBuild.isEmpty {
                 Section {
                     ForEach(Array(preview.notInThisBuild.enumerated()), id: \.offset) {
@@ -179,21 +180,22 @@ private struct RestoreSetupFlow: View {
                 .accessibilityIdentifier("restore.restore")
             }
         }
-        .setupQuestion(model, source: .file)
     }
 
     /// Where and when the file was made, and what happens to what the device has.
     private func made(_ preview: SetupPreview) -> some View {
         Section {
             LabeledContent {
-                Text(verbatim: preview.bundle.shownDevice)
+                Text(verbatim: SetupTextCleaning.line(preview.device))
             } label: {
                 Text(ui: "Made on")
             }
-            LabeledContent {
-                Text(preview.bundle.created, format: .dateTime.day().month().year().hour().minute())
-            } label: {
-                Text(ui: "Date")
+            if let created = preview.created {
+                LabeledContent {
+                    Text(created, format: .dateTime.day().month().year().hour().minute())
+                } label: {
+                    Text(ui: "Date")
+                }
             }
         } footer: {
             Text(
@@ -207,7 +209,7 @@ private struct RestoreSetupFlow: View {
     private func restore() async {
         await model.restore()
         if case .report(let report) = model.state, report.changedAnything {
-            await app.restoredFromSetup()
+            await app.setup.restoredFromSetup()
         }
     }
 }
@@ -222,7 +224,7 @@ struct SetupReportForm: View {
         case device(SetupOrigin?)
     }
 
-    let report: SetupImportReport
+    let report: SetupReport
     let source: Source
 
     var body: some View {
@@ -234,10 +236,12 @@ struct SetupReportForm: View {
                     } label: {
                         Text(ui: "From")
                     }
-                    LabeledContent {
-                        Text(origin.created, format: .dateTime.day().month().year().hour().minute())
-                    } label: {
-                        Text(ui: "Date")
+                    if let created = origin.created {
+                        LabeledContent {
+                            Text(created, format: .dateTime.day().month().year().hour().minute())
+                        } label: {
+                            Text(ui: "Date")
+                        }
                     }
                 }
             }
@@ -285,6 +289,28 @@ struct SetupReportForm: View {
                     }
                 }
             }
+            if !report.keptHere.isEmpty {
+                Section {
+                    rows(report.keptHere)
+                } header: {
+                    Text(ui: "Only on this device")
+                } footer: {
+                    switch source {
+                    case .file:
+                        Text(
+                            ui: """
+                                The file doesn't have these keys. They're kept here so older mail still opens, but \
+                                they're no longer in use.
+                                """)
+                    case .device:
+                        Text(
+                            ui: """
+                                Your other device doesn't have these keys. They're kept here so older mail still \
+                                opens, but they're no longer in use.
+                                """)
+                    }
+                }
+            }
             toDo(report)
             if !report.skipped.isEmpty {
                 skipped(report.skipped)
@@ -293,7 +319,7 @@ struct SetupReportForm: View {
     }
 
     /// What the owner still does for the accounts restored.
-    @ViewBuilder private func toDo(_ report: SetupImportReport) -> some View {
+    @ViewBuilder private func toDo(_ report: SetupReport) -> some View {
         if !report.signInAgain.isEmpty {
             Section {
                 rows(report.signInAgain)
@@ -316,10 +342,10 @@ struct SetupReportForm: View {
             Section {
                 rows(report.phoneContactsOff)
             } header: {
-                Text(ui: "Contacts not saved to iPhone")
+                Text(uiNamingDevice: "Contacts not saved to iPhone")
             } footer: {
                 Text(
-                    ui: """
+                    uiNamingDevice: """
                         Outwright isn't allowed to use Contacts, so Save contacts to iPhone is off for these. \
                         Turn it on in the account's settings.
                         """)
@@ -345,7 +371,7 @@ struct SetupReportForm: View {
         }
     }
 
-    static func reason(_ reason: SkipReason) -> Text {
+    static func reason(_ reason: SetupSkipReason) -> Text {
         switch reason {
         case .alreadyHere: Text(ui: "Already here")
         case .notInThisBuild: Text(ui: "Not in this version")
@@ -356,12 +382,11 @@ struct SetupReportForm: View {
 }
 
 extension View {
-    /// The keyboard for typing the six words: no capitals, corrections or suggestions of its own.
+    /// The keyboard for typing the passphrase: no capitals, corrections or suggestions of its own.
     fileprivate func passphraseEntry() -> some View {
         #if os(iOS)
             self.textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .keyboardType(.asciiCapable)
         #else
             self.autocorrectionDisabled()
         #endif

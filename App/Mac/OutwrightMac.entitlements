@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-FileCopyrightText: Outwright contributors -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- The open build's Mac app (App/open.yml): the hardened runtime's camera, for a photo to attach.
+     Not sandboxed: the daemon's socket and helper are outside any container. -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.device.camera</key>
+	<true/>
+</dict>
+</plist>

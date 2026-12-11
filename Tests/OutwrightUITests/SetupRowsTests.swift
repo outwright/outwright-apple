@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightSync
+import OutwrightClient
 import Testing
 
 @testable import OutwrightUI
 
 @Suite struct SetupRowsTests {
-    func item(_ kind: SetupItem.Kind, _ label: String) -> SetupItem { SetupItem(kind: kind, label: label) }
+    func item(_ kind: SetupItemKind, _ label: String) -> SetupItem { SetupItem(kind: kind, label: label) }
 
     /// Contacts' keys are counted, never listed one by one; the rest keep their order.
     @Test func contactKeysAreCounted() {

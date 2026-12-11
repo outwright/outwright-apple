@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// Accept, Tentative and Decline for an invitation, the owner's current answer marked. One dialog
@@ -13,11 +13,11 @@ struct RSVPControl: View {
     /// The owner's answer now; nil or NEEDS-ACTION when there is none.
     let response: Attendee.Response?
     /// The occurrence the answer may be for alone; nil answers the whole event at once.
-    let occurrence: EditScope?
+    let occurrence: EventScope?
     let canWithholdReply: Bool
     /// "Add a comment…" is offered: the reply that goes can carry one.
     let canComment: Bool
-    let answer: (Attendee.Response, _ sendReply: Bool, EditScope, _ comment: String?) -> Void
+    let answer: (Attendee.Response, _ sendReply: Bool, EventScope, _ comment: String?) -> Void
 
     /// The answer tapped, waiting for the dialog.
     @State private var asked: Attendee.Response?
@@ -37,8 +37,10 @@ struct RSVPControl: View {
             }
             if let commenting { commentField(commenting) }
         }
+        .closesForQuit(isAsking)
         .confirmationDialog(title, isPresented: isAsking, titleVisibility: .visible, presenting: asked) { choice in
-            ForEach(Array(choices.enumerated()), id: \.offset) { _, option in
+            let options = Self.choices(occurrence: occurrence, canWithholdReply: canWithholdReply)
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                 Button { answer(choice, option.sends, option.scope, nil) } label: { Text(ui: option.label) }
                     .accessibilityIdentifier("rsvp.\(option.identifier)")
             }
@@ -63,15 +65,15 @@ struct RSVPControl: View {
     }
 
     /// One button of the dialog: what it says, and the scope and sending it answers with.
-    private struct Choice {
+    struct Choice {
         let label: LocalizedStringKey
         let identifier: String
-        let scope: EditScope
+        let scope: EventScope
         let sends: Bool
     }
 
     /// The dialog's buttons: every open question's answers, combined.
-    private var choices: [Choice] {
+    static func choices(occurrence: EventScope?, canWithholdReply: Bool) -> [Choice] {
         switch (occurrence, canWithholdReply) {
         case let (occurrence?, true):
             [Choice(
@@ -120,7 +122,7 @@ struct RSVPControl: View {
     }
 
     private func send(
-        _ response: Attendee.Response, scope: EditScope, label: LocalizedStringKey, identifier: String
+        _ response: Attendee.Response, scope: EventScope, label: LocalizedStringKey, identifier: String
     ) -> some View {
         Button {
             answer(response, true, scope, comment)
@@ -137,7 +139,7 @@ struct RSVPControl: View {
         let isCurrent = response == choice
         return Button {
             // Nothing to ask: the whole event, and the server answers the organiser with no comment.
-            if occurrence == nil && !canWithholdReply && !canComment {
+            if Self.answersAtOnce(occurrence: occurrence, canWithholdReply: canWithholdReply, canComment: canComment) {
                 answer(choice, true, .event, nil)
             } else {
                 asked = choice
@@ -157,6 +159,11 @@ struct RSVPControl: View {
         .tint(isCurrent ? EventDetailsView.color(choice) : Theme.secondaryText)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .accessibilityIdentifier("rsvp.\(Self.identifier(choice))")
+    }
+
+    /// Nothing is left to ask: the whole event, a reply the server sends, and no comment to add.
+    static func answersAtOnce(occurrence: EventScope?, canWithholdReply: Bool, canComment: Bool) -> Bool {
+        occurrence == nil && !canWithholdReply && !canComment
     }
 
     private var isAsking: Binding<Bool> {

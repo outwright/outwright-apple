@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 public import Foundation
-public import OutwrightStore
 
 /// What a test build hooks into the app at launch: a clock that runs ahead, a sample in place of
 /// the real model, providers pointed at fake servers. A shipped build has none: hooks are classes
@@ -20,11 +19,10 @@ public protocol LaunchHooks: AnyObject {
     func providers(_ providers: [any AccountProvider]) -> [any AccountProvider]
     /// The sample model is made: a hook may add to it (a provider's sample account).
     func sampleStarted(_ model: AppModel)
-    /// Before the app's own store opens in `folder`: a hook may clear what an earlier run left.
+    /// Before the app's own files are opened in `folder`: a hook may clear what an earlier run left.
     func prepare(storeFolder folder: URL)
-    /// The app's own store is open and nothing has read it yet: a hook may add to it (a test's
-    /// accounts).
-    func storeOpened(_ store: MailStore)
+    /// Whether What's new is shown; a test that is not about it keeps it off its screens.
+    var showsWhatsNew: Bool { get }
 }
 
 extension LaunchHooks {
@@ -34,7 +32,7 @@ extension LaunchHooks {
     public func providers(_ providers: [any AccountProvider]) -> [any AccountProvider] { providers }
     public func sampleStarted(_ model: AppModel) {}
     public func prepare(storeFolder folder: URL) {}
-    public func storeOpened(_ store: MailStore) {}
+    public var showsWhatsNew: Bool { true }
 }
 
 /// The hooks a build names, found by their Objective-C class names; a name that is no hook is
@@ -57,9 +55,20 @@ public struct LaunchHookSet {
         hooks.contains { $0.startsSample }
     }
 
-    /// The sample's model, once every hook has added to it.
+    public var showsWhatsNew: Bool {
+        hooks.allSatisfy { $0.showsWhatsNew }
+    }
+
+    /// The sample's model, once every hook has added to it. Made once: each model starts an engine on
+    /// the sample's one home (a lazy `compactMap`'s `first` would make it twice, finding its index and
+    /// then reading it).
     public func sampleModel() -> AppModel? {
-        guard let model = hooks.lazy.compactMap({ $0.sampleModel() }).first else { return nil }
+        var made: AppModel?
+        for hook in hooks {
+            made = hook.sampleModel()
+            if made != nil { break }
+        }
+        guard let model = made else { return nil }
         for hook in hooks {
             hook.sampleStarted(model)
         }
@@ -72,9 +81,5 @@ public struct LaunchHookSet {
 
     public func prepare(storeFolder folder: URL) {
         for hook in hooks { hook.prepare(storeFolder: folder) }
-    }
-
-    public func storeOpened(_ store: MailStore) {
-        for hook in hooks { hook.storeOpened(store) }
     }
 }

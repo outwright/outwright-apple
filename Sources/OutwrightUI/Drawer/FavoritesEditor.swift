@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// Choose which folders are Favorites.
@@ -9,7 +9,7 @@ struct FavoritesEditor: View {
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 28
     let model: DrawerModel
     @Environment(\.dismiss) private var dismiss
-    @State private var chosen: Set<FolderID> = []
+    @State private var chosen: Set<String> = []
 
     var body: some View {
         NavigationStack {
@@ -49,7 +49,8 @@ struct FavoritesEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        model.setFavorites(chosen)
+                        let chosen = chosen
+                        Task { await model.setFavorites(chosen) }
                         dismiss()
                     } label: {
                         Text(ui: "Done")
@@ -64,6 +65,6 @@ struct FavoritesEditor: View {
 
     private func accountName(_ section: DrawerSection) -> String {
         guard case .account(let id) = section.kind else { return "" }
-        return model.accounts.first { $0.id == id }?.email ?? ""
+        return model.accounts.first { $0.id == id }?.address ?? ""
     }
 }

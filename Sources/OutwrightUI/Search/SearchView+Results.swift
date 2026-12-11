@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 extension SearchView {
@@ -24,31 +24,77 @@ extension SearchView {
                     sectionHeader(section)
                 }
             }
-            if model.isAskingServers {
-                HStack {
-                    Spacer()
+            if serverWait.isShown {
+                VStack(spacing: 6) {
                     ProgressView()
-                    Spacer()
+                    if !model.stillSearching.isEmpty {
+                        serverNote(Text(ui: "Still searching \(model.stillSearching.formatted(.list(type: .and)))…"))
+                    }
                 }
+                .frame(maxWidth: .infinity)
+                .listRowSeparator(.hidden)
+            } else if model.emptyState == .hasResults, !serverNotes.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(serverNotes.indices, id: \.self) { serverNote(serverNotes[$0]) }
+                }
+                .frame(maxWidth: .infinity)
                 .listRowSeparator(.hidden)
             }
         }
+        .onChange(of: model.isAskingServers, initial: true) { _, asking in serverWait.set(asking) }
+        .onAppear { serverWait.set(model.isAskingServers) }
         .listStyle(.plain)
         .scrollDismissesKeyboard(.immediately)
         .opensAttachment($opening)
         .overlay {
-            if model.emptyState != .hasResults {
+            if model.emptyState == .failed {
+                ContentUnavailableView {
+                    Label { Text(ui: "The list couldn't be read. Try again.") } icon: {
+                        Image(systemName: Icons.warningFilled)
+                    }
+                } description: {
+                    ForEach(serverNotes.indices, id: \.self) { serverNotes[$0] }
+                }
+            } else if model.emptyState != .hasResults {
                 ContentUnavailableView {
                     Label { Text(ui: "No results") } icon: { Image(systemName: Icons.search) }
                 } description: {
-                    if model.emptyState == .nothingAnywhere {
-                        Text(ui: "No results on this phone or the server")
-                    } else {
-                        Text(ui: "Press Search to look on the server too.")
+                    switch (model.emptyState == .nothingAnywhere, inMacColumn) {
+                    case (true, false): Text(uiNamingDevice: "No results on this phone or the server")
+                    case (false, false): Text(ui: "Press Search to look on the server too.")
+                    case (true, true): Text(ui: "No results here or on the server")
+                    case (false, true): Text(ui: "Press Return to look on the server too.")
                     }
+                    ForEach(serverNotes.indices, id: \.self) { serverNotes[$0] }
                 }
             }
         }
+    }
+
+    /// The accounts that ran out of time in the search on the servers, and those that could not be
+    /// searched, once it is done.
+    private var serverNotes: [Text] {
+        guard !model.isAskingServers else { return [] }
+        var notes: [Text] = []
+        // Part of what is shown could not be read: what is missing is not taken for nothing found.
+        if model.readFailed, model.emptyState == .hasResults {
+            notes.append(Text(ui: "The list couldn't be read. Try again."))
+        }
+        if !model.didNotFinish.isEmpty {
+            notes.append(Text(ui: "Couldn't finish searching \(model.didNotFinish.formatted(.list(type: .and)))"))
+        }
+        if !model.couldNotSearch.isEmpty {
+            notes.append(Text(ui: "Couldn't search \(model.couldNotSearch.formatted(.list(type: .and)))"))
+        }
+        return notes
+    }
+
+    /// A line under the results about the search on the servers.
+    private func serverNote(_ text: Text) -> some View {
+        text
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
     }
 
     /// The group's name, and under All a See all that picks that kind's chip.
@@ -101,7 +147,7 @@ extension SearchView {
                 openCard: { openCard(person) })
         case .event(let event):
             Button {
-                app.pendingEvent = EventRequest(event: event.id, occurrence: event.occurrence.recurrenceID)
+                app.pendingEvent = event.request
                 app.searchHandedOver()
             } label: {
                 SearchEventRow(event: event, query: model.query)
@@ -132,28 +178,32 @@ extension SearchView {
     }
 
     /// A message hit as the inbox shows it, with its folder.
-    private func messageRow(_ message: MessageRow) -> some View {
+    private func messageRow(_ message: MailRow) -> some View {
         Button {
             open(message)
         } label: {
             MessageRowView(
                 row: message,
                 label: DaySections.rowLabel(message.date, now: Date(), calendar: .autoupdatingCurrent),
-                folderName: model.folderName(message.folderID))
+                folderName: model.folderName(message.folder))
         }
     }
 
     private func openCard(_ person: SearchPerson) {
-        app.pendingPerson = PersonRequest(address: person.address, contact: person.contact)
+        let address = person.address.map { MailAddress(name: $0.name, email: $0.email) }
+        app.pendingPerson = PersonRequest(address: address, contact: person.contact)
         app.searchHandedOver()
     }
 
+    /// Opens the file the engine holds; when it is gone (or another is there now), its message.
     private func openFile(_ file: FileHit) {
-        guard let attachment = SearchModel.attachment(file, in: app.store) else {
-            open(file.message)
-            return
+        Task {
+            guard let data = await app.attachment(file.message.id, index: file.index), data.name == file.name else {
+                open(file.message)
+                return
+            }
+            opening = ShownAttachment(file: data, from: AttachmentSource(message: file.message.id, index: file.index))
         }
-        opening = ShownAttachment(attachment: attachment)
     }
 
     func twoLines(_ first: AttributedString, _ second: Text) -> some View {

@@ -1,16 +1,18 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightSync
+import OutwrightClient
 
-/// Before a restore: a switch per account, and after the button each difference asked in turn.
+/// Before a restore: a switch per account, and after the button each difference the engine asks,
+/// in turn. The same for a file and for a setup straight from another device.
 extension SetupModel {
     /// Whether the account (by address) is brought here.
     public func isIncluded(_ address: String) -> Bool { !leavingOff.contains(address.lowercased()) }
 
-    /// Brings the account (by address) here, or leaves it off this device.
+    /// Brings the account (by address) here, or leaves it off this device; only while the list waits
+    /// for the button.
     public func setIncluded(_ address: String, _ included: Bool) {
-        guard case .preview = state, question == nil else { return }
+        guard answeringList != nil, !isAdding, question == nil else { return }
         if included {
             leavingOff.remove(address.lowercased())
         } else {
@@ -23,30 +25,45 @@ extension SetupModel {
         guard question != nil, let answering else { return }
         self.answering = nil
         question = nil
-        answering.resume(returning: useOther)
+        answering.resume(returning: useOther ? .use : .keep)
     }
 
-    /// Asks each difference of the preview, for an account brought here, in turn. False when the
-    /// questions ended unanswered (the preview was replaced, or the other device left).
-    func askQuestions() async -> Bool {
-        guard case .preview(let preview) = state, question == nil else { return false }
-        replacing = []
-        for difference in preview.differences where isIncluded(difference.label) {
-            question = difference
-            let answer = await withCheckedContinuation { answering = $0 }
-            guard let answer else { return false }
-            if answer { replacing.insert(difference) }
+    /// Waits for the owner's answer to one of the engine's questions: the list until the button
+    /// (`bringHere`), a difference as `question`. Another while one waits is stopped.
+    func choose(_ asked: SetupQuestion) async -> SetupAnswer {
+        switch asked.kind {
+        case .list:
+            guard answeringList == nil else { return .cancel }
+            isAdding = false
+            leavingOff = Set(asked.leftOff.map { $0.lowercased() })
+            return await withCheckedContinuation { answeringList = $0 }
+        case .send:
+            return .cancel
+        default:
+            guard answering == nil else { return .cancel }
+            question = asked
+            return await withCheckedContinuation { answering = $0 }
         }
-        question = nil
+    }
+
+    /// The button: the list is answered with the accounts left off. False when no list waits.
+    func bringHere() -> Bool {
+        guard let list = answeringList, question == nil else { return false }
+        answeringList = nil
+        isAdding = true
+        list.resume(returning: .use(leavingOff: leavingOff.sorted()))
         return true
     }
 
-    /// Ends any question unanswered; nothing is added for it.
+    /// Ends every question unanswered: the engine is told to stop, and adds nothing.
     func endQuestions() {
         question = nil
+        isAdding = false
         let waiting = answering
         answering = nil
-        waiting?.resume(returning: nil)
+        waiting?.resume(returning: .cancel)
+        let list = answeringList
+        answeringList = nil
+        list?.resume(returning: .cancel)
     }
-
 }

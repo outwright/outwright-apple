@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// A person in the results: avatar, name (matches in bold), address or phone, and the card button.
@@ -43,7 +43,7 @@ struct SearchPersonRow: View {
 /// An event in the results: calendar mark, title (matches in bold), day and time.
 struct SearchEventRow: View {
     @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 44
-    let event: CalendarEvent
+    let event: CalendarEventRow
     let query: String
 
     var body: some View {
@@ -54,16 +54,16 @@ struct SearchEventRow: View {
                 .overlay { Image(systemName: Icons.calendar).foregroundStyle(Theme.onAccent) }
                 .accessibilityHidden(true)
             SearchTwoLines(
-                first: SearchModel.highlighted(event.occurrence.details.title, query: query),
-                second: Text(verbatim: Self.when(event.occurrence, now: Date(), in: .autoupdatingCurrent)))
+                first: SearchModel.highlighted(event.title, query: query),
+                second: Text(verbatim: Self.when(event, now: Date(), in: .autoupdatingCurrent)))
         }
     }
 
     /// "Today · 09:00 – 11:30": the day as a word near today, else a weekday or a date; the hours, or
     /// all day.
-    static func when(_ occurrence: Occurrence, now: Date, in phone: Calendar) -> String {
+    static func when(_ occurrence: CalendarEventRow, now: Date, in phone: Calendar) -> String {
         let locale = phone.locale ?? .current
-        let start = occurrence.allDayStart.flatMap { EventText.day($0, phone) } ?? occurrence.start
+        let start = occurrence.allDayFirst.flatMap { EventText.day($0, phone) } ?? occurrence.start
         let day: String
         if phone.isDateInToday(start) {
             day = L10n.string("Today", locale: locale)
@@ -81,7 +81,7 @@ struct SearchEventRow: View {
             if !sameYear { style = style.year() }
             day = start.formatted(style)
         }
-        guard occurrence.allDayStart == nil else { return day + " · " + L10n.string("All day", locale: locale) }
+        guard !occurrence.allDay else { return day + " · " + L10n.string("All day", locale: locale) }
         let clock = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: phone,
                                      timeZone: phone.timeZone)
         let end = max(occurrence.end, occurrence.start)

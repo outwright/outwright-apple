@@ -1,35 +1,30 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
-import OutwrightSync
+import OutwrightClient
 import SwiftUI
 
-/// "Sign in again" for an OAuth account whose sign-in is gone: its provider's sheet, as when
-/// adding it; on success its sync resumes. Not shown when the build lacks the provider.
+/// "Sign in again" for an account that signs in in the browser whose sign-in is gone: the engine
+/// signs it in again with its provider (`accounts.signin`), as when adding it; on success its sync
+/// resumes. Not shown when the build lacks the provider.
 struct SignInAgainButton: View {
     let app: AppModel
-    let account: Account
-    @State private var model: (any ProviderSignIn)?
+    let account: EngineAccount
+    @State private var isSigningIn = false
     @State private var failure: String?
 
-    init(app: AppModel, account: Account) {
-        self.app = app
-        self.account = account
-        _model = State(initialValue: app.signIn(for: account))
-    }
-
     var body: some View {
-        if let model {
+        if app.setup.provider(of: account) != nil {
             Group {
-                if model.isSigningIn {
+                if isSigningIn {
                     ProgressView()
                 } else {
-                    Button { signIn(model) } label: { Text(ui: "Sign in again") }
+                    Button { signIn() } label: { Text(ui: "Sign in again") }
                         .font(.subheadline.weight(.semibold))
                         .accessibilityIdentifier("problem.signInAgain")
                 }
             }
+            .closesForQuit { failure = nil }
             .alert(
                 Text(ui: "Not signed in"), isPresented: .constant(failure != nil), presenting: failure
             ) { _ in
@@ -40,10 +35,12 @@ struct SignInAgainButton: View {
         }
     }
 
-    private func signIn(_ model: any ProviderSignIn) {
+    private func signIn() {
+        isSigningIn = true
         Task {
+            defer { isSigningIn = false }
             do throws(ProviderSignInError) {
-                try await model.signInAgain(account)
+                _ = try await app.setup.signIn(email: account.address, provider: account.provider)
             } catch {
                 if case let .failed(text) = error { failure = text }
                 return

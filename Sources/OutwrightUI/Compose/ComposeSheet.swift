@@ -3,9 +3,9 @@
 
 import SwiftUI
 
-/// The compose sheet: what a reply, forward or draft starts from is read (and opened) away from the
-/// main actor first, its body fetched when it isn't on the phone, then the message being written
-/// shows. When the body can't be had, it says so and never opens a cut copy.
+/// The compose sheet: the engine starts the message first (a reply's, forward's or draft's message
+/// read, its body fetched when it isn't on the phone), then the message being written shows. When
+/// the body can't be had, it says so and never opens a cut copy.
 struct ComposeSheet: View {
     let app: AppModel
     let request: ComposeRequest
@@ -19,6 +19,16 @@ struct ComposeSheet: View {
     }
 
     var body: some View {
+        // The spinner while the message is started stays a moment after it comes, over it.
+        ZStack { phases }.overlay { WaitIndicator(isLoading) }
+    }
+
+    private var isLoading: Bool {
+        if case .loading = phase { return true }
+        return false
+    }
+
+    @ViewBuilder private var phases: some View {
         switch phase {
         case .ready(let model):
             ComposeView(app: app, model: model)
@@ -36,18 +46,18 @@ struct ComposeSheet: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.background)
         case .loading:
-            ProgressView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.background)
-                .task {
-                    let language = Bundle.module.preferredLocalizations.first ?? "en"
-                    let started = await ComposeModel.start(
-                        request: request, store: app.store, accounts: app.writableAccounts,
-                        accountInView: app.accountInView?.id,
-                        defaultAccount: app.defaultAccountID, locale: Locale(identifier: language),
-                        protectionScreens: app.modules.protectionScreens, fetchBody: { await app.fetchBody($0) })
-                    phase = started.map(Phase.ready) ?? .unavailable
-                }
+            // ✕ is there while the engine starts the message, so a slow start never holds the owner.
+            VStack(spacing: 0) {
+                EditorHeader(close: { dismiss() }, confirm: nil, confirmEnabled: false, middle: { EmptyView() })
+                Spacer()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.background)
+            .task {
+                let language = Bundle.module.preferredLocalizations.first ?? "en"
+                let started = await app.startCompose(request, locale: Locale(identifier: language))
+                phase = started.map(Phase.ready) ?? .unavailable
+            }
         }
     }
 }

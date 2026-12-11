@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightMIME
-import OutwrightModel
+import OutwrightClient
 import Testing
 
 @testable import OutwrightUI
@@ -15,16 +14,15 @@ import Testing
 
     private func row(
         read: Bool = true, flagged: Bool = false, attachment: Bool = false, invitation: Bool = false, count: Int = 1
-    ) -> MessageRow {
-        MessageRow(
-            id: MessageID(raw: 1), accountID: AccountID(), folderID: FolderID(raw: 1), uid: 1,
-            threadID: ThreadID(raw: "t"), from: Address(name: "Maja Ek", email: "maja@example.org"), to: [], cc: [],
-            subject: "Board meeting", preview: "See you at seven.", date: Date(), isRead: read, isFlagged: flagged,
-            hasAttachment: attachment, isInvitation: invitation, inboxClass: .focused, hasBody: false,
-            threadCount: count)
+    ) -> MailRow {
+        MailRow(
+            id: "m1", thread: "t1", account: "a", folder: "f1", date: Date(),
+            from: MailAddress(name: "Maja Ek", email: "maja@example.org"), subject: "Board meeting",
+            preview: "See you at seven.", unread: !read, flagged: flagged, hasAttachments: attachment,
+            invitation: invitation, threadCount: count)
     }
 
-    private func label(_ row: MessageRow, _ locale: Locale) -> String {
+    private func label(_ row: MailRow, _ locale: Locale) -> String {
         RowAccessibility.label(row, time: "7:53 PM", locale: locale)
     }
 
@@ -48,7 +46,7 @@ import Testing
         }
     }
 
-    private func row(with state: State) -> MessageRow {
+    private func row(with state: State) -> MailRow {
         switch state {
         case .flagged: row(flagged: true)
         case .unread: row(read: false)

@@ -24,10 +24,11 @@ public enum Theme {
     public static let accentSoft = adaptive(light: 0xF8E4DB, dark: 0x40261D)
     public static let flag = Color(hex: 0xE8B400)
     public static let delete = Color(hex: 0xD13438)
-    /// The swipes' own colours: Archive, Move and Mark as read.
+    /// The swipes' own colours: Archive, Move, Mark as read and Junk.
     public static let archive = Color(hex: 0x2E7D4F)
     public static let move = Color(hex: 0x6B5BB8)
     public static let read = Color(hex: 0x2F6DB5)
+    public static let junk = Color(hex: 0x6E6A64)
     public static let secondaryText = Color.secondary
     /// Something that needs the owner's attention but is not a failure: a key not yet published, a conflict.
     public static let warning = adaptive(light: 0xB95C00, dark: 0xF2A04A)
@@ -42,7 +43,10 @@ public enum Theme {
     /// The row whose message is open beside the list.
     public static let selectedRow = adaptive(light: 0xEFE9E4, dark: 0x2A2826)
     public static let separator = adaptive(light: 0xE8E2DD, dark: 0x2E2C2A)
-    public static let background = adaptive(light: 0xFDFBF9, dark: 0x161514)
+    public static let background = adaptive(light: 0xFDFBF9, dark: darkBackground)
+    /// The background and the text of a page in dark mode: a message's own colours are turned around these.
+    static let darkBackground: UInt32 = 0x161514
+    static let darkText: UInt32 = 0xF3EEEA
     public static let drawerBackground = adaptive(light: 0xF6F2EE, dark: 0x1E1C1B)
     /// A row of a grouped list (Settings), as the system draws it.
     public static var groupedRow: Color {
@@ -86,9 +90,4 @@ extension Color {
             red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
             blue: Double(hex & 0xFF) / 255)
     }
-}
-
-/// How many colours an account can be given (`Account.placed(after:colors:)`).
-public enum AccountColors {
-    public static var count: Int { Theme.avatarColors.count }
 }

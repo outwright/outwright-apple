@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
 import SwiftUI
 
 /// The week of the day in view under the calendar's title (Day, 3 Day and Agenda): a tap goes to a

@@ -11,20 +11,18 @@ struct TabCapsule: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            item(.mail, "Mail", Icons.mail)
-            item(.calendar, "Calendar", Icons.calendar)
-            item(.contacts, "Contacts", Icons.contacts)
+            ForEach(app.sections, id: \.self) { item($0) }
         }
         .padding(4)
         .glassEffect(.regular.interactive(), in: .capsule)
     }
 
-    private func item(_ tab: Tab, _ name: LocalizedStringKey, _ icon: String) -> some View {
+    private func item(_ tab: Tab) -> some View {
         let isSelected = app.selectedTab == tab
         return Button {
             app.selectedTab = tab
         } label: {
-            ModuleLabel(name, systemImage: icon)
+            ModuleLabel(tab.name, systemImage: tab.icon)
                 .labelStyle(.titleAndIcon)
                 .font(.subheadline.weight(isSelected ? .semibold : .regular))
                 .foregroundStyle(isSelected ? Theme.accent : Color.primary)

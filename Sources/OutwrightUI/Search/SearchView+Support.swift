@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightMIME
-import OutwrightModel
 import SwiftUI
 
 /// A message in the results: an envelope on the accent colour.

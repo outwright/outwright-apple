@@ -3,8 +3,7 @@
 
 public import Foundation
 public import Observation
-public import OutwrightModel
-import OutwrightStore
+public import OutwrightClient
 
 /// How the calendar shows its days. The week and the work week are offered on a wide screen; a phone
 /// shows the week when it lies on its side.
@@ -28,29 +27,29 @@ public enum WeekMode: String, Sendable, CaseIterable {
 /// A timed event laid out in its day: events that overlap one another on the clock share the width,
 /// each in its own column.
 public struct PlacedEvent: Sendable, Equatable, Identifiable {
-    public var event: CalendarEvent
+    public var event: CalendarEventRow
     public var column: Int
     public var columns: Int
     /// Minutes from the day's start on the wall clock, where the event's top and bottom are drawn.
     public var startMinute: Int
     public var endMinute: Int
 
-    public var id: String { "\(event.id.raw).\(event.occurrence.start.timeIntervalSince1970)" }
+    public var id: String { event.occurrenceKey }
 }
 
 /// One day of the calendar on the phone, with its all-day events and its timed ones.
 public struct DayColumn: Sendable, Equatable, Identifiable {
     /// The day's start on the phone.
     public var day: Date
-    public var allDay: [CalendarEvent]
+    public var allDay: [CalendarEventRow]
     public var timed: [PlacedEvent]
 
     public var id: Date { day }
     public var isEmpty: Bool { allDay.isEmpty && timed.isEmpty }
 }
 
-/// The Calendar tab: every account's chosen calendars, from the store only, so today shows at once
-/// and without the network.
+/// The Calendar tab: every account's chosen calendars, from the engine's store, so today shows at
+/// once and without the network.
 @Observable @MainActor
 public final class CalendarModel {
     /// How many days the agenda reads each way from today, and adds when one of its ends is reached.
@@ -105,6 +104,11 @@ public final class CalendarModel {
     public internal(set) var miniMonthDays: [DayColumn] = []
     /// The days the agenda lists, today and a month each way until it grows.
     public internal(set) var agendaRange: ClosedRange<Date>
+    /// The Mac's Today pane: its agenda starts at today, or at the day chosen in its month, and the
+    /// month stays open.
+    var isTodayPane = false
+    /// The day chosen in the Today pane's month, where its agenda starts; nil while it starts today.
+    var chosenStart: Date?
     /// The phone lies on its side: every view shows the week, and `mode` waits for the turn back.
     public var isLandscape = false {
         didSet { if isLandscape != oldValue { reloadDays() } }
@@ -137,16 +141,20 @@ public final class CalendarModel {
                 // Within the agenda's days only the title follows; no reading again.
                 guard !agendaRange.contains(anchor) else { return }
                 resetAgenda(around: anchor)
+            } else if !pages, !daysFailed, let asked = daysAsked {
+                // A day in the month or week shown: its days are read (or being read) already.
+                let range = shownRange()
+                if asked.from == range.from, asked.to == range.to { return }
             }
             reloadDays()
         }
     }
     /// The calendars shown; nil means all.
-    public var shownCalendars: Set<CalendarID>? {
+    public var shownCalendars: Set<String>? {
         didSet {
             guard shownCalendars != oldValue else { return }
             if let shown = shownCalendars {
-                defaults.set(shown.map(\.raw).sorted(), forKey: SettingsKeys.shownCalendars)
+                defaults.set(shown.sorted(), forKey: SettingsKeys.shownCalendars)
             } else {
                 defaults.removeObject(forKey: SettingsKeys.shownCalendars)
             }
@@ -156,20 +164,20 @@ public final class CalendarModel {
     /// The days shown.
     public internal(set) var days: [DayColumn] = []
     /// Day and 3 Day: the days shown with a week either side, which the grid pages through.
-    public private(set) var pageDays: [DayColumn] = []
+    public internal(set) var pageDays: [DayColumn] = []
     /// Counts the times a day was chosen to go to (the month, the week strip), which the views scroll to.
     public internal(set) var jumps = 0
-    public private(set) var calendarGroups: [(account: Account, calendars: [CalendarInfo])] = []
+    public internal(set) var calendarGroups: [(account: EngineAccount, calendars: [CalendarRow])] = []
     /// The subscribed calendars, a group of their own: they belong to no account.
-    public private(set) var subscribedCalendars: [CalendarInfo] = []
+    public internal(set) var subscribedCalendars: [CalendarRow] = []
     /// Per calendar, how many of its events the server gave that could not be read.
-    public private(set) var refusedCounts: [CalendarID: Int] = [:]
+    public internal(set) var refusedCounts: [String: Int] = [:]
     /// The subscribed calendars whose last fetch failed, and why.
-    public private(set) var subscriptionFailures: [CalendarID: SubscriptionFailure] = [:]
-    /// The store could not be read: the banner shows until a read works again.
+    public internal(set) var subscriptionFailures: [String: FeedFailure] = [:]
+    /// The engine could not be read: the banner shows until a read works again.
     public var failed: Bool { calendarsFailed || daysFailed || miniMonthFailed }
     /// Counts the times the hour grid should go back to now (a new day, a return to the front).
-    public private(set) var nowScrolls = 0
+    public internal(set) var nowScrolls = 0
 
     @ObservationIgnored let app: AppModel
     /// The phone's calendar (by default it follows the phone's zone and locale as they change).
@@ -190,10 +198,26 @@ public final class CalendarModel {
     /// The anchor's day, which stays the same day when the phone's zone changes.
     @ObservationIgnored private var anchorParts: DateComponents
     private(set) var anchor: Date
-    private var calendarsFailed = false
+    var calendarsFailed = false
+    /// The calendars have been read with the accounts known: until then none is said to be missing.
+    var calendarsRead = false
     var daysFailed = false
     var miniMonthFailed = false
-    private var colors: [CalendarID: Int] = [:]
+    var colors: [String: Int] = [:]
+    /// Counts the reads of the days, so an older read that ends last is not shown.
+    @ObservationIgnored var dayReads = 0
+    /// The days the last read of them asked for, when it was the Month's or a week's (not the paging
+    /// grid's): a day chosen in them is shown without reading them again.
+    @ObservationIgnored var daysAsked: (from: Date, to: Date)?
+    @ObservationIgnored var monthReads = 0
+    /// The agenda is growing at one of its ends.
+    @ObservationIgnored var extending = false
+    /// The reads under way, for a test to wait on.
+    @ObservationIgnored var loading: Task<Void, Never>?
+    /// A read of the calendar waits behind the one under way.
+    @ObservationIgnored var reloadWaits = false
+    @ObservationIgnored var loadingDays: Task<Void, Never>?
+    @ObservationIgnored var loadingMonth: Task<Void, Never>?
 
     /// `now` is the app's clock unless another is given. The view and the calendars are the ones last
     /// chosen, kept in `defaults`; a launch argument may choose the view.
@@ -231,8 +255,8 @@ public final class CalendarModel {
             date: .omitted, time: .shortened, locale: calendar.locale ?? .current, calendar: plain,
             timeZone: plain.timeZone)
         readStoredSettings()
-        if let ids = defaults.array(forKey: SettingsKeys.shownCalendars) as? [Int64] {
-            shownCalendars = Set(ids.map(CalendarID.init(raw:)))
+        if let ids = defaults.array(forKey: SettingsKeys.shownCalendars) as? [String] {
+            shownCalendars = Set(ids)
         }
         reload()
     }
@@ -258,7 +282,7 @@ public final class CalendarModel {
     }
 
     /// The calendar's colour (0xRRGGBB).
-    public func color(of id: CalendarID) -> Int { colors[id] ?? 0x8A8F98 }
+    public func color(of id: String) -> Int { colors[id] ?? 0x8A8F98 }
 
     public func goToToday() {
         anchorDay = now()
@@ -272,57 +296,30 @@ public final class CalendarModel {
         if isToday(anchor) { nowScrolls &+= 1 }
     }
 
-    /// Reloads when the stored calendars change (a sync, an edit, a new day), until the task is cancelled.
-    public func observe() async {
-        do {
-            for try await _ in app.store.observeCalendars() { reload() }
-        } catch is CancellationError {
-            return
-        } catch {
-            calendarsFailed = true
-        }
-    }
-
-    /// The calendars and the days shown, from the store.
+    /// The calendars and the days shown, from the engine.
     public func reload() {
-        do {
-            try loadCalendars()
-            calendarsFailed = false
-            // A choice that changed has read the days already.
-            if forgetGoneCalendars() { return }
-        } catch {
-            calendarsFailed = true
+        // One read at a time, and one more after it at most: a burst of changes is two reads.
+        guard !reloadWaits else { return }
+        reloadWaits = true
+        let previous = loading
+        loading = Task {
+            await previous?.value
+            reloadWaits = false
+            await reloadNow()
         }
-        reloadDays()
     }
 
-    /// The days shown; the calendars are read again only when the store changes.
-    func reloadDays() {
-        followToday()
-        let range = shownRange()
-        // Day and 3 Day read a week more on each side, for the grid to page into.
-        let read = pages ? (adding(-Self.pageMargin, to: range.from), adding(Self.pageMargin, to: range.to)) : range
-        do {
-            let events = try app.store.occurrences(from: read.0, to: read.1, in: shownCalendars)
-            let columns = columns(dayStarts(read), events)
-            if pages {
-                pageDays = columns
-                days = columns.filter { $0.day >= range.from && $0.day < range.to }
-            } else {
-                pageDays = []
-                days = columns
-            }
-            daysFailed = false
-        } catch {
-            daysFailed = true
-        }
-        if showsMiniMonth { loadMiniMonth() }
+    /// Waits for the reads under way.
+    func settled() async {
+        await loading?.value
+        await loadingDays?.value
+        await loadingMonth?.value
     }
 
     /// An anchor that follows today is today's start, after midnight and after a zone change alike. An
     /// anchor the owner chose keeps its day, at that day's start in the phone's zone, which may have
     /// changed.
-    private func followToday() {
+    func followToday() {
         if anchorIsToday {
             let current = today
             guard anchor != current else { return }
@@ -333,37 +330,4 @@ public final class CalendarModel {
             anchor = calendar.date(from: anchorParts).map(calendar.startOfDay) ?? calendar.startOfDay(for: anchor)
         }
     }
-
-    private func loadCalendars() throws(StoreError) {
-        var groups: [(account: Account, calendars: [CalendarInfo])] = []
-        var refused: [CalendarID: Int] = [:]
-        var found: [CalendarID: Int] = [:]
-        let chosen = CalendarColors.chosen(defaults)
-        for account in app.accounts {
-            let cals = try app.store.calendars(account.id).map { CalendarColors.applied($0, chosen) }
-            guard !cals.isEmpty else { continue }
-            groups.append((account: account, calendars: cals))
-            for cal in cals {
-                found[cal.id] = cal.color
-                let count = try app.store.refusedEventCount(cal.id)
-                if count > 0 { refused[cal.id] = count }
-            }
-        }
-        var failures: [CalendarID: SubscriptionFailure] = [:]
-        var subscribed: [CalendarInfo] = []
-        for held in try app.store.subscriptions() {
-            let calendar = CalendarColors.applied(held.calendar, chosen)
-            subscribed.append(calendar)
-            found[held.id] = calendar.color
-            if let failure = held.failure { failures[held.id] = failure }
-            let count = try app.store.refusedEventCount(held.id)
-            if count > 0 { refused[held.id] = count }
-        }
-        calendarGroups = groups
-        subscribedCalendars = subscribed
-        refusedCounts = refused
-        subscriptionFailures = failures
-        colors = found
-    }
-
 }

@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
 
-/// Wall-clock arithmetic for the event editor: an `EventTime` read as the wall time it names, moved by
-/// seconds of wall time, and written back as the same kind of time.
+/// Wall-clock arithmetic for the event editor: an `EventTime` read as the wall time it names, and a
+/// picked instant written as the same kind of time.
 enum EditorTimes {
-    /// Gregorian in UTC: wall times are counted on it as if they were UTC.
+    /// Gregorian in UTC, for the pickers and for moving an instant by days; wall times and instants
+    /// are turned into each other by `ProlepticClock`, as the engine counts them.
     static let utc: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
@@ -24,39 +24,27 @@ enum EditorTimes {
                 year: wall.year, month: wall.month, day: wall.day, hour: wall.hour ?? 0, minute: wall.minute ?? 0,
                 second: wall.second ?? 0)
         case let .utc(date):
-            utc.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+            ProlepticClock.wall(of: date, in: .gmt) ?? ProlepticClock.wall(seconds: 0)
         }
+    }
+
+    /// The wall time's day, as midnight UTC.
+    static func day(_ wall: DateComponents) -> Date {
+        let day = DateComponents(year: wall.year, month: wall.month, day: wall.day)
+        return Date(timeIntervalSince1970: TimeInterval(ProlepticClock.seconds(day) ?? 0))
     }
 
     /// Seconds of wall time from 1970, nil for a wall time that is no date.
     static func seconds(_ wall: DateComponents) -> Int? {
-        guard let date = utc.date(from: wall), date.timeIntervalSince1970.magnitude < 300_000_000_000 else {
-            return nil
-        }
-        return Int(exactly: date.timeIntervalSince1970.rounded(.down))
-    }
-
-    static func components(_ seconds: Int) -> DateComponents {
-        utc.dateComponents(
-            [.year, .month, .day, .hour, .minute, .second], from: Date(timeIntervalSince1970: TimeInterval(seconds)))
-    }
-
-    /// The same kind of time as `template` at another wall time.
-    static func make(like template: EventTime, wall: DateComponents) -> EventTime {
-        switch template {
-        case .date: .date(year: wall.year ?? 1970, month: wall.month ?? 1, day: wall.day ?? 1)
-        case .floating: .floating(wall)
-        case let .zoned(_, zone): .zoned(wall, zone: zone)
-        case .utc: .utc(utc.date(from: wall) ?? Date(timeIntervalSince1970: 0))
-        }
+        ProlepticClock.seconds(wall)
     }
 
     /// The same kind of time as `template` at an instant (read in `phone` for a date or floating time).
     static func make(like template: EventTime, at instant: Date, phone: Calendar) -> EventTime {
         switch template {
         case .date:
-            let day = phone.dateComponents([.year, .month, .day], from: instant)
-            return .date(year: day.year ?? 1970, month: day.month ?? 1, day: day.day ?? 1)
+            let day = ProlepticClock.wall(of: instant, in: phone.timeZone)
+            return .date(year: day?.year ?? 1970, month: day?.month ?? 1, day: day?.day ?? 1)
         case .floating:
             return .floating(clock(instant, in: phone.timeZone))
         case let .zoned(_, zone):
@@ -68,19 +56,9 @@ enum EditorTimes {
 
     /// The wall clock of an instant in a zone, to the minute.
     static func clock(_ instant: Date, in zone: TimeZone) -> DateComponents {
-        var calendar = utc
-        calendar.timeZone = zone
-        var wall = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: instant)
+        var wall = ProlepticClock.wall(of: instant, in: zone) ?? ProlepticClock.wall(seconds: 0)
         wall.second = 0
         return wall
-    }
-
-    /// `time` moved by `delta` seconds of wall time, as the kind of `template`.
-    static func moved(_ time: EventTime, by delta: Int, like template: EventTime) -> EventTime? {
-        guard let start = seconds(wall(time)) else { return nil }
-        let (sum, overflow) = start.addingReportingOverflow(delta)
-        guard !overflow else { return nil }
-        return make(like: template, wall: components(sum))
     }
 
     /// Wall seconds from `from` to `to`, each read as the wall time it names.
@@ -90,10 +68,9 @@ enum EditorTimes {
         return overflow ? nil : difference
     }
 
-    /// A zone Foundation knows by the name, or by the IANA name a Windows name stands for.
+    /// A zone Foundation knows by the name (the engine gives a zone by its IANA id).
     static func zoneNamed(_ tzid: String) -> TimeZone? {
-        if case let .iana(id) = ZoneResolver.resolve(tzid: tzid, given: [:]) { return TimeZone(identifier: id) }
-        return TimeZone(identifier: tzid)
+        tzid.utf8.count <= 128 ? TimeZone(identifier: tzid) : nil
     }
 
     /// ISO weekday (1 = Monday ... 7 = Sunday) of a date in the phone's calendar.

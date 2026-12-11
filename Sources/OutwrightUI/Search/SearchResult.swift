@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-public import OutwrightMIME
-public import OutwrightModel
+public import OutwrightClient
 
 /// A person in the results: a contact (one row whatever its addresses), or someone mail was
 /// exchanged with.
@@ -12,22 +11,23 @@ public struct SearchPerson: Hashable, Sendable {
     public var emails: [String]
     /// The second line: the first address, else the first phone number, else the organization.
     public var detail: String
-    public var contact: ContactID?
+    /// The contact, by the engine's id.
+    public var contact: String?
 
-    public init(name: String, emails: [String], detail: String, contact: ContactID?) {
+    public init(name: String, emails: [String], detail: String, contact: String?) {
         self.name = name
         self.emails = emails
         self.detail = detail
         self.contact = contact
     }
 
-    init(contact: Contact) {
+    init(contact: ContactRow) {
         let details = contact.details
         let emails = details.emails.map { $0.value.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         var seen = Set<String>()
         self.emails = emails.map { $0.lowercased() }.filter { seen.insert($0).inserted }
-        name = details.name
+        name = contact.name
         let phone = details.phones.map(\.value).first { !$0.isEmpty }
         detail = emails.first ?? phone ?? details.organization
         self.contact = contact.id
@@ -53,9 +53,14 @@ public struct FileHit: Equatable, Sendable {
     public var mimeType: String
     public var size: Int
     public var index: Int
-    public var message: MessageRow
+    public var message: MailRow
 
-    public init(name: String, mimeType: String, size: Int, index: Int, message: MessageRow) {
+    /// A file the engine found.
+    init(_ file: MailFile) {
+        self.init(name: file.name, mimeType: file.type, size: file.size, index: file.index, message: file.message)
+    }
+
+    public init(name: String, mimeType: String, size: Int, index: Int, message: MailRow) {
         self.name = name
         self.mimeType = mimeType
         self.size = size
@@ -67,19 +72,19 @@ public struct FileHit: Equatable, Sendable {
 /// One line of the results.
 public enum SearchResult: Identifiable, Sendable {
     case person(SearchPerson)
-    case event(CalendarEvent)
+    case event(CalendarEventRow)
     case file(FileHit)
-    case message(MessageRow)
+    case message(MailRow)
     /// A completion of what was typed.
     case suggestion(String)
 
     public var id: String {
         switch self {
         case .person(let person):
-            "p:" + (person.contact.map { "c\($0.raw)" } ?? person.emails.joined(separator: ","))
-        case .event(let event): "e:\(event.id.raw)"
-        case .file(let file): "f:\(file.message.id.raw):\(file.index):\(file.name)"
-        case .message(let row): "m:\(row.id.raw)"
+            "p:" + (person.contact ?? person.emails.joined(separator: ","))
+        case .event(let event): "e:\(event.id)"
+        case .file(let file): "f:\(file.message.id):\(file.index):\(file.name)"
+        case .message(let row): "m:\(row.id)"
         case .suggestion(let text): "s:" + text
         }
     }
@@ -94,7 +99,7 @@ public enum SearchResult: Identifiable, Sendable {
         }
     }
 
-    public var message: MessageRow? {
+    public var message: MailRow? {
         if case .message(let row) = self { return row }
         return nil
     }
@@ -104,7 +109,7 @@ public enum SearchResult: Identifiable, Sendable {
         return nil
     }
 
-    public var event: CalendarEvent? {
+    public var event: CalendarEventRow? {
         if case .event(let event) = self { return event }
         return nil
     }

@@ -3,9 +3,6 @@
 
 import Foundation
 import ImageIO
-import OutwrightMIME
-import OutwrightModel
-import OutwrightStore
 import Testing
 import UniformTypeIdentifiers
 
@@ -52,9 +49,7 @@ import UniformTypeIdentifiers
     }
 
     @MainActor @Test func photosGetDistinctNames() async throws {
-        var box = try Mailbox()
-        let anna = try box.addAccount("anna@example.org")
-        let model = ComposeModel(request: ComposeRequest(kind: .new), store: box.store, accounts: [anna])
+        let model = try await ComposeRig.make().model()
         let first = try photo(.jpeg)
         let second = try photo(.jpeg)
         defer {
@@ -64,22 +59,20 @@ import UniformTypeIdentifiers
         let taken = Date(timeIntervalSince1970: 1_800_000_000)
         #expect(await model.attachPhoto(first, type: .jpeg, at: taken) == nil)
         #expect(await model.attachPhoto(second, type: .jpeg, at: taken) == nil)
-        let names = model.attachments.map(\.filename)
+        let names = model.attachments.map(\.name)
         #expect(names.count == 2)
         #expect(Set(names).count == 2)
         #expect(names.allSatisfy { $0.hasSuffix(".jpg") })
     }
 
     @MainActor @Test func heicIsSentAsJPEG() async throws {
-        var box = try Mailbox()
-        let anna = try box.addAccount("anna@example.org")
-        let model = ComposeModel(request: ComposeRequest(kind: .new), store: box.store, accounts: [anna])
+        let model = try await ComposeRig.make().model()
         let heic = try photo(.heic)
         defer { try? FileManager.default.removeItem(at: heic) }
         #expect(await model.attachPhoto(heic, type: .heic, at: Date()) == nil)
         let attached = try #require(model.attachments.first)
-        #expect(attached.mimeType == "image/jpeg")
-        #expect(attached.filename.hasSuffix(".jpg"))
+        #expect(attached.type == "image/jpeg")
+        #expect(attached.name.hasSuffix(".jpg"))
         #expect(attached.data.prefix(3) == Data([0xFF, 0xD8, 0xFF]))
     }
 }

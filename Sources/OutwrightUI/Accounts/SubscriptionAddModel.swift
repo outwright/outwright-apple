@@ -3,8 +3,7 @@
 
 import Foundation
 import Observation
-import OutwrightModel
-import OutwrightSync
+import OutwrightClient
 
 /// Adding a subscribed calendar: the address is checked (fetched and read once) before it can be
 /// saved; a changed address needs a new check. The name comes from the file unless one is typed.
@@ -40,9 +39,9 @@ final class SubscriptionAddModel {
         let checked = address
         state = .checking
         do {
-            let preview = try await app.checkSubscription(checked)
+            let preview = try await app.settings.checkSubscription(checked)
             guard address == checked else { return }
-            if name.trimmingCharacters(in: .whitespaces).isEmpty, let found = preview.name { name = found }
+            if name.trimmingCharacters(in: .whitespaces).isEmpty, !preview.name.isEmpty { name = preview.name }
             state = .checked(preview)
         } catch {
             guard address == checked else { return }
@@ -51,13 +50,13 @@ final class SubscriptionAddModel {
     }
 
     /// The new calendar, or nil when it was not checked or could not be kept.
-    func save() async -> CalendarID? {
+    func save() async -> String? {
         guard case let .checked(preview) = state else { return nil }
         state = .saving
         let title = name.trimmingCharacters(in: .whitespaces)
         do {
-            return try await app.addSubscription(
-                address, name: title.isEmpty ? (preview.name ?? "Calendar") : title, color: color)
+            return try await app.settings.addSubscription(
+                address, name: title.isEmpty ? (preview.name.isEmpty ? "Calendar" : preview.name) : title, color: color)
         } catch {
             state = .failed(error)
             return nil

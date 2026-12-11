@@ -1,0 +1,214 @@
+// SPDX-FileCopyrightText: Outwright contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+public import Foundation
+
+/// How push stands for one account (`push.status`).
+public struct PushAccountStatus: Sendable, Hashable, Decodable {
+    public var account: String
+    public var isEnabled: Bool
+    /// Push can be switched on: a method offers it, or an address was issued.
+    public var isOffered: Bool
+    /// The setup guide of the method the last switch on tried; nil for none.
+    public var guide: String?
+    /// The account's push address, issued or on; nil for none. Untrusted text.
+    public var address: String?
+    /// Push is on through that address.
+    public var isAddressActive: Bool
+    /// The address was dropped since it was last handed out.
+    public var isAddressDropped: Bool
+
+    public init(
+        account: String, isEnabled: Bool, isOffered: Bool, guide: String?, address: String?,
+        isAddressActive: Bool, isAddressDropped: Bool
+    ) {
+        self.account = account
+        self.isEnabled = isEnabled
+        self.isOffered = isOffered
+        self.guide = guide
+        self.address = address
+        self.isAddressActive = isAddressActive
+        self.isAddressDropped = isAddressDropped
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case account, isEnabled = "enabled", isOffered = "offered", guide, address
+        case isAddressActive = "address_active", isAddressDropped = "address_dropped"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let row = try decoder.container(keyedBy: CodingKeys.self)
+        let text = { (key: CodingKeys) throws -> String? in
+            let value = try row.decodeIfPresent(String.self, forKey: key) ?? ""
+            return value.isEmpty ? nil : value
+        }
+        let flag = { (key: CodingKeys) throws -> Bool in try row.decodeIfPresent(Bool.self, forKey: key) ?? false }
+        account = try row.decode(String.self, forKey: .account)
+        isEnabled = try flag(.isEnabled)
+        isOffered = try flag(.isOffered)
+        guide = try text(.guide)
+        address = try text(.address)
+        isAddressActive = try flag(.isAddressActive)
+        isAddressDropped = try flag(.isAddressDropped)
+    }
+}
+
+/// Whether this build offers push, and how it stands for each account (`push.status`).
+public struct PushStatus: Sendable, Hashable, Decodable {
+    public var isOffered: Bool
+    public var accounts: [PushAccountStatus]
+
+    public init(isOffered: Bool, accounts: [PushAccountStatus]) {
+        self.isOffered = isOffered
+        self.accounts = accounts
+    }
+
+    /// The account's row; nil when the status names it not.
+    public func account(_ id: String) -> PushAccountStatus? {
+        accounts.first { $0.account == id }
+    }
+
+    enum CodingKeys: String, CodingKey { case isOffered = "offered", accounts }
+
+    public init(from decoder: any Decoder) throws {
+        let status = try decoder.container(keyedBy: CodingKeys.self)
+        isOffered = try status.decodeIfPresent(Bool.self, forKey: .isOffered) ?? false
+        accounts = try status.decodeIfPresent([PushAccountStatus].self, forKey: .accounts) ?? []
+    }
+}
+
+private struct PushSwitched: Decodable, Sendable {
+    let enabled: Bool
+}
+
+private struct PushAddress: Decodable, Sendable {
+    let address: String
+}
+
+/// What a push brought (`push.received`): the account its subscription is for (empty when no
+/// account has it), why it came to what it did (the journal's why) and the new mail to notify
+/// about, oldest first.
+public struct PushReceived: Sendable, Equatable, Decodable {
+    /// The why of a push the engine could not handle at all.
+    public static let serverFailed = "serverFailed"
+
+    public var account: String
+    public var isKnown: Bool
+    public var why: String
+    public var notices: [MailNotice]
+
+    public init(account: String, isKnown: Bool, why: String, notices: [MailNotice]) {
+        self.account = account
+        self.isKnown = isKnown
+        self.why = why
+        self.notices = notices
+    }
+
+    enum CodingKeys: String, CodingKey { case account, isKnown = "known", why, notices }
+
+    public init(from decoder: any Decoder) throws {
+        let answer = try decoder.container(keyedBy: CodingKeys.self)
+        account = try answer.decodeIfPresent(String.self, forKey: .account) ?? ""
+        isKnown = try answer.decodeIfPresent(Bool.self, forKey: .isKnown) ?? false
+        why = try answer.decodeIfPresent(String.self, forKey: .why) ?? Self.serverFailed
+        notices = try answer.decodeIfPresent([MailNotice].self, forKey: .notices) ?? []
+    }
+}
+
+/// An answer this client reads nothing of.
+private struct PushDone: Decodable, Sendable {}
+
+/// What `push.renew` answers: `deferred` when something could not be checked or restored yet.
+private struct PushRenewed: Decodable, Sendable {
+    let deferred: Bool?
+}
+
+extension EngineClient {
+    /// Whether push is offered, and how it stands for the account or every one (`push.status`).
+    public func pushStatus(account: String? = nil) async throws(ClientError) -> PushStatus {
+        var params: [String: String] = [:]
+        if let account { params["account"] = account }
+        return try await call("push.status", params, as: PushStatus.self).value
+    }
+
+    /// Gives the engine this launch's APNs device token (`push.token`).
+    public func setPushToken(_ token: Data) async throws(ClientError) {
+        _ = try await call("push.token", ["token": token.base64EncodedString()], as: PushDone.self)
+    }
+
+    /// Switches the account's push on (`push.enable`); answers whether it is on.
+    @discardableResult
+    public func enablePush(account: String) async throws(ClientError) -> Bool {
+        try await call("push.enable", ["account": account], as: PushSwitched.self).value.enabled
+    }
+
+    /// Switches the account's push off (`push.disable`); answers whether it is still on.
+    @discardableResult
+    public func disablePush(account: String) async throws(ClientError) -> Bool {
+        try await call("push.disable", ["account": account], as: PushSwitched.self).value.enabled
+    }
+
+    /// Keeps the device and every subscription alive with the relay and the servers (`push.renew`);
+    /// answers whether the engine finished, false when it deferred something (no token from APNs
+    /// yet, the relay or a mail server not answering) and is to be asked again soon.
+    @discardableResult
+    public func renewPush() async throws(ClientError) -> Bool {
+        try await call("push.renew", as: PushRenewed.self).value.deferred != true
+    }
+
+    /// Hands out the account's push address, or joins one a sender already posts to
+    /// (`push.address`).
+    public func pushAddress(account: String, join: String? = nil) async throws(ClientError) -> String {
+        var params = ["account": account]
+        if let join, !join.isEmpty { params["join"] = join }
+        return try await call("push.address", params, as: PushAddress.self).value.address
+    }
+
+    /// Fetches the pushed account's new mail for the notification extension, spending at most
+    /// `budget` (`push.received`).
+    public func pushReceived(payload: Data, budget: Duration) async throws(ClientError) -> PushReceived {
+        let millis = budget.components.seconds * 1000 + budget.components.attoseconds / 1_000_000_000_000_000
+        let params = ["payload": payload.base64EncodedString(), "budget_ms": String(max(millis, 1))]
+        return try await call("push.received", params, as: PushReceived.self).value
+    }
+
+    /// Notes in the journal what a push's notification showed (`details` or `plain`) and why
+    /// (`push.shown`).
+    public func notePushShown(payload: Data, why: String, shown: String) async throws(ClientError) {
+        let params = ["payload": payload.base64EncodedString(), "why": why, "shown": shown]
+        _ = try await call("push.shown", params, as: PushDone.self)
+    }
+
+    /// Ends the account's push address (`push.address_remove`).
+    public func removePushAddress(account: String) async throws(ClientError) {
+        _ = try await call("push.address_remove", ["account": account], as: PushDone.self)
+    }
+}
+
+/// What `push.import_registry` kept.
+public struct PushRegistryImported: Sendable, Equatable, Decodable {
+    public var registrations: Int
+    public var issued: Int
+    public var skipped: Int
+
+    public init(registrations: Int, issued: Int, skipped: Int) {
+        self.registrations = registrations
+        self.issued = issued
+        self.skipped = skipped
+    }
+}
+
+extension EngineClient {
+    /// The phone's handover hands the Swift engine's push registry over (`push.import_registry`):
+    /// given whole when it fits one piece, else by `transfer.upload`.
+    @discardableResult
+    public func importPushRegistry(_ registry: Data) async throws(ClientError) -> PushRegistryImported {
+        var params: [String: String] = [:]
+        if registry.count <= Self.uploadPiece {
+            params["data"] = registry.base64EncodedString()
+        } else {
+            params["upload"] = try await upload(registry)
+        }
+        return try await call("push.import_registry", params, as: PushRegistryImported.self).value
+    }
+}

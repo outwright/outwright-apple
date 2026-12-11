@@ -2,58 +2,45 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
-@testable import OutwrightStore
-import OutwrightSync
+import Observation
+import OutwrightClient
+import OutwrightClientFakes
 import Testing
 
 @testable import OutwrightUI
 
-let stockholm = TimeZone(identifier: "Europe/Stockholm") ?? .gmt
-
-/// A Gregorian calendar in Stockholm with the given locale.
-func phoneCalendar(_ locale: String = "sv_SE") -> Calendar {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = stockholm
-    calendar.locale = Locale(identifier: locale)
-    return calendar
-}
-
-/// Tuesday 10 November 2026, 10:30 in Stockholm.
-let calendarNow: Date = phoneCalendar().date(
-    from: DateComponents(year: 2026, month: 11, day: 10, hour: 10, minute: 30)) ?? .distantPast
-
-/// A store with an account `anna@example.org` that has the calendars "Work" and "Home", and
-/// `home@example.org` with "Family"; events are added as the server would give them.
+/// The app on a fake engine with the account `anna@example.org`, whose calendars are "Home" and
+/// "Work", and `home@example.org` with "Family"; events are added as the engine would list them.
 @MainActor
 struct CalendarFixture {
-    let box: Mailbox
-    let app: AppModel
-    let calendars: [CalendarInfo]
-    let reminders: KeptReminders
-    var store: MailStore { box.store }
+    let world: MailWorld
+    let anna: String
+    let home: String
+    var app: AppModel { world.app }
 
-    init(withCalendars: Bool = true, remindersAllowed: Bool = true) throws {
-        var box = try Mailbox()
-        let anna = try box.addAccount("anna@example.org", calDAV: true)
-        let home = try box.addAccount("home@example.org", calDAV: true)
-        if withCalendars {
-            try box.store.replaceCalendars(
-                [(href: "/cal/work/", name: "Work", color: 0x2F6FDB, isReadOnly: false),
-                 (href: "/cal/home/", name: "Home", color: 0xD9534F, isReadOnly: false)], for: anna.id)
-            try box.store.replaceCalendars(
-                [(href: "/cal/family/", name: "Family", color: nil, isReadOnly: false)], for: home.id)
+    static func make(withCalendars: Bool = true) async throws -> CalendarFixture {
+        var anna = ""
+        var home = ""
+        let world = try await MailWorld.make { mail in
+            anna = await mail.addAccount("anna@example.org")
+            home = await mail.addAccount("home@example.org")
+            guard withCalendars else { return }
+            await mail.changeCalendar { [anna, home] calendar in
+                calendar.addCalendar("Home", account: anna, color: "#D9534F")
+                calendar.addCalendar("Work", account: anna, color: "#2F6FDB", isDefault: true)
+                calendar.addCalendar("Family", account: home, color: "#8E44AD")
+            }
         }
-        self.box = box
-        calendars = try box.store.allCalendars()
-        let reminders = KeptReminders(allowed: remindersAllowed)
-        self.reminders = reminders
-        app = AppModel(
-            store: box.store, sync: offlineSync(store: box.store, secrets: InMemorySecretStore(), reminders: reminders))
+        return CalendarFixture(world: world, anna: anna, home: home)
     }
 
-    func calendar(_ name: String) throws -> CalendarInfo {
-        try #require(calendars.first { $0.name == name })
+    func calendar(_ name: String) async throws -> String {
+        try #require(await world.mail.calendar.calendars.first { $0["name"]?.string == name }?["id"]?.string)
+    }
+
+    @discardableResult
+    func change<Answer: Sendable>(_ body: @Sendable (inout FakeCalendar) -> Answer) async -> Answer {
+        await world.mail.changeCalendar(body)
     }
 
     /// The instant of a wall time in Stockholm on November `day` 2026.
@@ -63,167 +50,255 @@ struct CalendarFixture {
     }
 
     @discardableResult
-    func add(
-        _ details: EventDetails, rule: RecurrenceRule? = nil, in calendarName: String = "Work",
-        uid: String = UUID().uuidString, ics: Data = Data()
-    ) throws -> EventID {
-        let cal = try calendar(calendarName)
-        let window = CalendarWindow.window(now: calendarNow, zone: stockholm)
-        try store.upsertRemote(
-            href: "/cal/\(uid).ics", etag: "1", ics: ics, series: EventSeries(uid: uid, base: details, rule: rule),
-            in: cal.id, window: window, phoneZone: stockholm, scheduleTag: nil)
-        let found = try store.occurrences(from: window.lowerBound, to: window.upperBound, in: [cal.id])
-        return try #require(found.first { $0.occurrence.details.title == details.title }?.id)
-    }
-
-    @discardableResult
     func timed(
         _ title: String, day: Int, _ hour: Int, _ minute: Int = 0, minutes: Int = 60, in calendarName: String = "Work"
-    ) throws -> EventID {
-        let start = at(day: day, hour, minute)
-        return try add(
-            EventDetails(title: title, start: .utc(start), end: .utc(start.addingTimeInterval(Double(minutes) * 60))),
-            in: calendarName)
+    ) async throws -> String {
+        try await event(title, start: at(day: day, hour, minute), minutes: minutes, in: calendarName)
     }
 
     @discardableResult
-    func allDay(_ title: String, day: Int, days: Int = 1, in calendarName: String = "Work") throws -> EventID {
-        try add(
-            EventDetails(
-                title: title, start: .date(year: 2026, month: 11, day: day),
-                end: .date(year: 2026, month: 11, day: day + days)),
-            in: calendarName)
+    func event(_ title: String, start: Date, minutes: Int = 60, in calendarName: String = "Work") async throws -> String {
+        let cal = try await calendar(calendarName)
+        var id = ""
+        id = await world.mail.changeCalendar { $0.addEvent(title, calendar: cal, start: start, minutes: minutes) }
+        return id
     }
 
-    /// A calendar model over defaults of its own (`defaults` to share them with another).
+    @discardableResult
+    func allDay(_ title: String, day: Int, days: Int = 1, in calendarName: String = "Work") async throws -> String {
+        let cal = try await calendar(calendarName)
+        let first = String(format: "2026-11-%02d", day)
+        let last = String(format: "2026-11-%02d", day + days - 1)
+        var id = ""
+        id = await world.mail.changeCalendar { $0.addAllDay(title, calendar: cal, first: first, last: last) }
+        return id
+    }
+
+    /// A calendar model over defaults of its own (`defaults` to share them with another), its first
+    /// read done.
     func model(
         _ locale: String = "sv_SE", now: @escaping () -> Date = { calendarNow }, defaults: UserDefaults = freshDefaults()
-    ) -> CalendarModel {
+    ) async -> CalendarModel {
         let model = CalendarModel(app: app, calendar: phoneCalendar(locale), now: now, defaults: defaults)
-        model.reload()
+        await model.settled()
         return model
     }
 }
 
-/// Empty defaults of a suite of their own.
-func freshDefaults() -> UserDefaults {
-    UserDefaults(suiteName: "test.\(UUID().uuidString)") ?? .standard
-}
-
-/// A clock a test moves on.
-@MainActor final class TestClock {
-    var now = calendarNow
-}
-
-/// The instant of a UTC wall time.
-func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
-    var utc = Calendar(identifier: .gregorian)
-    utc.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-    return utc.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))
-        ?? .distantPast
-}
-
 @MainActor @Suite struct CalendarModelTests {
-    @Test func filterShowsSubscriptionFailure() throws {
-        let fixture = try CalendarFixture()
-        let cal = try fixture.store.addSubscription(key: UUID(), host: "example.org", name: "Published", color: nil)
-        try fixture.store.setSubscriptionFailure(cal, .unpublished, at: calendarNow)
-        let model = fixture.model()
+    private func titles(_ day: DayColumn?) -> [String] {
+        day?.timed.map(\.event.title) ?? []
+    }
+
+    /// What the calendar panes read on moves with the calendar alone: an account's sync moving on
+    /// changes nothing they watch, a `calendar` broadcast does.
+    @Test func testCalendarPanesReadOnCalendarChangesOnly() async throws {
+        let fixture = try await CalendarFixture.make()
+        let app = fixture.app
+        let told = Told()
+        withObservationTracking { _ = app.calendarReads } onChange: { told.mark() }
+        await fixture.world.engine.broadcast(
+            "sync", .object(["account": .string(fixture.anna), "state": .string("syncing"), "pending": .number(3)]))
+        try await fixture.world.until { await MainActor.run { app.engineAccounts.first?.sync.pending == 3 } }
+        #expect(app.engineAccounts.first?.sync.pending == 3)
+        #expect(!told.marked, "a sync's move is no calendar change")
+        await fixture.world.engine.broadcast("calendar", .object([
+            "account": .string(fixture.anna), "added": .array([]), "changed": .array([]), "removed": .array([]),
+            "calendars": .array([])
+        ]))
+        try await fixture.world.until { told.marked }
+        #expect(told.marked)
+    }
+
+    /// Calendar changes in a burst read the calendar one at a time, one more after: never one each.
+    @Test func aBurstOfChangesIsTwoReadsAtMost() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model()
+        let before = await fixture.world.commands("calendar.list").count
+        // The burst comes while the first read is with the engine.
+        await fixture.world.mail.hold("calendar.list")
+        model.reload()
+        try await fixture.world.mail.whenHeld("calendar.list")
+        for _ in 0..<5 { model.reload() }
+        await fixture.world.mail.release("calendar.list")
+        await model.settled()
+        #expect(await fixture.world.commands("calendar.list").count - before <= 2)
+    }
+
+    /// The days a week shows are read from the engine for the week's window, each occurrence in its day.
+    @Test func testWeekShowsOccurrences() async throws {
+        let fixture = try await CalendarFixture.make()
+        try await fixture.timed("Stand-up", day: 9, 9)
+        try await fixture.timed("Lunch", day: 12, 12)
+        try await fixture.timed("Next week", day: 16, 9)
+        let model = await fixture.model()
+        model.anchorDay = fixture.at(day: 11, 12)
+        model.isLandscape = true
+        await model.settled()
+        #expect(model.days.map { phoneCalendar().component(.day, from: $0.day) } == [9, 10, 11, 12, 13, 14, 15])
+        #expect(titles(model.days.first) == ["Stand-up"])
+        #expect(titles(model.days.first { $0.day == stockholmTime(day: 12, 0) }) == ["Lunch"])
+        #expect(!model.days.flatMap(\.timed).contains { $0.event.title == "Next week" })
+        // The week's window is read; other reads (the days around it) may come before or after it.
+        let windows = await fixture.world.commands("calendar.events").map {
+            ($0.params["from"].flatMap(FakeCalendar.instant), $0.params["to"].flatMap(FakeCalendar.instant))
+        }
+        #expect(windows.contains { $0.0 == fixture.at(day: 9, 0) && $0.1 == fixture.at(day: 16, 0) })
+    }
+
+    /// The tab made at launch, before the engine answers, says nothing failed: it reads once the
+    /// engine answers (`calendarReads`), and then shows the calendar.
+    @Test func aTabMadeBeforeTheEngineAnsweredWaitsForIt() async throws {
+        let fixture = try await CalendarFixture.make()
+        try await fixture.timed("Stand-up", day: 9, 9)
+        let early = AppModel(client: fixture.app.client, host: FakeEngineHost())
+        let model = CalendarModel(app: early, calendar: phoneCalendar(), now: { calendarNow }, defaults: freshDefaults())
+        await model.settled()
+        #expect(!model.failed)
+        let ready = await fixture.model()
+        #expect(ready.hasCalendars && !ready.failed)
+    }
+
+    /// The tab made at launch is laid out (its width, the phone on its side, the month, the calendars
+    /// shown) before the engine answers: none of that reads, so nothing shows as failed, and once
+    /// the engine has answered the calendar shows.
+    @Test func layingOutBeforeTheEngineAnsweredShowsNoFailure() async throws {
+        let world = try await MailWorld.make(starts: false, prepare: { _ in }) { mail in
+            let anna = await mail.addAccount("anna@example.org")
+            await mail.changeCalendar { calendar in
+                calendar.addCalendar("Work", account: anna, color: "#2F6FDB", isDefault: true)
+            }
+        }
+        let model = CalendarModel(
+            app: world.app, calendar: phoneCalendar(), now: { calendarNow }, defaults: freshDefaults())
+        model.isRegularWidth = true
+        model.isLandscape = true
+        model.showsMiniMonth = true
+        model.shownCalendars = ["gone"]
+        model.shownCalendars = nil
+        await model.settled()
+        #expect(!model.failed)
+        await world.app.startEngine()
+        model.reload()
+        await model.settled()
+        #expect(model.hasCalendars && !model.failed)
+    }
+
+    /// A `calendar` broadcast's change shows once the calendar is read again.
+    @Test func aChangeOnTheEngineShowsOnReload() async throws {
+        let fixture = try await CalendarFixture.make()
+        let id = try await fixture.timed("Planning", day: 10, 9)
+        let model = await fixture.model()
+        await fixture.change { $0.change(id, ["title": .string("Planning moved")]) }
+        model.reload()
+        await model.settled()
+        #expect(titles(model.days.first) == ["Planning moved"])
+    }
+
+    @Test func filterShowsSubscriptionFailure() async throws {
+        let fixture = try await CalendarFixture.make()
+        var cal = ""
+        cal = await fixture.change { $0.addCalendar("Published", account: nil, failure: "unpublished") }
+        let model = await fixture.model()
         #expect(model.subscriptionFailures == [cal: .unpublished])
         #expect(model.subscribedCalendars.map(\.id) == [cal])
     }
 
-    @Test func subscribedCalendarsAreAGroupOfTheirOwn() throws {
-        let fixture = try CalendarFixture()
-        let cal = try fixture.store.addSubscription(key: UUID(), host: "example.org", name: "Published", color: nil)
-        let model = fixture.model()
+    @Test func subscribedCalendarsAreAGroupOfTheirOwn() async throws {
+        let fixture = try await CalendarFixture.make()
+        var cal = ""
+        cal = await fixture.change { $0.addCalendar("Published", account: nil, color: "#2E9E6B") }
+        let model = await fixture.model()
         #expect(!model.calendarGroups.contains { group in group.calendars.contains { $0.id == cal } })
         #expect(model.subscribedCalendars.map(\.id) == [cal])
-        #expect(model.color(of: cal) != 0x8A8F98)
+        #expect(model.color(of: cal) == 0x2E9E6B)
     }
 
-    @Test func anAddedSubscriptionIsShownUnderAFilter() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model()
+    @Test func anAddedSubscriptionIsShownUnderAFilter() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model()
         model.shownCalendars = []
-        let cal = try fixture.store.addSubscription(key: UUID(), host: "example.org", name: "Published", color: nil)
+        var cal = ""
+        cal = await fixture.change { $0.addCalendar("Published", account: nil) }
         model.added(cal)
+        await model.settled()
         #expect(model.shownCalendars == [cal])
         #expect(model.subscribedCalendars.map(\.id) == [cal])
     }
 
-    @Test func opensOnTodayInThreeDay() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model()
+    @Test func opensOnTodayInThreeDay() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model()
         #expect(model.mode == .threeDay)
         #expect(model.anchorDay == fixture.at(day: 10, 0))
-        #expect(model.days.map(\.day) == [fixture.at(day: 10, 0), fixture.at(day: 11, 0), fixture.at(day: 12, 0)])
+        #expect(model.days.map(\.day) == [fixture.at(day: 10, 0), fixture.at(day: 11, 0), stockholmTime(day: 12, 0)])
     }
 
-    @Test func dayColumnsHoldAllDayAndTimed() throws {
-        let fixture = try CalendarFixture()
-        try fixture.allDay("Conference", day: 10)
-        try fixture.allDay("Trip", day: 11, days: 2)
-        try fixture.timed("Stand-up", day: 10, 9)
-        try fixture.timed("Lunch", day: 11, 12)
-        try fixture.timed("Late", day: 9, 23, minutes: 120)
-        let model = fixture.model()
-        let titles = model.days.map { day in
-            (day.allDay.map(\.occurrence.details.title), day.timed.map(\.event.occurrence.details.title))
-        }
-        #expect(titles.map(\.0) == [["Conference"], ["Trip"], ["Trip"]])
-        #expect(titles.map(\.1) == [["Late", "Stand-up"], ["Lunch"], []])
+    @Test func dayColumnsHoldAllDayAndTimed() async throws {
+        let fixture = try await CalendarFixture.make()
+        try await fixture.allDay("Conference", day: 10)
+        try await fixture.allDay("Trip", day: 11, days: 2)
+        try await fixture.timed("Stand-up", day: 10, 9)
+        try await fixture.timed("Lunch", day: 11, 12)
+        try await fixture.timed("Late", day: 9, 23, minutes: 120)
+        let model = await fixture.model()
+        let shown = model.days.map { day in (day.allDay.map(\.title), day.timed.map(\.event.title)) }
+        #expect(shown.map(\.0) == [["Conference"], ["Trip"], ["Trip"]])
+        #expect(shown.map(\.1) == [["Late", "Stand-up"], ["Lunch"], []])
     }
 
     /// An all-day event over several days is one bar across them, in the first lane free on all of them.
-    @Test func multiDayAllDayEventsAreOneBar() throws {
-        let fixture = try CalendarFixture()
-        try fixture.allDay("Conference", day: 10)
-        try fixture.allDay("Trip", day: 11, days: 2)
-        try fixture.allDay("Fair", day: 10, days: 2)
-        let model = fixture.model()
-        let bars = AllDayLayout.bars(model.days).map {
-            [$0.event.occurrence.details.title, "\($0.first)-\($0.last)", "\($0.lane)"]
-        }
+    @Test func multiDayAllDayEventsAreOneBar() async throws {
+        let fixture = try await CalendarFixture.make()
+        try await fixture.allDay("Conference", day: 10)
+        try await fixture.allDay("Trip", day: 11, days: 2)
+        try await fixture.allDay("Fair", day: 10, days: 2)
+        let model = await fixture.model()
+        let bars = AllDayLayout.bars(model.days).map { [$0.event.title, "\($0.first)-\($0.last)", "\($0.lane)"] }
         // The longer bar first, on top.
         #expect(bars == [["Fair", "0-1", "0"], ["Conference", "0-0", "1"], ["Trip", "1-2", "1"]])
     }
 
-    @Test func overlappingEventsShareWidth() throws {
-        let fixture = try CalendarFixture()
-        try fixture.timed("A", day: 10, 9)
-        try fixture.timed("B", day: 10, 9, 30)
-        try fixture.timed("C", day: 10, 11)
-        try fixture.timed("D", day: 10, 9, 15, minutes: 30, in: "Home")
-        let model = fixture.model()
+    @Test func overlappingEventsShareWidth() async throws {
+        let fixture = try await CalendarFixture.make()
+        try await fixture.timed("A", day: 10, 9)
+        try await fixture.timed("B", day: 10, 9, 30)
+        try await fixture.timed("C", day: 10, 11)
+        try await fixture.timed("D", day: 10, 9, 15, minutes: 30, in: "Home")
+        let model = await fixture.model()
         let placed = try #require(model.days.first).timed
-        let layout = Dictionary(
-            uniqueKeysWithValues: placed.map { ($0.event.occurrence.details.title, [$0.column, $0.columns]) })
+        let layout = Dictionary(uniqueKeysWithValues: placed.map { ($0.event.title, [$0.column, $0.columns]) })
         #expect(layout["A"] == [0, 3])
         #expect(layout["D"] == [1, 3])
         #expect(layout["B"] == [2, 3])
         #expect(layout["C"] == [0, 1])
     }
 
-    @Test func filterHidesCalendars() throws {
-        let fixture = try CalendarFixture()
-        try fixture.timed("Work thing", day: 10, 9)
-        try fixture.timed("Home thing", day: 10, 11, in: "Home")
-        try fixture.timed("Family thing", day: 10, 13, in: "Family")
-        let model = fixture.model()
-        #expect(model.calendarGroups.map(\.account.email) == ["anna@example.org", "home@example.org"])
+    @Test func filterHidesCalendars() async throws {
+        let fixture = try await CalendarFixture.make()
+        try await fixture.timed("Work thing", day: 10, 9)
+        try await fixture.timed("Home thing", day: 10, 11, in: "Home")
+        try await fixture.timed("Family thing", day: 10, 13, in: "Family")
+        let model = await fixture.model()
+        #expect(model.calendarGroups.map(\.account.address) == ["anna@example.org", "home@example.org"])
         #expect(model.calendarGroups.map { $0.calendars.map(\.name) } == [["Home", "Work"], ["Family"]])
         #expect(model.days.first?.timed.count == 3)
-        model.shownCalendars = [try fixture.calendar("Work").id, try fixture.calendar("Family").id]
-        #expect(model.days.first?.timed.map(\.event.occurrence.details.title) == ["Work thing", "Family thing"])
+        model.shownCalendars = [try await fixture.calendar("Work"), try await fixture.calendar("Family")]
+        await model.settled()
+        #expect(titles(model.days.first) == ["Work thing", "Family thing"])
+        let asked = await fixture.world.commands("calendar.events").last?.params["calendars"]
+        #expect(asked.map { Set($0.split(separator: ",").map(String.init)) }
+            == [try await fixture.calendar("Work"), try await fixture.calendar("Family")])
         model.shownCalendars = nil
+        await model.settled()
         #expect(model.days.first?.timed.count == 3)
     }
 
-    @Test func moveAndTodayChangeTheAnchor() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model()
+    @Test func moveAndTodayChangeTheAnchor() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model()
         model.move(by: 1)
+        await model.settled()
         #expect(model.anchorDay == fixture.at(day: 11, 0))
         #expect(model.days.first?.day == fixture.at(day: 11, 0))
         model.move(by: -3)
@@ -238,11 +313,12 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
         #expect(phoneCalendar().dateComponents([.month, .day], from: model.anchorDay) == DateComponents(month: 12, day: 9))
     }
 
-    @Test func weekStartsOnLocaleFirstWeekday() throws {
-        let fixture = try CalendarFixture()
+    @Test func weekStartsOnLocaleFirstWeekday() async throws {
+        let fixture = try await CalendarFixture.make()
         for (locale, weekday) in [("sv_SE", 2), ("en_US", 1)] {
-            let model = fixture.model(locale)
+            let model = await fixture.model(locale)
             model.mode = .month
+            await model.settled()
             let calendar = phoneCalendar(locale)
             let first = try #require(model.days.first?.day)
             #expect(calendar.component(.weekday, from: first) == weekday)
@@ -253,9 +329,9 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
         }
     }
 
-    @Test func monthTitleFollowsAnchor() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model("en_US")
+    @Test func monthTitleFollowsAnchor() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model("en_US")
         let months = phoneCalendar("en_US").standaloneMonthSymbols
         #expect(model.monthTitle.contains(months[10]))
         #expect(!model.monthTitle.contains("2026"), "the current year is left out")
@@ -266,28 +342,31 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
         #expect(model.monthTitle.contains("2025"), "another year is shown")
     }
 
-    @Test func monthTitleOmitsTheCurrentYear() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model("en_US")
+    @Test func monthTitleOmitsTheCurrentYear() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model("en_US")
         #expect(model.monthTitle == "November")
         model.move(by: 60)
         #expect(model.monthTitle.contains("January") && model.monthTitle.contains("2027"))
     }
 
     /// The agenda is one list around today, a month each way, that grows at whichever end is reached.
-    @Test func agendaExtendsBothWays() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model()
+    @Test func agendaExtendsBothWays() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model()
         model.mode = .agenda
+        await model.settled()
         let today = fixture.at(day: 10, 0)
         let day = { (offset: Int) in phoneCalendar().date(byAdding: .day, value: offset, to: today) ?? today }
         #expect(model.agendaRange == day(-30)...day(30))
         #expect(model.days.first?.day == day(-30))
         #expect(model.days.last?.day == day(30))
         model.extendAgenda(.top)
+        await model.settled()
         #expect(model.days.first?.day == day(-60))
         #expect(model.days.last?.day == day(30))
         model.extendAgenda(.bottom)
+        await model.settled()
         // 121 days would be one past the window: the first lets go.
         #expect(model.days.first?.day == day(-59))
         #expect(model.days.last?.day == day(60))
@@ -296,25 +375,74 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
         #expect(model.agendaRange == day(170)...day(230))
     }
 
-    @Test func agendaKeepsEmptyDays() throws {
-        let fixture = try CalendarFixture()
-        try fixture.timed("Dentist", day: 13, 8)
-        let model = fixture.model()
+    /// A day tapped in the month shown, or in the week shown, is shown at once: the days on screen
+    /// are not read from the engine again.
+    @Test func testDayTapInRangeDoesNotReload() async throws {
+        let fixture = try await CalendarFixture.make()
+        try await fixture.timed("Lunch", day: 12, 12)
+        let model = await fixture.model()
+        model.mode = .month
+        await model.settled()
+        let reads = await fixture.world.commands("calendar.events").count
+        model.jump(to: fixture.at(day: 20, 0))
+        model.jump(to: fixture.at(day: 3, 0))
+        await model.settled()
+        #expect(await fixture.world.commands("calendar.events").count == reads)
+        #expect(model.anchorDay == fixture.at(day: 3, 0))
+        #expect(model.days.contains { !$0.timed.isEmpty })
+
+        model.mode = .week
+        model.anchorDay = fixture.at(day: 11, 0)
+        await model.settled()
+        let weekReads = await fixture.world.commands("calendar.events").count
+        model.jump(to: fixture.at(day: 13, 0))
+        await model.settled()
+        #expect(await fixture.world.commands("calendar.events").count == weekReads)
+        #expect(titles(model.days.first { $0.day == stockholmTime(day: 12, 0) }) == ["Lunch"])
+
+        // A day in another month is read.
+        model.mode = .month
+        await model.settled()
+        let monthReads = await fixture.world.commands("calendar.events").count
+        model.jump(to: fixture.at(day: 28, 0).addingTimeInterval(7 * 86_400))
+        await model.settled()
+        #expect(await fixture.world.commands("calendar.events").count > monthReads)
+    }
+
+    /// A second growth asked while the first reads is not run: it would read from the same end.
+    @Test func theAgendaGrowsOnceAtATime() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model()
         model.mode = .agenda
+        await model.settled()
+        let reads = await fixture.world.commands("calendar.events").count
+        model.extendAgenda(.bottom)
+        model.extendAgenda(.bottom)
+        await model.settled()
+        #expect(await fixture.world.commands("calendar.events").count == reads + 1)
+        #expect(Set(model.days.map(\.day)).count == model.days.count, "no day twice")
+    }
+
+    @Test func agendaKeepsEmptyDays() async throws {
+        let fixture = try await CalendarFixture.make()
+        try await fixture.timed("Dentist", day: 13, 8)
+        let model = await fixture.model()
+        model.mode = .agenda
+        await model.settled()
         #expect(model.days.count == 61)
         let shown = Dictionary(uniqueKeysWithValues: model.days.map { ($0.day, $0) })
         #expect(shown[fixture.at(day: 10, 0)]?.isEmpty == true)
         #expect(shown[fixture.at(day: 11, 0)]?.isEmpty == true)
-        #expect(shown[fixture.at(day: 13, 0)]?.timed.map(\.event.occurrence.details.title) == ["Dentist"])
+        #expect(titles(shown[fixture.at(day: 13, 0)]) == ["Dentist"])
     }
 
-    @Test func tappedSlotRoundsDownToHalfHour() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model()
-        #expect(model.slot(on: fixture.at(day: 12, 0), minute: 10 * 60 + 47) == fixture.at(day: 12, 10, 30))
-        #expect(model.slot(on: fixture.at(day: 12, 0), minute: 10 * 60 + 29) == fixture.at(day: 12, 10))
-        #expect(model.slot(on: fixture.at(day: 12, 0), minute: -5) == fixture.at(day: 12, 0))
-        #expect(model.slot(on: fixture.at(day: 12, 0), minute: 24 * 60 + 9) == fixture.at(day: 12, 23, 30))
+    @Test func tappedSlotRoundsDownToHalfHour() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model()
+        #expect(model.slot(on: stockholmTime(day: 12, 0), minute: 10 * 60 + 47) == fixture.at(day: 12, 10, 30))
+        #expect(model.slot(on: stockholmTime(day: 12, 0), minute: 10 * 60 + 29) == fixture.at(day: 12, 10))
+        #expect(model.slot(on: stockholmTime(day: 12, 0), minute: -5) == stockholmTime(day: 12, 0))
+        #expect(model.slot(on: stockholmTime(day: 12, 0), minute: 24 * 60 + 9) == fixture.at(day: 12, 23, 30))
         let calendar = phoneCalendar()
         // 02:30 on the spring day doesn't exist: the slot is the first time after the gap, 03:00 summer time.
         let spring = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 29)))
@@ -325,108 +453,134 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
     }
 
     /// A kept choice of calendars that no longer exist is dropped: the calendar shows every calendar.
-    @Test func aChosenCalendarThatWentIsForgotten() throws {
-        let fixture = try CalendarFixture()
-        try fixture.timed("Family thing", day: 10, 13, in: "Family")
+    @Test func aChosenCalendarThatWentIsForgotten() async throws {
+        let fixture = try await CalendarFixture.make()
+        try await fixture.timed("Family thing", day: 10, 13, in: "Family")
         let defaults = freshDefaults()
-        fixture.model(defaults: defaults).shownCalendars = [try fixture.calendar("Home").id]
-        try fixture.store.replaceCalendars(
-            [(href: "/cal/work/", name: "Work", color: 0x2F6FDB, isReadOnly: false)],
-            for: try #require(fixture.app.accounts.first { $0.email == "anna@example.org" }).id)
-        let again = fixture.model(defaults: defaults)
+        let home = try await fixture.calendar("Home")
+        let first = await fixture.model(defaults: defaults)
+        first.shownCalendars = [home]
+        await fixture.change { $0.calendars.removeAll { $0["id"]?.string == home } }
+        let again = await fixture.model(defaults: defaults)
         #expect(again.shownCalendars == nil)
-        #expect(again.days.first?.timed.map(\.event.occurrence.details.title) == ["Family thing"])
+        #expect(titles(again.days.first) == ["Family thing"])
         #expect(defaults.object(forKey: SettingsKeys.shownCalendars) == nil)
+    }
+
+    /// The calendars shown, set where the phone keeps them behind an open calendar (an upgrade's
+    /// handover finding them again), show at its next reload.
+    @Test func calendarsShownBehindTheModelShowAtTheNextReload() async throws {
+        let fixture = try await CalendarFixture.make()
+        try await fixture.timed("Family thing", day: 10, 13, in: "Family")
+        let defaults = freshDefaults()
+        let model = await fixture.model(defaults: defaults)
+        #expect(model.shownCalendars == nil)
+        let home = try await fixture.calendar("Home")
+        defaults.set([home], forKey: SettingsKeys.shownCalendars)
+        model.reload()
+        await model.settled()
+        #expect(model.shownCalendars == [home])
+        #expect(titles(model.days.first).isEmpty)
     }
 
     /// The agenda holds at most a window of days: growing at one end lets go of the other, and it
     /// stops at its furthest reach.
-    @Test func agendaSlidesAndStopsAtItsReach() throws {
-        let fixture = try CalendarFixture()
-        try fixture.timed("Dentist", day: 13, 8)
-        let model = fixture.model()
+    @Test func agendaSlidesAndStopsAtItsReach() async throws {
+        let fixture = try await CalendarFixture.make()
+        try await fixture.timed("Dentist", day: 13, 8)
+        let model = await fixture.model()
         model.mode = .agenda
+        await model.settled()
         let calendar = phoneCalendar()
         let span = {
             calendar.dateComponents([.day], from: model.agendaRange.lowerBound, to: model.agendaRange.upperBound).day ?? 0
         }
-        for _ in 0..<5 { model.extendAgenda(.bottom) }
+        for _ in 0..<5 {
+            model.extendAgenda(.bottom)
+            await model.settled()
+        }
         #expect(span() + 1 <= CalendarModel.agendaWindow)
         #expect(model.days.count == span() + 1)
         #expect(model.days.first?.day == model.agendaRange.lowerBound)
         #expect(model.days.last?.day == model.agendaRange.upperBound)
-        for _ in 0..<5 { model.extendAgenda(.top) }
+        for _ in 0..<5 {
+            model.extendAgenda(.top)
+            await model.settled()
+        }
         #expect(span() + 1 <= CalendarModel.agendaWindow)
         #expect(model.days.first { $0.day == fixture.at(day: 13, 0) }?.timed.count == 1, "spliced days hold their events")
-        for _ in 0..<200 { model.extendAgenda(.bottom) }
+        for _ in 0..<200 {
+            model.extendAgenda(.bottom)
+            await model.settled()
+        }
         let reach = calendar.date(byAdding: .day, value: CalendarModel.agendaReach, to: fixture.at(day: 10, 0))
         #expect(model.agendaRange.upperBound == reach)
         #expect(span() + 1 <= CalendarModel.agendaWindow)
     }
 
-    /// The month opened under the title is read once, and again when the store changes.
-    @Test func theMiniMonthIsReadWhenItOpensAndWhenTheStoreChanges() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model()
+    /// The month opened under the title is read once, and again when the engine's calendar changes.
+    @Test func theMiniMonthIsReadWhenItOpensAndWhenTheCalendarChanges() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model()
         model.showsMiniMonth = true
         model.stepMiniMonth(1)
+        await model.settled()
         #expect(phoneCalendar().component(.month, from: model.miniMonth) == 12)
         let december = { (day: Int) in
             phoneCalendar().date(from: DateComponents(year: 2026, month: 12, day: day)) ?? .distantPast
         }
         #expect(model.miniMonthDays.contains { $0.day == december(24) })
-        try fixture.add(EventDetails(
-            title: "Eve", start: .date(year: 2026, month: 12, day: 24), end: .date(year: 2026, month: 12, day: 25)))
+        let work = try await fixture.calendar("Work")
+        await fixture.change { $0.addAllDay("Eve", calendar: work, first: "2026-12-24", last: "2026-12-24") }
         model.reload()
+        await model.settled()
         #expect(model.miniMonthDays.first { $0.day == december(24) }?.allDay.count == 1)
     }
 
-    @Test func viewAndCalendarsSurviveRelaunch() throws {
-        let fixture = try CalendarFixture()
+    @Test func viewAndCalendarsSurviveRelaunch() async throws {
+        let fixture = try await CalendarFixture.make()
         let defaults = freshDefaults()
-        let first = fixture.model(defaults: defaults)
-        let work = try fixture.calendar("Work").id
+        let first = await fixture.model(defaults: defaults)
+        let work = try await fixture.calendar("Work")
         first.mode = .agenda
         first.weekMode = .workWeek
         first.shownCalendars = [work]
-        let again = fixture.model(defaults: defaults)
+        let again = await fixture.model(defaults: defaults)
         #expect(again.mode == .agenda)
         #expect(again.weekMode == .workWeek)
         #expect(again.shownCalendars == [work])
         first.shownCalendars = nil
-        #expect(fixture.model(defaults: defaults).shownCalendars == nil)
+        #expect(await fixture.model(defaults: defaults).shownCalendars == nil)
     }
 
     /// A view and week stored after the model exists (a restored setup) are followed at once; a
     /// launch argument's view stays until the stored view changes.
     @Test func theCalendarFollowsARestoredView() async throws {
-        let fixture = try CalendarFixture()
+        let fixture = try await CalendarFixture.make()
         let defaults = freshDefaults()
         defaults.set(CalendarMode.month.rawValue, forKey: SettingsKeys.calendarMode)
         fixture.app.initialCalendarMode = .agenda
-        let model = fixture.model(defaults: defaults)
+        let model = await fixture.model(defaults: defaults)
         let watch = Task { await model.observeSettings() }
+        defer { watch.cancel() }
         defaults.set(true, forKey: "somethingElse")
         // What a change to another setting makes the model do, done here before the check.
         model.followStoredSettings()
         #expect(model.mode == .agenda)
         defaults.set(CalendarMode.day.rawValue, forKey: SettingsKeys.calendarMode)
         // Once the day shows, the watch has read the stored settings and listens for changes.
-        let day = await eventually { model.mode == .day }
+        try await waitUntil("the day shown") { model.mode == .day }
         // Only a delivered change notice brings this one in.
         defaults.set(WeekMode.workWeek.rawValue, forKey: SettingsKeys.calendarWeekMode)
-        let workWeek = await eventually { model.weekMode == .workWeek }
-        watch.cancel()
-        #expect(day)
-        #expect(workWeek)
+        try await waitUntil("the work week shown") { model.weekMode == .workWeek }
     }
 
     /// On a wide screen with nothing stored, a restored week is a chosen view: turning the screen
     /// narrow keeps it instead of going back to the narrow default.
-    @Test func aRestoredWeekOnAWideScreenStaysChosen() throws {
-        let fixture = try CalendarFixture()
+    @Test func aRestoredWeekOnAWideScreenStaysChosen() async throws {
+        let fixture = try await CalendarFixture.make()
         let defaults = freshDefaults()
-        let model = fixture.model(defaults: defaults)
+        let model = await fixture.model(defaults: defaults)
         model.isRegularWidth = true
         #expect(model.mode == .week)
         defaults.set(CalendarMode.week.rawValue, forKey: SettingsKeys.calendarMode)
@@ -435,35 +589,24 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
         #expect(model.mode == .week)
     }
 
-    /// The permission is asked when the first reminder is to be scheduled, never because the tab opened.
-    @Test func permissionIsAskedWhenTheFirstReminderIsScheduled() async throws {
-        let fixture = try CalendarFixture(remindersAllowed: false)
-        await fixture.app.sync.rescheduleReminders()
-        #expect(await fixture.reminders.questions == 0, "nothing to schedule, nothing to ask")
-        let soon = Date().addingTimeInterval(86_400)
-        try fixture.add(
-            EventDetails(title: "Soon", start: .utc(soon), end: .utc(soon.addingTimeInterval(3_600)), reminder: 15))
-        await fixture.app.sync.rescheduleReminders()
-        #expect(await fixture.reminders.questions == 1)
-    }
-
     /// A subscribed calendar alone is shown, but nothing can be added to it.
-    @Test func subscriptionAloneAddsNothing() throws {
-        let bare = try CalendarFixture(withCalendars: false)
-        _ = try bare.store.addSubscription(key: UUID(), host: "example.org", name: "Work", color: nil)
-        let model = bare.model()
+    @Test func subscriptionAloneAddsNothing() async throws {
+        let bare = try await CalendarFixture.make(withCalendars: false)
+        await bare.change { $0.addCalendar("Work", account: nil) }
+        let model = await bare.model()
         #expect(model.hasCalendars)
         #expect(!model.canAddEvents)
-        #expect(try CalendarFixture().model().canAddEvents)
+        #expect(try await CalendarFixture.make().model().canAddEvents)
     }
 
-    @Test func anchorFollowsTodayOverMidnight() throws {
-        let fixture = try CalendarFixture()
+    @Test func anchorFollowsTodayOverMidnight() async throws {
+        let fixture = try await CalendarFixture.make()
         let clock = TestClock()
-        let model = fixture.model(now: { clock.now })
+        let model = await fixture.model(now: { clock.now })
         let scrolls = model.nowScrolls
         clock.now = fixture.at(day: 11, 0, 30)
         model.reload()
+        await model.settled()
         #expect(model.anchorDay == fixture.at(day: 11, 0))
         #expect(model.days.first?.day == fixture.at(day: 11, 0))
         #expect(model.nowScrolls > scrolls, "the grid goes back to now")
@@ -471,49 +614,52 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
         model.move(by: 2)
         clock.now = fixture.at(day: 12, 7)
         model.reload()
+        await model.settled()
         #expect(model.anchorDay == fixture.at(day: 13, 0), "a day the owner moved to stays")
     }
 
-    @Test func returningToTheFrontFindsToday() throws {
-        let fixture = try CalendarFixture()
+    @Test func returningToTheFrontFindsToday() async throws {
+        let fixture = try await CalendarFixture.make()
         let clock = TestClock()
-        let model = fixture.model(now: { clock.now })
+        let model = await fixture.model(now: { clock.now })
         clock.now = fixture.at(day: 11, 7)
         let scrolls = model.nowScrolls
         model.sceneBecameActive()
+        await model.settled()
         #expect(model.anchorDay == fixture.at(day: 11, 0))
         #expect(model.nowScrolls > scrolls)
     }
 
-    @Test func todayIsTheAppsClock() throws {
-        let fixture = try CalendarFixture()
+    @Test func todayIsTheAppsClock() async throws {
+        let fixture = try await CalendarFixture.make()
         let clock = TestClock()
         clock.now = fixture.at(day: 12, 23, 57)
         fixture.app.now = { clock.now }
         let model = CalendarModel(app: fixture.app, calendar: phoneCalendar(), defaults: freshDefaults())
-        #expect(model.anchorDay == fixture.at(day: 12, 0))
+        #expect(model.anchorDay == stockholmTime(day: 12, 0))
         clock.now = fixture.at(day: 13, 0, 3)
         model.sceneBecameActive()
+        await model.settled()
         #expect(model.anchorDay == fixture.at(day: 13, 0), "the app's clock passed midnight")
     }
 
-    @Test func firstFrameIsAlreadyRead() throws {
-        let fixture = try CalendarFixture()
-        try fixture.timed("Dentist", day: 13, 8)
+    @Test func theFirstReadFillsTheDays() async throws {
+        let fixture = try await CalendarFixture.make()
+        try await fixture.timed("Dentist", day: 13, 8)
         fixture.app.initialCalendarMode = .agenda
-        let model = CalendarModel(
-            app: fixture.app, calendar: phoneCalendar(), now: { calendarNow }, defaults: freshDefaults())
+        let model = CalendarModel(app: fixture.app, calendar: phoneCalendar(), now: { calendarNow }, defaults: freshDefaults())
+        await model.settled()
         #expect(model.days.contains { $0.day == fixture.at(day: 13, 0) && !$0.isEmpty })
         #expect(!model.calendarGroups.isEmpty)
         fixture.app.initialCalendarMode = .threeDay
-        let grid = CalendarModel(
-            app: fixture.app, calendar: phoneCalendar(), now: { calendarNow }, defaults: freshDefaults())
+        let grid = CalendarModel(app: fixture.app, calendar: phoneCalendar(), now: { calendarNow }, defaults: freshDefaults())
+        await grid.settled()
         #expect(grid.days.count == 3)
     }
 
-    @Test func wallMinutesOnClockChangeDays() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model()
+    @Test func wallMinutesOnClockChangeDays() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model()
         let calendar = phoneCalendar()
         let autumn = try #require(calendar.date(from: DateComponents(year: 2026, month: 10, day: 25)))
         // 02:30 summer time, then 02:30 winter time an hour later: the same line on the grid.
@@ -527,24 +673,24 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
         #expect(model.minutes(of: utcTime(2026, 3, 30, 1), on: spring) == 24 * 60, "after the day: its bottom")
     }
 
-    @Test func repeatedHourEventsGetTheirOwnColumns() throws {
-        let fixture = try CalendarFixture()
+    @Test func repeatedHourEventsGetTheirOwnColumns() async throws {
+        let fixture = try await CalendarFixture.make()
         for (title, hour) in [("Summer time", 0), ("Winter time", 1)] {
-            let start = utcTime(2026, 10, 25, hour)
-            try fixture.add(EventDetails(title: title, start: .utc(start), end: .utc(start.addingTimeInterval(1_800))))
+            try await fixture.event(title, start: utcTime(2026, 10, 25, hour), minutes: 30)
         }
-        let model = fixture.model()
+        let model = await fixture.model()
         model.mode = .day
         model.anchorDay = utcTime(2026, 10, 25, 12)
+        await model.settled()
         let placed = try #require(model.days.first).timed
         #expect(placed.count == 2)
         #expect(Set(placed.map(\.column)) == [0, 1])
         #expect(placed.allSatisfy { $0.columns == 2 })
     }
 
-    @Test func hourLabelsNeverRepeatOnAClockChangeDay() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model()
+    @Test func hourLabelsNeverRepeatOnAClockChangeDay() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model()
         for day in [utcTime(2026, 3, 29, 12), utcTime(2026, 10, 25, 12)] {
             model.anchorDay = day
             let labels = (1..<24).map(model.hourLabel)
@@ -552,20 +698,18 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
         }
     }
 
-    @Test func refusedEventsAreCountedPerCalendar() throws {
-        let fixture = try CalendarFixture()
-        let work = try fixture.calendar("Work")
-        try fixture.store.setSkippedEvent(href: "/cal/work/a.ics", etag: "1", refused: true, in: work.id)
-        try fixture.store.setSkippedEvent(href: "/cal/work/b.ics", etag: "1", refused: true, in: work.id)
-        try fixture.store.setSkippedEvent(href: "/cal/work/c.ics", etag: "1", refused: false, in: work.id)
-        let model = fixture.model()
-        #expect(model.refusedCounts == [work.id: 2])
+    @Test func refusedEventsAreCountedPerCalendar() async throws {
+        let fixture = try await CalendarFixture.make()
+        var cal = ""
+        let anna = fixture.anna
+        cal = await fixture.change { $0.addCalendar("Shared", account: anna, refused: 2) }
+        let model = await fixture.model()
+        #expect(model.refusedCounts == [cal: 2])
     }
 
     @Test func reminderTapWaitsForComposeAndClosesAPersonCard() throws {
-        let fixture = try CalendarFixture()
-        let app = fixture.app
-        let request = EventRequest(event: EventID(raw: 1), occurrence: nil)
+        let app = AppModel()
+        let request = EventRequest(event: "e1", occurrence: nil)
         app.compose(.new)
         app.showEvent(request)
         #expect(app.eventToShow == nil, "a sheet can't open over compose")
@@ -575,7 +719,7 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
         #expect(app.eventToShow == request)
 
         app.eventToShow = nil
-        app.personToShow = PersonRequest(contact: ContactID(raw: 1))
+        app.personToShow = PersonRequest(contact: "c1")
         app.showEvent(request)
         #expect(app.personToShow == nil, "the person card closes")
         app.openPending()
@@ -583,38 +727,42 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
         #expect(app.selectedTab == .calendar)
     }
 
-    @Test func bannerGoesWhenReadingWorksAgain() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model()
-        try fixture.store.write { try $0.execute(sql: "ALTER TABLE occurrence RENAME TO occurrence_away") }
+    @Test func bannerGoesWhenReadingWorksAgain() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model()
+        await fixture.change { $0.failing["calendar.events"] = "server_failed" }
         model.move(by: 1)
+        await model.settled()
         #expect(model.failed)
-        try fixture.store.write { try $0.execute(sql: "ALTER TABLE occurrence_away RENAME TO occurrence") }
+        await fixture.change { $0.failing["calendar.events"] = nil }
         model.move(by: 1)
+        await model.settled()
         #expect(!model.failed, "a read that works again clears the banner")
     }
 
     /// A month that could not be read stops showing the banner once it is closed.
-    @Test func closingTheMonthClearsItsFailure() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model()
+    @Test func closingTheMonthClearsItsFailure() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model()
         model.showsMiniMonth = true
-        try fixture.store.write { try $0.execute(sql: "ALTER TABLE occurrence RENAME TO occurrence_away") }
+        await fixture.change { $0.failing["calendar.events"] = "server_failed" }
         model.stepMiniMonth(1)
+        await model.settled()
         #expect(model.failed)
-        try fixture.store.write { try $0.execute(sql: "ALTER TABLE occurrence_away RENAME TO occurrence") }
+        await fixture.change { $0.failing["calendar.events"] = nil }
         model.showsMiniMonth = false
         #expect(!model.failed)
     }
 
-    @Test func titleAndDayFollowAZoneChange() throws {
-        let fixture = try CalendarFixture()
-        let model = fixture.model("en_US")
+    @Test func titleAndDayFollowAZoneChange() async throws {
+        let fixture = try await CalendarFixture.make()
+        let model = await fixture.model("en_US")
         model.anchorDay = fixture.at(day: 1, 12)
         // Far east: 1 November starts while it is still 31 October in Stockholm.
         let far = try #require(TimeZone(identifier: "Pacific/Kiritimati"))
         model.calendar.timeZone = far
         model.reload()
+        await model.settled()
         var there = phoneCalendar("en_US")
         there.timeZone = far
         #expect(there.dateComponents([.month, .day], from: model.anchorDay) == DateComponents(month: 11, day: 1))
@@ -623,14 +771,44 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
         let west = try #require(TimeZone(identifier: "America/New_York"))
         model.calendar.timeZone = west
         model.reload()
+        await model.settled()
         there.timeZone = west
         #expect(there.dateComponents([.month, .day], from: model.anchorDay) == DateComponents(month: 11, day: 1))
     }
 
+    /// Where a day starts at 01:00 (the clocks go forward at midnight), the days after it still
+    /// start at midnight: a timed event on the next day shows in Month, Week and Agenda.
+    @Test(arguments: [("America/Santiago", 9, 6), ("Africa/Cairo", 4, 24)])
+    func testEventAfterMidnightDSTShows(zoneName: String, month: Int, day: Int) async throws {
+        let zone = try #require(TimeZone(identifier: zoneName))
+        var there = phoneCalendar()
+        there.timeZone = zone
+        func at(_ day: Int, _ hour: Int) -> Date {
+            there.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour)) ?? .distantPast
+        }
+        let fixture = try await CalendarFixture.make()
+        try await fixture.event("After the change", start: at(day + 1, 10))
+        let clock = TestClock()
+        clock.now = at(day - 2, 12)
+        let model = await fixture.model(now: { clock.now })
+        model.calendar.timeZone = zone
+        model.reload()
+        await model.settled()
+        let shownDay = there.startOfDay(for: at(day + 1, 10))
+        func shows() -> Bool {
+            model.days.contains { $0.day == shownDay && $0.timed.contains { $0.event.title == "After the change" } }
+        }
+        for mode in [CalendarMode.month, .week, .agenda] {
+            model.mode = mode
+            model.anchorDay = at(day + 1, 12)
+            await model.settled()
+            #expect(shows(), "\(zoneName) \(mode)")
+        }
+    }
+
     @Test func sheetsWithNothingUnsavedCloseForAReminder() throws {
-        let fixture = try CalendarFixture()
-        let app = fixture.app
-        let request = EventRequest(event: EventID(raw: 1), occurrence: nil)
+        let app = AppModel()
+        let request = EventRequest(event: "e1", occurrence: nil)
         let filter = UUID()
         app.localSheet(filter, isOpen: true)
         let closes = app.localSheetCloses
@@ -642,35 +820,47 @@ func utcTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int =
         #expect(app.eventToShow == request)
     }
 
-    @Test func todayStaysTodayAfterAZoneChange() throws {
-        let fixture = try CalendarFixture()
+    @Test func todayStaysTodayAfterAZoneChange() async throws {
+        let fixture = try await CalendarFixture.make()
         let clock = TestClock()
         // 1 November 02:00 in Stockholm is 31 October 20:00 in New York.
         clock.now = fixture.at(day: 1, 2)
-        let model = fixture.model("en_US", now: { clock.now })
+        let model = await fixture.model("en_US", now: { clock.now })
         let west = try #require(TimeZone(identifier: "America/New_York"))
         model.calendar.timeZone = west
         model.reload()
+        await model.settled()
         var there = phoneCalendar("en_US")
         there.timeZone = west
         #expect(there.dateComponents([.month, .day], from: model.anchorDay) == DateComponents(month: 10, day: 31))
         #expect(model.isToday(model.anchorDay))
     }
-    @Test func colourOverrideWins() throws {
-        let fixture = try CalendarFixture()
-        let work = try fixture.calendar("Work")
+
+    @Test func colourOverrideWins() async throws {
+        let fixture = try await CalendarFixture.make()
+        let work = try await fixture.calendar("Work")
         let defaults = freshDefaults()
-        let model = fixture.model(defaults: defaults)
-        #expect(model.color(of: work.id) == 0x2F6FDB)
-        model.setColor(0xC2478A, of: work.id)
-        #expect(model.color(of: work.id) == 0xC2478A)
-        let listed = model.calendarGroups.flatMap(\.calendars).first { $0.id == work.id }
-        #expect(listed?.color == 0xC2478A, "the drawer's row shows it too")
+        let model = await fixture.model(defaults: defaults)
+        #expect(model.color(of: work) == 0x2F6FDB)
+        model.setColor(0xC2478A, of: work)
+        await model.settled()
+        #expect(model.color(of: work) == 0xC2478A)
+        let listed = model.calendarGroups.flatMap(\.calendars).first { $0.id == work }
+        #expect(listed?.colorValue == 0xC2478A, "the drawer's row shows it too")
         // Kept across launches.
-        #expect(fixture.model(defaults: defaults).color(of: work.id) == 0xC2478A)
+        #expect(await fixture.model(defaults: defaults).color(of: work) == 0xC2478A)
         // Back to the server's colour.
-        model.setColor(nil, of: work.id)
-        #expect(model.color(of: work.id) == 0x2F6FDB)
-        #expect(fixture.model(defaults: defaults).color(of: work.id) == 0x2F6FDB)
+        model.setColor(nil, of: work)
+        await model.settled()
+        #expect(model.color(of: work) == 0x2F6FDB)
+        #expect(await fixture.model(defaults: defaults).color(of: work) == 0x2F6FDB)
     }
+}
+
+/// Whether an observation was told of a change, from whichever task tells it.
+private final class Told: @unchecked Sendable {
+    private let lock = NSLock()
+    private var told = false
+    func mark() { lock.withLock { told = true } }
+    var marked: Bool { lock.withLock { told } }
 }

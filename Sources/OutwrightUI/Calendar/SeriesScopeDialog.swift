@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// What the owner is about to do to a repeating event, before choosing what it is for.
@@ -14,11 +14,11 @@ enum SeriesAction: Identifiable {
 struct SeriesScopeDialog: ViewModifier {
     @Binding var action: SeriesAction?
     /// The occurrence's own scope.
-    let occurrence: EditScope?
-    let choose: (SeriesAction, EditScope) -> Void
+    let occurrence: EventScope?
+    let choose: (SeriesAction, EventScope) -> Void
 
     func body(content: Content) -> some View {
-        content.confirmationDialog(
+        content.closesForQuit(isPresented).confirmationDialog(
             title, isPresented: isPresented, titleVisibility: .visible, presenting: action
         ) { action in
             if let occurrence {
@@ -48,7 +48,7 @@ struct SeriesScopeDialog: ViewModifier {
 
 extension View {
     func seriesScopeDialog(
-        _ action: Binding<SeriesAction?>, occurrence: EditScope?, choose: @escaping (SeriesAction, EditScope) -> Void
+        _ action: Binding<SeriesAction?>, occurrence: EventScope?, choose: @escaping (SeriesAction, EventScope) -> Void
     ) -> some View {
         modifier(SeriesScopeDialog(action: action, occurrence: occurrence, choose: choose))
     }

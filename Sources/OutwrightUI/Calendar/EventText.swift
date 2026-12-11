@@ -2,19 +2,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
+import OutwrightClient
 
 /// An event's time, zone, reminder and repeat as text, in the phone's language, calendar and zone.
 enum EventText {
     /// The day (or days) and the hours: "All day" for an all-day event.
-    static func time(_ occurrence: Occurrence, in phone: Calendar) -> String {
+    static func time(_ occurrence: CalendarEventRow, in phone: Calendar) -> String {
         let long = style(phone, date: .complete, time: .omitted)
         let short = style(phone, date: .abbreviated, time: .omitted)
         let clock = style(phone, date: .omitted, time: .shortened)
         let allDay = L10n.string("All day", locale: phone.locale ?? .current)
-        if let first = occurrence.allDayStart, let start = day(first, phone) {
-            let last = occurrence.allDayEnd.flatMap { day($0, phone) }
-                .flatMap { phone.date(byAdding: .day, value: -1, to: $0) } ?? start
+        if let first = occurrence.allDayFirst, let start = day(first, phone) {
+            let last = occurrence.endDay.flatMap(CalendarEventRow.key).flatMap { day($0, phone) } ?? start
             guard last > start else { return long.format(start) + "\n" + allDay }
             return short.format(start) + " – " + short.format(last) + "\n" + allDay
         }
@@ -30,12 +29,11 @@ enum EventText {
     }
 
     /// What VoiceOver says for an event: its title, its hours (or All day), and Tentative or Cancelled.
-    static func spoken(_ event: CalendarEvent, in phone: Calendar) -> String {
-        let occurrence = event.occurrence
-        let details = occurrence.details
+    static func spoken(_ event: CalendarEventRow, in phone: Calendar) -> String {
+        let occurrence = event
         let locale = phone.locale ?? .current
-        var parts = [details.title.isEmpty ? L10n.string("(No title)", locale: locale) : details.title]
-        if occurrence.allDayStart != nil {
+        var parts = [event.title.isEmpty ? L10n.string("(No title)", locale: locale) : event.title]
+        if occurrence.allDay {
             parts.append(L10n.string("All day", locale: locale))
         } else {
             let sameDay = phone.isDate(occurrence.start, inSameDayAs: occurrence.end)
@@ -44,7 +42,7 @@ enum EventText {
                 format: L10n.string("%@ to %@", locale: locale), locale: locale, clock.format(occurrence.start),
                 clock.format(max(occurrence.end, occurrence.start))))
         }
-        if details.status == .cancelled {
+        if event.isCancelled {
             parts.append(L10n.string("Cancelled", locale: locale))
         } else if event.isTentative {
             parts.append(L10n.string("Tentative", locale: locale))
@@ -52,51 +50,21 @@ enum EventText {
         return parts.joined(separator: ", ")
     }
 
-    /// "15:00–16:00 (Eastern Time)": the hours in the event's own zone, when its clock differs from the
-    /// phone's at the event's start; nil otherwise, and for floating or UTC times.
-    static func zoneNote(_ occurrence: Occurrence, zones: [String: ZoneRules], phone: Calendar) -> String? {
-        guard case let .zoned(wall, tzid) = occurrence.details.start else { return nil }
+    /// "15:00–16:00 (Eastern Time)": the hours in the zone the event is written in, when its offset
+    /// (from the engine) differs from the phone's at the start; the zone named as the system knows
+    /// it, else by its text.
+    static func zoneNote(start: Date, end: Date, zone: String, offset: Int, phone: Calendar) -> String? {
+        guard abs(offset) <= 18 * 3_600, offset != phone.timeZone.secondsFromGMT(for: start),
+            let there = TimeZone(secondsFromGMT: offset)
+        else { return nil }
         let locale = phone.locale ?? .current
-        let zone: TimeZone
-        let name: String
-        switch ZoneResolver.resolve(tzid: tzid, given: zones) {
-        case let .iana(id):
-            guard let found = TimeZone(identifier: id) else { return nil }
-            zone = found
-            name = found.localizedName(for: .generic, locale: locale) ?? id
-        case .rules:
-            guard let found = ruleZone(occurrence.details.start, wall: wall, zones: zones, phone: phone.timeZone)
-            else { return nil }
-            zone = found
-            name = String(tzid.prefix(64))
-        case .floating:
-            return nil
-        }
-        let start = occurrence.start
-        guard zone.secondsFromGMT(for: start) != phone.timeZone.secondsFromGMT(for: start) else { return nil }
-        var there = phone
-        there.timeZone = zone
-        let sameDay = there.component(.day, from: start) == phone.component(.day, from: start)
-        let clock = style(there, date: sameDay ? .omitted : .abbreviated, time: .shortened)
-        let end = style(there, date: .omitted, time: .shortened).format(max(occurrence.end, start))
-        return clock.format(start) + "–" + end + " (" + name + ")"
-    }
-
-    /// A fixed-offset zone for a time read through its VTIMEZONE: the offset its start was read at.
-    private static func ruleZone(
-        _ time: EventTime, wall: DateComponents, zones: [String: ZoneRules], phone: TimeZone
-    ) -> TimeZone? {
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-        var plain = wall
-        plain.timeZone = nil
-        plain.calendar = nil
-        guard let instant = time.instant(in: phone, zones: zones), let asUTC = utc.date(from: plain) else {
-            return nil
-        }
-        let offset = asUTC.timeIntervalSince(instant)
-        guard abs(offset) <= 18 * 3_600, let seconds = Int(exactly: offset.rounded()) else { return nil }
-        return TimeZone(secondsFromGMT: seconds)
+        let name = TimeZone(identifier: zone)?.localizedName(for: .generic, locale: locale) ?? String(zone.prefix(64))
+        var calendar = phone
+        calendar.timeZone = there
+        let sameDay = calendar.component(.day, from: start) == phone.component(.day, from: start)
+        let clock = style(calendar, date: sameDay ? .omitted : .abbreviated, time: .shortened)
+        let endClock = style(calendar, date: .omitted, time: .shortened)
+        return clock.format(start) + "–" + endClock.format(max(end, start)) + " (" + name + ")"
     }
 
     /// "15 minutes before", "1 hour before", "At the start".
@@ -128,7 +96,7 @@ enum EventText {
             list.locale = locale
             text += " · " + (list.string(from: days) ?? days.joined(separator: ", "))
         }
-        if let until = rule.until?.instant(in: phone.timeZone) {
+        if let until = rule.until.flatMap({ EventTime($0).instant(in: phone.timeZone) }) {
             let date = style(phone, date: .abbreviated, time: .omitted).format(until)
             text += " · " + String(format: L10n.string("until %@", locale: locale), locale: locale, date)
         }

@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightMIME
-import OutwrightModel
-import OutwrightStore
+import OutwrightClient
 import SwiftUI
 
 /// Search over the header: the field with Cancel, the chips, then either frequent people and
@@ -14,17 +12,31 @@ struct SearchView: View {
     @FocusState private var isFieldFocused: Bool
     @ScaledMetric(relativeTo: .body) private var fieldHeight: CGFloat = 48
     @State var opening: ShownAttachment?
+    /// The servers' answers are awaited: the row with the spinner under the results, after a moment
+    /// and for at least a moment (`DelayedFlag`).
+    @State var serverWait = DelayedFlag()
+    /// The Mac window's content column: the field is the window's own, in its toolbar, so only the
+    /// kinds to search show above the results.
+    let inMacColumn: Bool
+    /// The kinds to search are offered above the results (not where only one kind is searched).
+    let offersKinds: Bool
 
     /// `model`: the app's open search (`AppModel.search`), which outlives this view when a resize
     /// moves search between the cover and the columns.
-    init(app: AppModel, model: SearchModel) {
+    init(app: AppModel, model: SearchModel, inMacColumn: Bool = false, offersKinds: Bool = true) {
         self.app = app
         self.model = model
+        self.inMacColumn = inMacColumn
+        self.offersKinds = offersKinds
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            if !inMacColumn {
+                header
+            } else if offersKinds || model.token != nil {
+                macChips
+            }
             if model.query.trimmingCharacters(in: .whitespaces).isEmpty && model.token == nil {
                 beforeTyping
             } else {
@@ -35,6 +47,29 @@ struct SearchView: View {
         }
         .background(Theme.background)
         .onAppear { isFieldFocused = model.query.isEmpty }
+    }
+
+    /// The person whose mail is searched, when one was chosen, and the kinds to search, as the Mac's
+    /// segmented control.
+    private var macChips: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let token = model.token {
+                SearchToken(person: token) { model.removeToken() }
+            }
+            if offersKinds {
+                Picker(selection: $model.chip) {
+                    ForEach(model.offeredChips, id: \.self) { chip in
+                        Text(ui: Self.title(chip)).tag(chip)
+                    }
+                } label: {
+                    Text(ui: "Search")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     // MARK: - Header
@@ -134,8 +169,8 @@ struct SearchView: View {
     /// From or To, over a person's mail.
     private var direction: some View {
         Picker(selection: $model.direction) {
-            Text(ui: "From").tag(PersonDirection.from)
-            Text(ui: "To").tag(PersonDirection.to)
+            Text(ui: "From").tag(SearchDirection.from)
+            Text(ui: "To").tag(SearchDirection.to)
         } label: {
             EmptyView()
         }
@@ -197,21 +232,31 @@ struct SearchView: View {
                 }
                 .alignmentGuide(.listRowSeparatorLeading) { _ in 60 }
             }
+            if !model.recentSearches.isEmpty || !model.recentItems.isEmpty {
+                Button {
+                    model.clearRecent()
+                } label: {
+                    Text(ui: "Clear recent searches")
+                        .foregroundStyle(Theme.accent)
+                        .padding(.vertical, 8)
+                }
+                .accessibilityIdentifier("search.clearRecent")
+            }
         }
         .listStyle(.plain)
         .scrollDismissesKeyboard(.immediately)
     }
 
-    func byline(_ message: MessageRow) -> Text {
-        let sender = message.from.name.flatMap { $0.isEmpty ? nil : $0 } ?? message.from.email
+    func byline(_ message: MailRow) -> Text {
+        let sender = message.senderName
         return Text("\(sender) sent · \(Self.when(message.date))", bundle: .module)
     }
 
-    static func subject(_ message: MessageRow) -> String {
-        message.subject.isEmpty ? String(localized: "(No subject)", bundle: .module) : message.subject
+    static func subject(_ message: MailRow) -> String {
+        message.shownSubject.isEmpty ? String(localized: "(No subject)", bundle: .module) : message.shownSubject
     }
 
-    func open(_ message: MessageRow) {
+    func open(_ message: MailRow) {
         model.opened(message.id)
         app.openSearchResult(message.id)
     }

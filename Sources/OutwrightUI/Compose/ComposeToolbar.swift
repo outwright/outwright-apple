@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightMIME
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -10,10 +9,10 @@ import UniformTypeIdentifiers
 /// (encrypt and sign). Formatting swaps the row for bold, italic, underline, lists and a link.
 struct ComposeToolbar: View {
     let model: ComposeModel
-    @Binding var text: AttributedString
-    @Binding var selection: AttributedTextSelection
     /// Opens where the account is set up to encrypt; nil when the build has nothing to set up.
     var setUp: (() -> Void)?
+    /// Whether the platform has a camera to offer.
+    let cameraOffered: Bool
     @ScaledMetric(relativeTo: .title3) private var tapWidth: CGFloat = 52
     @ScaledMetric(relativeTo: .title3) private var tapHeight: CGFloat = 44
     @ScaledMetric(relativeTo: .title3) private var barHeight: CGFloat = 52
@@ -21,14 +20,33 @@ struct ComposeToolbar: View {
     @State private var isImporting = false
     @State private var isPickingPhotos = false
     @State private var photos: [PhotosPickerItem] = []
+    /// Photos was chosen once: from then on the picker stands ready.
+    @State private var photosAsked = false
     @State private var isShooting = false
     @State private var isAskingLink = false
     @State private var linkText = ""
     @State private var link = ""
     @State private var linkRejected = false
     @State private var failures: ComposeModel.AttachFailures?
+    /// Whether the device has a camera: asked once as compose opens, not as the toolbar is drawn.
+    @State private var camera = CameraPresence()
+
+    /// Whether the bar is made: a moment after compose shows, so its window (or sheet) opens with
+    /// the fields and the text drawn first; its room is kept meanwhile, so nothing moves.
+    @State private var made = false
 
     var body: some View {
+        if made {
+            bar
+        } else {
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: barHeight)
+                .task { made = true }
+        }
+    }
+
+    private var bar: some View {
         HStack(spacing: 0) {
             if isFormatting {
                 formatRow
@@ -44,15 +62,23 @@ struct ComposeToolbar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         // What of a forwarded or answered message didn't fit is said as compose opens.
         .onAppear { show(model.takeLeftOut()) }
+        // What a paste, a drop or a picture fetched in the text could not add is said as it happens.
+        .onChange(of: model.editorFailures) { _, failed in if !failed.isEmpty { show(model.takeEditorFailures()) } }
+        .task { if cameraOffered { await camera.check() } }
+        // Quit closes every picker, cover and alert of the toolbar.
+        .closesForQuit {
+            (isImporting, isPickingPhotos, isShooting, isAskingLink, linkRejected) = (false, false, false, false, false)
+            failures = nil
+        }
         .fileImporter(
             isPresented: $isImporting, allowedContentTypes: [.item], allowsMultipleSelection: true
         ) { result in
             guard case .success(let urls) = result else { return }
-            show(model.attachFiles(urls))
+            Task { show(await model.attachFiles(urls)) }
         }
-        .photosPicker(
-            isPresented: $isPickingPhotos, selection: $photos, maxSelectionCount: 10,
-            matching: .any(of: [.images, .videos]))
+        // The photo library is opened only once Photos is chosen: the picker's modifier opens it
+        // where it stands, which waits on the system's photo service (a third of a second).
+        .modifier(PhotosWhenAsked(asked: photosAsked, isPresented: $isPickingPhotos, selection: $photos))
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             photos = []
@@ -90,8 +116,13 @@ struct ComposeToolbar: View {
         HStack(spacing: 0) {
             Menu {
                 Button { isImporting = true } label: { ModuleLabel("Files", systemImage: Icons.document) }
-                Button { isPickingPhotos = true } label: { ModuleLabel("Photos", systemImage: Icons.picture) }
-                if CameraPicker.isAvailable {
+                Button {
+                    // The first time, the picker opens once its modifier is in place.
+                    if photosAsked { isPickingPhotos = true } else { photosAsked = true }
+                } label: {
+                    ModuleLabel("Photos", systemImage: Icons.picture)
+                }
+                if cameraOffered, camera.isAvailable {
                     Button { isShooting = true } label: { ModuleLabel("Camera", systemImage: Icons.camera) }
                 }
             } label: {
@@ -139,12 +170,12 @@ struct ComposeToolbar: View {
             // Seven buttons: a little narrower than the main row's, so the row fits a phone.
             let width = tapWidth * 0.84
             button("Back", Icons.back, width: width) { withAnimation(.snappy) { isFormatting = false } }
-            button("Bold", Icons.bold, width: width) { toggle(.stronglyEmphasized) }
-            button("Italic", Icons.italic, width: width) { toggle(.emphasized) }
-            button("Underline", Icons.underline, width: width) { toggleUnderline() }
-            button("Bulleted list", Icons.bulletList, width: width) { toggleList(.bullet) }
-            button("Numbered list", Icons.numberedList, width: width) { toggleList(.numbered) }
-            button("Link", Icons.link, width: width) {
+            format("Bold", Icons.bold, .bold, width: width)
+            format("Italic", Icons.italic, .italic, width: width)
+            format("Underline", Icons.underline, .underline, width: width)
+            format("Bulleted list", Icons.bulletList, .bulletList, width: width)
+            format("Numbered list", Icons.numberedList, .numberedList, width: width)
+            button("Link", Icons.link, width: width, isOn: model.selection.link != nil) {
                 linkText = ""
                 link = ""
                 isAskingLink = true
@@ -153,70 +184,46 @@ struct ComposeToolbar: View {
     }
 
     private func button(
-        _ label: LocalizedStringKey, _ symbol: String, width: CGFloat? = nil, action: @escaping () -> Void
+        _ label: LocalizedStringKey, _ symbol: String, width: CGFloat? = nil, isOn: Bool = false,
+        action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
+                .foregroundStyle(isOn ? Theme.accent : Color.primary)
                 .frame(width: width ?? tapWidth, height: tapHeight)
+                .background(isOn ? Theme.accentSoft : Color.clear, in: .capsule)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(ui: label))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    /// A formatting button: applied to the selection, shown on where the selection has it.
+    private func format(
+        _ label: LocalizedStringKey, _ symbol: String, _ command: EditorCommand, width: CGFloat
+    ) -> some View {
+        button(label, symbol, width: width, isOn: Self.isOn(command, in: model.selection)) { model.format(command) }
     }
 
     // MARK: - Formatting
 
-    private func toggle(_ intent: InlinePresentationIntent) {
-        let current = selection.typingAttributes(in: text).inlinePresentationIntent ?? []
-        let adding = !current.contains(intent)
-        text.transformAttributes(in: &selection) { container in
-            var value = container.inlinePresentationIntent ?? []
-            if adding { value.insert(intent) } else { value.remove(intent) }
-            container.inlinePresentationIntent = value.isEmpty ? nil : value
-            container.font = Self.font(for: value)
-        }
-    }
-
-    private func toggleUnderline() {
-        let adding = selection.typingAttributes(in: text).underlineStyle == nil
-        text.transformAttributes(in: &selection) { container in
-            container.underlineStyle = adding ? .single : nil
-        }
-    }
-
-    /// Starts or ends a bulleted or numbered list on the cursor's line.
-    private func toggleList(_ kind: ListEditing.Kind) {
-        let point: AttributedString.Index
-        switch selection.indices(in: text) {
-        case .insertionPoint(let index): point = index
-        case .ranges(let ranges): point = ranges.ranges.first?.lowerBound ?? text.endIndex
-        }
-        let offset = text.characters.distance(from: text.startIndex, to: point)
-        text.transform(updating: &selection) { body in
-            ListEditing.toggle(kind, at: offset, in: &body)
+    /// Whether the selection has what the button applies.
+    static func isOn(_ command: EditorCommand, in selection: EditorSelection) -> Bool {
+        switch command {
+        case .bold: selection.bold
+        case .italic: selection.italic
+        case .underline: selection.underline
+        case .bulletList: selection.list == .bullet
+        case .numberedList: selection.list == .numbered
+        case .link: selection.link != nil
         }
     }
 
     /// Text is selected: the link goes on it. Else the link's text is asked for too.
-    private var hasSelection: Bool {
-        guard case .ranges(let ranges) = selection.indices(in: text) else { return false }
-        return ranges.ranges.contains { !$0.isEmpty }
-    }
+    private var hasSelection: Bool { model.selection.hasRange }
 
     private func applyLink() {
-        guard let url = Self.linkURL(link) else {
-            linkRejected = true
-            return
-        }
-        if hasSelection {
-            text.transformAttributes(in: &selection) { container in
-                container.link = url
-            }
-        } else {
-            let shown = linkText.trimmingCharacters(in: .whitespacesAndNewlines)
-            var piece = AttributedString(shown.isEmpty ? link.trimmingCharacters(in: .whitespaces) : shown)
-            piece.link = url
-            text.replaceSelection(&selection, with: piece)
-        }
+        if !model.addLink(link, text: linkText) { linkRejected = true }
     }
 
     /// A web or mail address as typed ("example.org" is taken as https); nil when it is neither.
@@ -231,15 +238,6 @@ struct ComposeToolbar: View {
             let address = RecipientParser.address(from: String(withScheme.dropFirst("mailto:".count)))
             return address == nil ? nil : url
         default: return nil
-        }
-    }
-
-    static func font(for intent: InlinePresentationIntent) -> Font? {
-        switch (intent.contains(.stronglyEmphasized), intent.contains(.emphasized)) {
-        case (true, true): .body.bold().italic()
-        case (true, false): .body.bold()
-        case (false, true): .body.italic()
-        case (false, false): nil
         }
     }
 
@@ -270,7 +268,9 @@ struct ComposeToolbar: View {
     private func show(_ failed: ComposeModel.AttachFailures) {
         if !failed.isEmpty { failures = failed }
     }
+}
 
+extension ComposeToolbar {
     /// One line for each reason files were not added.
     static func explanation(_ failed: ComposeModel.AttachFailures) -> String {
         var lines: [String] = []
@@ -286,6 +286,26 @@ struct ComposeToolbar: View {
                 String(localized: "\(count) files were left out: at most 20 are added at a time", bundle: .module))
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// The photo picker, put in place only once it is asked for.
+private struct PhotosWhenAsked: ViewModifier {
+    let asked: Bool
+    @Binding var isPresented: Bool
+    @Binding var selection: [PhotosPickerItem]
+
+    func body(content: Content) -> some View {
+        if asked {
+            content
+                .photosPicker(
+                    isPresented: $isPresented, selection: $selection, maxSelectionCount: 10,
+                    matching: .any(of: [.images, .videos]))
+                // Asked for this time: it opens now that it stands ready.
+                .task { isPresented = true }
+        } else {
+            content
+        }
     }
 }
 

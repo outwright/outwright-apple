@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-public import OutwrightModel
+public import OutwrightClient
+public import SwiftUI
 
 /// Something wrong with an account that the owner should see wherever they are: on its avatar, in
 /// the drawer, in Settings and as a banner on every tab.
@@ -16,18 +17,26 @@ public struct AttentionItem: Identifiable, Sendable, Hashable {
         case signInAgain
         /// Nothing to put right: the owner has seen it, and it goes.
         case dismiss
+        /// A page of its module's, opened where it was tapped: what was found, why it matters and how
+        /// to put it right.
+        case explain
     }
 
     /// Stable per source and kind, such as "openpgp.noKey"; the same for every account.
     public var id: String
-    public var account: AccountID
+    /// The engine's id of the account.
+    public var account: String
+    /// The account's extra sender address the item is about; nil: the account itself. Its
+    /// `accountSettings` opens that address's page.
+    public var address: String?
     /// Already in the interface's language.
     public var text: String
     public var action: Action
 
-    public init(id: String, account: AccountID, text: String, action: Action) {
+    public init(id: String, account: String, address: String? = nil, text: String, action: Action) {
         self.id = id
         self.account = account
+        self.address = address
         self.text = text
         self.action = action
     }
@@ -36,7 +45,17 @@ public struct AttentionItem: Identifiable, Sendable, Hashable {
 /// What a module reports about accounts, joined to the shared code at app start
 /// (`Modules.attention`). The shared code shows what it gives and never names the module.
 @MainActor public protocol AccountAttention: AnyObject {
-    func items(for accounts: [Account]) async -> [AttentionItem]
+    func items(for accounts: [EngineAccount]) async -> [AttentionItem]
+    /// The page an `explain` item of this module's opens; nil: not one of its items.
+    func explanation(of item: AttentionItem) -> AnyView?
+    /// Given once, before the module's first report: where the module tells, without a look, which of
+    /// its items are put right (a page of its own found so); they go at once from what shows.
+    func revisions(_ putRight: @escaping @MainActor (_ isPutRight: (AttentionItem) -> Bool) -> Void)
+}
+
+extension AccountAttention {
+    public func explanation(of item: AttentionItem) -> AnyView? { nil }
+    public func revisions(_ putRight: @escaping @MainActor (_ isPutRight: (AttentionItem) -> Bool) -> Void) {}
 }
 
 extension AttentionItem {
@@ -50,25 +69,25 @@ extension AttentionItem {
             default: .accountSettings
             }
         self.init(
-            id: Self.id(for: problem.problem), account: problem.account.id, text: problem.problem.reason,
-            action: action)
+            id: Self.id(for: problem.problem), account: problem.account, text: problem.problem.reason, action: action)
     }
 
     static func id(for problem: SyncProblem) -> String {
         "sync.\(problem)"
     }
 
-    /// The question of an account whose contacts or calendar were found outside its domain.
-    @MainActor static func davHosts(of account: Account) -> [AttentionItem] {
-        let domain = AddAccountModel.domain(of: account.email) ?? account.email
+    /// The question of an account whose contacts or calendar were found outside its domain, from
+    /// its settings as the engine gives them (`accounts.get`).
+    @MainActor static func davHosts(of account: EngineAccountDetails) -> [AttentionItem] {
+        let domain = AddAccountModel.domain(of: account.address) ?? account.address
         var items: [AttentionItem] = []
-        if account.contactsVia == .cardDAV, !account.cardDAVOff, let parked = account.cardDAVUnconfirmed {
+        if account.contacts.via == "cardDAV", !account.contacts.isOff, let parked = account.contacts.waiting {
             let text = String(
                 format: L10n.string("The contacts are at %@, not at %@."), AccountSettingsView.host(of: parked), domain)
             items.append(
                 AttentionItem(id: "dav.contactsHost", account: account.id, text: text, action: .accountSettings))
         }
-        if account.calendarVia == .calDAV, !account.calDAVOff, let parked = account.calDAVUnconfirmed {
+        if account.calendars.via == "calDAV", !account.calendars.isOff, let parked = account.calendars.waiting {
             let text = String(
                 format: L10n.string("The calendar is at %@, not at %@."), AccountSettingsView.host(of: parked), domain)
             items.append(

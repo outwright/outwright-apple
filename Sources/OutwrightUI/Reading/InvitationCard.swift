@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// The meeting card above an invitation message's body: what it is about (invited, updated, cancelled,
@@ -15,23 +15,24 @@ struct InvitationCard: View {
     @State private var model: InvitationCardModel
     @State private var failure: InvitationError?
 
-    init(app: AppModel, message: MessageID, hidesCalendarPart: Binding<Bool>) {
+    init(app: AppModel, message: String, hidesCalendarPart: Binding<Bool>) {
         self.app = app
         _hidesCalendarPart = hidesCalendarPart
         _model = State(initialValue: InvitationCardModel(app: app, message: message))
     }
 
     var body: some View {
-        Group {
+        // A stack, not a Group: an empty Group has no view to carry the read below, so the card
+        // would never be read and never show.
+        VStack(spacing: 0) {
             if model.isShown { card }
         }
-        .onAppear {
-            // The message was read (and taken as an invitation) since the card was made.
-            model.reload()
+        .onChange(of: model.isShown) { _, shown in hidesCalendarPart = shown }
+        // Read when it shows, and again whenever the engine says the calendar changed.
+        .task(id: app.calendarChanges) {
+            await model.reload()
             hidesCalendarPart = model.isShown
         }
-        .onChange(of: model.isShown) { _, shown in hidesCalendarPart = shown }
-        .task { await model.observe() }
     }
 
     private var card: some View {
@@ -58,7 +59,7 @@ struct InvitationCard: View {
 
     private func openDetails() {
         guard let event = model.event else { return }
-        app.eventToShow = EventRequest(event)
+        app.eventToShow = event.request
     }
 
     @ViewBuilder private var headline: some View {
@@ -132,16 +133,17 @@ struct InvitationCard: View {
     @ViewBuilder private var actions: some View {
         if model.canAnswer {
             RSVPControl(
-                response: model.response, occurrence: model.occurrenceScope,
+                response: InvitationCardModel.response(model.response), occurrence: occurrenceScope,
                 canWithholdReply: model.canWithholdReply, canComment: model.canComment
             ) { response, sends, scope, comment in
-                attempt { () throws(InvitationError) in
-                    try model.answer(response, sendReply: sends, scope: scope, comment: comment)
+                guard let answer = Self.answer(response) else { return }
+                attempt { () async throws(InvitationError) in
+                    try await model.answer(answer, sendReply: sends, forOccurrence: scope != .event, comment: comment)
                 }
             }
         } else if model.canRemove {
             Button(role: .destructive) {
-                attempt { () throws(InvitationError) in try model.removeFromCalendar() }
+                attempt { () async throws(InvitationError) in try await model.removeFromCalendar() }
             } label: {
                 Text(ui: "Remove from calendar").frame(maxWidth: .infinity, minHeight: 36)
             }
@@ -152,7 +154,7 @@ struct InvitationCard: View {
 
     @ViewBuilder private var problems: some View {
         if model.replyFailed {
-            FailedReplyBanner { attempt { () throws(InvitationError) in try model.retryReply() } }
+            FailedReplyBanner { attempt { () async throws(InvitationError) in try await model.retryReply() } }
         }
         if model.replySentByServer {
             Text(ui: "Your calendar server sent a response to the organiser")
@@ -164,12 +166,30 @@ struct InvitationCard: View {
         }
     }
 
-    private func attempt(_ change: () throws(InvitationError) -> Void) {
-        do {
-            try change()
-            failure = nil
-        } catch {
-            failure = error
+    private func attempt(_ change: @escaping () async throws(InvitationError) -> Void) {
+        Task {
+            do throws(InvitationError) {
+                try await change()
+                failure = nil
+            } catch {
+                failure = error
+            }
+        }
+    }
+
+    /// For a message about one occurrence of a series, that occurrence: the answer asks whether it
+    /// is for it or the whole series.
+    private var occurrenceScope: EventScope? {
+        guard model.forOccurrence, let token = model.event?.occurrence else { return nil }
+        return .occurrence(token)
+    }
+
+    static func answer(_ response: Attendee.Response) -> InvitationAnswer? {
+        switch response {
+        case .accepted: .accept
+        case .tentative: .tentative
+        case .declined: .decline
+        case .needsAction, .delegated: nil
         }
     }
 
@@ -217,11 +237,11 @@ struct FailedReplyBanner: View {
 /// The owner's calendar from an hour before the meeting to an hour after it, on one line of hours: the
 /// meeting in its calendar's way (striped while unanswered) and what else is on then, so a clash shows.
 struct MeetingStrip: View {
-    let meeting: CalendarEvent
-    let around: [CalendarEvent]
+    let meeting: CalendarEventRow
+    let around: [CalendarEventRow]
     let range: ClosedRange<Date>
     let calendar: Calendar
-    let color: (CalendarID) -> Color
+    let color: (String) -> Color
 
     private static let laneHeight: CGFloat = 26
     private static let labelHeight: CGFloat = 16
@@ -249,7 +269,7 @@ struct MeetingStrip: View {
                     let left = width * CGFloat(item.startMinute) / total
                     let right = width * CGFloat(min(item.endMinute, Int(total))) / total
                     EventBlock(
-                        event: item.event, color: color(item.event.calendarID), calendar: calendar, showsPlace: false)
+                        event: item.event, color: color(item.event.calendar), calendar: calendar, showsPlace: false)
                         .overlay {
                             if item.event.id == meeting.id {
                                 RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.accent, lineWidth: 1.5)

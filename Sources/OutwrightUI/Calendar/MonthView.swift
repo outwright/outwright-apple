@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// The month as a grid of weeks from the locale's first weekday, a dot per calendar with events on
@@ -66,14 +66,18 @@ struct MonthGrid: View {
                     .foregroundStyle(Theme.secondaryText)
                     .padding(.vertical, compact ? 2 : 6)
             }
+            // One way of saying a day for the whole month, not one made for each of its days.
+            let spoken = Date.FormatStyle(
+                date: .complete, time: .omitted, locale: model.calendar.locale ?? .current, calendar: model.calendar,
+                timeZone: model.calendar.timeZone)
             ForEach(days) { day in
-                cell(day)
+                cell(day, spoken: spoken)
             }
         }
         .padding(.horizontal, 8)
     }
 
-    private func cell(_ day: DayColumn) -> some View {
+    private func cell(_ day: DayColumn, spoken: Date.FormatStyle) -> some View {
         let calendar = model.calendar
         let inMonth = calendar.isDate(day.day, equalTo: month, toGranularity: .month)
         let isChosen = day.day == chosen
@@ -101,10 +105,7 @@ struct MonthGrid: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: day.day.formatted(
-            Date.FormatStyle(
-                date: .complete, time: .omitted, locale: calendar.locale ?? .current, calendar: calendar,
-                timeZone: calendar.timeZone))))
+        .accessibilityLabel(Text(day.day, format: spoken))
         .accessibilityValue(Text(ui: "\(day.allDay.count + day.timed.count) events"))
         .accessibilityAddTraits(isChosen ? .isSelected : [])
     }
@@ -113,7 +114,7 @@ struct MonthGrid: View {
     private func dots(_ day: DayColumn) -> [Int] {
         var colors: [Int] = []
         for event in day.allDay + day.timed.map(\.event) {
-            let color = model.color(of: event.calendarID)
+            let color = model.color(of: event.calendar)
             if !colors.contains(color) { colors.append(color) }
             if colors.count == 3 { break }
         }

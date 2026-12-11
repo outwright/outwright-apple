@@ -4,117 +4,57 @@
 public import Foundation
 import LocalAuthentication
 public import Observation
-public import OutwrightSetup
-public import OutwrightSync
+public import OutwrightClient
+
+/// How proving the owner is at the device ended.
+public enum UnlockOutcome: Sendable, Equatable {
+    case unlocked
+    /// The owner cancelled, or did not prove who they are.
+    case refused
+    /// The device could not ask (its lock failed): worth trying again, and said so.
+    case failed
+}
 
 /// Proving the owner is at the device (Face ID, Touch ID or the passcode) before secrets are read:
 /// the system's, or a stand-in in tests.
 public protocol DeviceUnlock: Sendable {
-    func unlock(reason: String) async -> Bool
+    func unlock(reason: String) async -> UnlockOutcome
 }
 
 /// The device owner's own check, with the passcode when biometrics fail or are not set up.
 public struct SystemDeviceUnlock: DeviceUnlock {
     public init() {}
 
-    public func unlock(reason: String) async -> Bool {
+    public func unlock(reason: String) async -> UnlockOutcome {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
             // A device without a passcode has no lock to prove the owner with: whoever holds it
             // reads everything already.
-            return error?.domain == LAErrorDomain && error?.code == LAError.passcodeNotSet.rawValue
+            if error?.domain == LAErrorDomain && error?.code == LAError.passcodeNotSet.rawValue { return .unlocked }
+            return .failed
         }
         do {
             return try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+                ? .unlocked : .refused
         } catch {
-            return false
+            return Self.outcome(of: error)
+        }
+    }
+
+    /// The owner cancelling (or not proving who they are) is a refusal; anything else is a failure.
+    static func outcome(of error: any Error) -> UnlockOutcome {
+        guard let error = error as? LAError else { return .failed }
+        switch error.code {
+        case .userCancel, .systemCancel, .appCancel, .userFallback, .authenticationFailed: return .refused
+        default: return .failed
         }
     }
 }
 
-/// Why a setup file is made: a backup the owner keeps (the passphrase may be copied), or a move to
-/// another device (it never touches the clipboard).
-public enum SetupPurpose: Sendable, Equatable {
-    case backup, move
-}
-
-/// How making a setup file ended.
-public enum ExportState: Sendable, Equatable {
-    /// The file, in a temporary place until the model is dismissed, and its passphrase.
-    case file(URL, Passphrase)
-    /// The owner did not unlock.
-    case cancelled
-    /// Something went wrong that may not the next time (the keychain, the disk): worth trying again.
-    case failed
-    /// Something in the setup can never go in a file (too large, or out of shape): trying again
-    /// would end the same.
-    case cannotBeMade
-}
-
-/// Where restoring a setup file is.
-public enum RestoreState: Sendable, Equatable {
-    /// What was typed did not open the file.
-    public enum EntryProblem: Sendable, Equatable {
-        /// Not six words from the list.
-        case notTheWords
-        /// Six words, but not the ones the file was made with.
-        case wrongPassphrase
-    }
-
-    case idle
-    /// The file is read; its passphrase is asked for.
-    case entry(problem: EntryProblem?)
-    case opening
-    /// What the file holds, before anything is added.
-    case preview(SetupPreview)
-    case restoring
-    case report(SetupImportReport)
-    /// The file could not be read, or is not a setup file this build opens.
-    case unreadable
-}
-
-/// Asking the owner to allow notifications after restored accounts came with their notices on.
-public struct SetupNotices: Sendable {
-    /// Whether any account notifies of new mail.
-    let anyOn: @Sendable () async -> Bool
-    /// Asks the owner once; later calls answer as before.
-    let ask: @Sendable () async -> Bool
-
-    public init(anyOn: @escaping @Sendable () async -> Bool, ask: @escaping @Sendable () async -> Bool) {
-        self.anyOn = anyOn
-        self.ask = ask
-    }
-
-    public static let none = SetupNotices(anyOn: { false }, ask: { false })
-}
-
-/// Asking the owner for access to the phone's Contacts after restored accounts came with saving
-/// their contacts to the phone on; refused, it goes off for them.
-public struct SetupPhoneContacts: Sendable {
-    /// Of the accounts added, those that save their contacts to the phone.
-    let saving: @Sendable ([SetupItem]) async -> [SetupItem]
-    /// Asks the owner for access once; true when allowed.
-    let ask: @Sendable () async -> Bool
-    /// Turns saving to the phone off for these accounts; returns those it is off for now. One whose
-    /// switch could not be changed stays on, and its next refresh tells the owner Contacts is refused.
-    let turnOff: @Sendable ([SetupItem]) async -> [SetupItem]
-
-    public init(
-        saving: @escaping @Sendable ([SetupItem]) async -> [SetupItem], ask: @escaping @Sendable () async -> Bool,
-        turnOff: @escaping @Sendable ([SetupItem]) async -> [SetupItem]
-    ) {
-        self.saving = saving
-        self.ask = ask
-        self.turnOff = turnOff
-    }
-
-    public static let none = SetupPhoneContacts(saving: { _ in [] }, ask: { false }, turnOff: { _ in [] })
-}
-
-/// Backing up or moving the setup as a file, and restoring one. The file made lives only in the
-/// temporary directory and is removed when the model is dismissed; the passphrase is never kept
-/// beyond the screen that shows it.
+/// Backing up or moving the setup as a file, and restoring one, through the engine. The file made
+/// lives only in the temporary directory and is removed when the model is dismissed; the passphrase
+/// is never kept beyond the screen that shows it.
 @MainActor @Observable
 public final class SetupModel {
     public private(set) var state: RestoreState = .idle
@@ -122,18 +62,20 @@ public final class SetupModel {
     public private(set) var items: [SetupItem] = []
     /// What the file just made holds.
     public private(set) var exported: [SetupItem] = []
-    /// The accounts (addresses, lower-cased) the owner leaves off this device; for a new preview,
+    /// The accounts (addresses, lower-cased) the owner leaves off this device; for a new list,
     /// those left off the last time.
     public internal(set) var leavingOff: Set<String> = []
     /// The difference the owner is being asked about, after the button, one at a time.
-    public internal(set) var question: SetupDifference?
-    /// What the owner answered so far: the differences to take from the other side.
-    @ObservationIgnored var replacing: Set<SetupDifference> = []
-    /// Resumed with the owner's answer to `question`, or nil when the questions end unanswered.
-    @ObservationIgnored var answering: CheckedContinuation<Bool?, Never>?
+    public internal(set) var question: SetupQuestion?
+    /// The owner tapped the button: the list is answered, and the engine asks what differs, then adds.
+    public internal(set) var isAdding = false
+    /// Resumed with the owner's answer to the list, while the engine waits for it.
+    @ObservationIgnored var answeringList: CheckedContinuation<SetupAnswer, Never>?
+    /// Resumed with the owner's answer to `question`.
+    @ObservationIgnored var answering: CheckedContinuation<SetupAnswer, Never>?
     @ObservationIgnored private var purpose: SetupPurpose?
 
-    @ObservationIgnored private let exchange: SetupExchange
+    @ObservationIgnored let client: EngineClient
     @ObservationIgnored private let unlock: any DeviceUnlock
     @ObservationIgnored private let notices: SetupNotices
     @ObservationIgnored private let phoneContacts: SetupPhoneContacts
@@ -143,12 +85,20 @@ public final class SetupModel {
     @ObservationIgnored private var file: Data?
     /// Where the file being restored came from.
     @ObservationIgnored private var received: URL?
+    /// Counts the files opened, so a read that ends after another file was opened is let go.
+    @ObservationIgnored private var opens = 0
+    /// The import of a file running in the engine.
+    @ObservationIgnored private var importing: Task<Result<SetupReport, ClientError>, Never>?
+    /// Resumed once the import shows its list or ends, for `enter` to return.
+    @ObservationIgnored private var opened: CheckedContinuation<Void, Never>?
+    /// Each import's number: what an earlier one answers or ends with changes nothing.
+    @ObservationIgnored private var run = 0
 
     public init(
-        exchange: SetupExchange, unlock: any DeviceUnlock, notices: SetupNotices = .none,
+        client: EngineClient, unlock: any DeviceUnlock, notices: SetupNotices = .none,
         phoneContacts: SetupPhoneContacts = .none
     ) {
-        self.exchange = exchange
+        self.client = client
         self.unlock = unlock
         self.notices = notices
         self.phoneContacts = phoneContacts
@@ -160,17 +110,14 @@ public final class SetupModel {
         try? FileManager.default.removeItem(at: exportFolder)
     }
 
-    /// Where every setup model makes its files.
-    static var temporaryFolder: URL {
+    /// Where every setup model makes its files; what a model could not remove (the app was closed
+    /// while one was shown) goes at the next launch (`LaunchCleanup`).
+    nonisolated static var temporaryFolder: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("OutwrightSetup", isDirectory: true)
     }
 
-    /// Removes files a model made and could not remove (the app was closed while one was shown).
-    /// Called at launch, before any model is made. Documents/Inbox is left alone here: on a cold
-    /// launch iOS puts the file the app opens for there before its URL arrives (`sweepHandedOver`).
-    public static func removeLeftovers() {
-        try? FileManager.default.removeItem(at: temporaryFolder)
-    }
+    /// The most a setup file can be.
+    nonisolated static let maximumSize = EngineClient.setupFileLimit
 
     /// Removes the setup files iOS handed over that no restore will open, keeping those still to be
     /// restored.
@@ -187,36 +134,35 @@ public final class SetupModel {
 
     /// Reads what a file made now would hold, for the screen before the unlock.
     public func loadItems() async {
-        items = await exchange.items()
+        items = (try? await client.setupItems()) ?? []
     }
 
     /// A backup may copy its passphrase; a move keeps it off the clipboard.
     public var canCopyPassphrase: Bool { purpose == .backup }
 
-    /// Unlocks, then makes the file with a new passphrase.
-    public func export(purpose: SetupPurpose) async -> ExportState {
+    /// Unlocks, then has the engine make the file with the passphrase the owner chose, or with a new
+    /// one of six words when none was.
+    public func export(purpose: SetupPurpose, passphrase chosen: String? = nil) async -> ExportState {
         removeExport()
         let reason = switch purpose {
         case .backup: L10n.string("Unlock to back up your accounts and keys.")
         case .move: L10n.string("Unlock to move your accounts and keys.")
         }
-        guard await unlock.unlock(reason: reason) else { return .cancelled }
-        guard let passphrase = try? Passphrase.generate() else { return .failed }
-        let exchange = exchange
-        // Detached: sealing is seconds of Argon2, never on the main actor.
-        let result = await Task.detached { () -> Result<SetupExport, SetupError> in
-            do throws(SetupError) {
-                return .success(try await exchange.export(passphrase: passphrase))
-            } catch {
-                return .failure(error)
-            }
-        }.value
-        let made: SetupExport
-        switch result {
-        case .success(let file): made = file
-        case .failure(.tooLarge), .failure(.malformed): return .cannotBeMade
-        case .failure: return .failed
+        switch await unlock.unlock(reason: reason) {
+        case .unlocked: break
+        case .refused: return .cancelled
+        case .failed: return .failed
         }
+        let made: SetupExport
+        do throws(ClientError) {
+            made = try await client.exportSetup(passphrase: chosen)
+        } catch {
+            if [.weakPassphrase, .notAPassphrase].contains(error.setupFailure) { return .weakPassphrase }
+            return [.tooLarge, .malformed].contains(error.setupFailure) ? .cannotBeMade : .failed
+        }
+        let passphrase = SetupPassphrase(made.passphrase)
+        // The engine made six words unless one was chosen, and then it made none.
+        guard chosen == nil ? passphrase.words.count == 6 : passphrase.isChosen else { return .failed }
         let url = exportFolder.appendingPathComponent(Self.fileName(on: Date()))
         do {
             try FileManager.default.createDirectory(at: exportFolder, withIntermediateDirectories: true)
@@ -243,14 +189,22 @@ public final class SetupModel {
         L10n.string("Outwright setup") + " " + date.formatted(.iso8601.year().month().day()) + ".outwright-setup"
     }
 
-    /// Reads a setup file to restore; its passphrase is asked for next.
-    public func open(_ url: URL) {
-        endQuestions()
+    /// Reads a setup file to restore, away from the main actor (Opening shows meanwhile); its
+    /// passphrase is asked for next.
+    public func open(_ url: URL) async {
+        stopImport()
         file = nil
         received = url
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = Self.read(url) else {
+        state = .idle
+        opens &+= 1
+        let number = opens
+        let data = await Task.detached(priority: .userInitiated) { () -> Data? in
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            return Self.read(url)
+        }.value
+        guard number == opens else { return }
+        guard let data else {
             state = .unreadable
             return
         }
@@ -259,74 +213,116 @@ public final class SetupModel {
     }
 
     /// At most what a setup file can be; nothing for an empty or larger one.
-    static func read(_ url: URL) -> Data? {
+    nonisolated static func read(_ url: URL) -> Data? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: SymmetricMessage.maximumSize + 1),
-            !data.isEmpty, data.count <= SymmetricMessage.maximumSize
+        guard let data = try? handle.read(upToCount: maximumSize + 1), !data.isEmpty, data.count <= maximumSize
         else { return nil }
         return data
     }
 
-    /// Opens the file with what the owner typed: the preview, or the entry again with what was wrong.
+    /// Opens the file with what the owner typed: the engine reads it and asks the list, which shows
+    /// as the preview; a wrong passphrase shows the entry again with what was wrong. Returns once
+    /// either shows.
     public func enter(_ typed: String) async {
         guard case .entry = state, let file else { return }
-        guard let passphrase = try? Passphrase(typed: typed) else {
-            state = .entry(problem: .notTheWords)
-            return
-        }
+        stopImport()
         state = .opening
-        let exchange = exchange
-        let opened = await Task.detached { () async -> Result<SetupPreview, SetupError> in
-            do throws(SetupError) { return .success(try await exchange.preview(file, passphrase: passphrase)) } catch {
+        let run = run
+        let (client, asks) = (client, asker(run))
+        let importing = Task { () -> Result<SetupReport, ClientError> in
+            do throws(ClientError) {
+                return .success(try await client.importSetup(file, passphrase: typed, ask: asks))
+            } catch {
                 return .failure(error)
             }
-        }.value
-        switch opened {
-        case .success(let preview): show(preview)
-        case .failure(.wrongPassphrase): state = .entry(problem: .wrongPassphrase)
-        case .failure: state = .unreadable
+        }
+        self.importing = importing
+        Task {
+            let outcome = await importing.value
+            await self.ended(outcome, run: run)
+        }
+        await withCheckedContinuation { opened = $0 }
+    }
+
+    /// The import showed its list or ended: `enter` returns.
+    private func settled() {
+        let waiting = opened
+        opened = nil
+        waiting?.resume()
+    }
+
+    /// The import ended before the button (the engine had nothing to list, or the file did not
+    /// open). After the button, `restore` takes the outcome.
+    private func ended(_ outcome: Result<SetupReport, ClientError>, run: Int) async {
+        // After the button, `restore` took the outcome (and let the import go).
+        guard self.run == run, !isAdding, importing != nil else { return }
+        importing = nil
+        answeringList = nil
+        switch outcome {
+        case .success(let report):
+            // Nothing to list: what came was added at once.
+            file = nil
+            state = .report(await askForPhoneContacts(report))
+            settled()
+            await askForNotices()
+        case .failure(let error):
+            switch error.setupFailure {
+            case .wrongPassphrase?: state = .entry(problem: .wrongPassphrase)
+            case .notAPassphrase?: state = .entry(problem: .notTheWords)
+            default: state = .unreadable
+            }
+            settled()
         }
     }
 
-    /// Shows a preview with nothing answered yet, and the accounts left off last time off again.
-    private func show(_ preview: SetupPreview) {
-        endQuestions()
-        replacing = []
-        leavingOff = preview.leftOff
-        state = .preview(preview)
+    /// The engine's question handler for an import: the list shows as the preview, waiting for the
+    /// button; each difference as `question`, one at a time.
+    private func asker(_ run: Int) -> SetupAsker {
+        { [weak self] question in
+            guard let self else { return .cancel }
+            return await self.asked(question, run: run)
+        }
     }
 
-    /// Asks the differences, then adds what the preview holds, then shows the report. Added
-    /// accounts that save their contacts to the phone ask for access to its Contacts once (refused,
-    /// that goes off for them); restored accounts that notify ask the owner once for permission to.
+    private func asked(_ question: SetupQuestion, run: Int) async -> SetupAnswer {
+        guard self.run == run else { return .cancel }
+        if question.kind == .list {
+            state = .preview(SetupPreview(question))
+            settled()
+        }
+        return await choose(question)
+    }
+
+    /// Brings the preview here: the list is answered with the accounts left off, the engine asks
+    /// each difference in turn (over the restoring screen), then adds, and the report shows. Added
+    /// accounts that save their
+    /// contacts to the phone ask for access to its Contacts once (refused, that goes off for
+    /// them); restored accounts that notify ask the owner once for permission to.
     public func restore() async {
-        guard await askQuestions(), let report = await add() else { return }
+        guard case .preview = state, let importing, bringHere() else { return }
+        state = .restoring
+        let run = run
+        let outcome = await importing.value
+        guard self.run == run else { return }
+        isAdding = false
+        file = nil
+        self.importing = nil
+        guard case .success(let report) = outcome else {
+            // The engine failed while adding: what it added is in its accounts all the same.
+            state = .unreadable
+            return
+        }
         state = .report(await askForPhoneContacts(report))
         await askForNotices()
     }
 
-    /// Adds what the preview holds, with the owner's choices, and returns the report, before any
-    /// owner prompt; nil when there was no preview. The state stays `.restoring`.
-    private func add() async -> SetupImportReport? {
-        guard case .preview(let preview) = state else { return nil }
-        state = .restoring
-        let exchange = exchange
-        let (replacing, leavingOff) = (replacing, leavingOff)
-        let report = await Task.detached {
-            await exchange.restore(preview, replacing: replacing, leavingOff: leavingOff)
-        }.value
-        file = nil
-        self.replacing = []
-        return report
-    }
-
-    /// Added accounts that save their contacts to the phone ask for access to its Contacts once;
-    /// refused, saving goes off for them and the report says so.
-    private func askForPhoneContacts(_ report: SetupImportReport) async -> SetupImportReport {
+    /// Of the accounts added with saving their contacts to the phone on, those the app saves ask for
+    /// access to its Contacts once; refused, saving goes off for them and the report says so.
+    func askForPhoneContacts(_ report: SetupReport) async -> SetupReport {
         var report = report
-        let added = report.added.filter { $0.kind == .account }
-        let saving = added.isEmpty ? [] : await phoneContacts.saving(added)
+        let came = report.savesContactsToPhone.filter { $0.kind == .account }
+        let saving = came.isEmpty ? [] : await phoneContacts.saving(came)
         if !saving.isEmpty, !(await phoneContacts.ask()) {
             // Only those really turned off: the report never says off for a switch still on.
             report.phoneContactsOff = await phoneContacts.turnOff(saving)
@@ -336,47 +332,31 @@ public final class SetupModel {
 
     /// After a restore's report: restored accounts that notify ask the owner once for permission to.
     public func askForNotices() async {
-        guard case .report(let report) = state, report.added.contains(where: { $0.kind == .account }),
-            await notices.anyOn()
-        else { return }
+        guard case .report(let report) = state else { return }
+        await askForNotices(after: report)
+    }
+
+    func askForNotices(after report: SetupReport) async {
+        guard report.added.contains(where: { $0.kind == .account }), await notices.anyOn() else { return }
         _ = await notices.ask()
     }
 
-    /// The preview of a bundle straight from another device, as a file's; nothing restored yet.
-    public func previewReceived(_ bundle: SetupBundle) async -> SetupPreview {
-        let exchange = exchange
-        let preview = await Task.detached { await exchange.preview(bundle) }.value
-        show(preview)
-        return preview
-    }
-
-    /// Restores the received preview with the owner's answers (`askQuestions` first) and returns
-    /// what was added (nil without one), before any ask: the other device hears `done` before a
-    /// prompt is up.
-    public func restoreReceived() async -> SetupImportReport? {
-        guard let report = await add() else { return nil }
-        state = .report(report)
-        return report
-    }
-
-    /// After `restoreReceived`, once the other device was told: the Contacts ask, as a file's
-    /// restore makes it, and the report with what it turned off (handed to `updated` before the
-    /// next ask), then the notifications ask.
-    public func askAfterReceived(_ updated: @MainActor (SetupImportReport) -> Void) async {
-        guard case .report(let report) = state else { return }
-        let asked = await askForPhoneContacts(report)
-        if case .report = state { state = .report(asked) }
-        updated(asked)
-        await askForNotices()
-    }
-
-    /// The flow is over: the file made is removed, and so is the copy iOS handed over of one opened.
+    /// The flow is over: an import still asking is stopped, the file made is removed, and so is the
+    /// copy iOS handed over of one opened.
     public func dismissed() {
-        endQuestions()
+        stopImport()
         removeExport()
         file = nil
         if let received { Self.discardHandedOver(received) }
         received = nil
+    }
+
+    /// Stops the import still asking: its questions are answered cancel, so nothing is added.
+    private func stopImport() {
+        run += 1
+        endQuestions()
+        importing = nil
+        settled()
     }
 
     private func removeExport() {

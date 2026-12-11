@@ -1,43 +1,12 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-public import OutwrightModel
-import OutwrightStore
-public import OutwrightSync
-
-/// A conversation as one thing to act on: the messages of a thread in one folder.
-enum Conversation {
-    /// The messages of `row`'s thread that are in `row`'s folder (the row itself at least).
-    static func inFolder(of row: MessageRow, store: MailStore) throws(StoreError) -> [MessageRow] {
-        let rows = try store.thread(row.threadID, account: row.accountID).filter { $0.folderID == row.folderID }
-        return rows.isEmpty ? [row] : rows
-    }
-
-    /// Applies the action to each message; every one is tried, and the first failure is thrown after.
-    static func apply(
-        _ rows: [MessageRow], store: MailStore, _ action: (MessageID) -> MailAction
-    ) throws(StoreError) {
-        try apply(rows.map { action($0.id) }, store: store)
-    }
-
-    /// Applies each action; every one is tried, and the first failure is thrown after.
-    static func apply(_ actions: [MailAction], store: MailStore) throws(StoreError) {
-        var firstError: StoreError?
-        for action in actions {
-            do {
-                try store.apply(action)
-            } catch {
-                firstError = firstError ?? error
-            }
-        }
-        if let firstError { throw firstError }
-    }
-}
+public import OutwrightClient
 
 /// What went wrong with an account's synchronisation, in the owner's terms. Never server text.
 public enum SyncProblem: Equatable, Sendable {
     case signIn, unreachable, encryption, keychain, storage, server
-    /// An OAuth account's sign-in is gone: only the owner, signing in again, brings it back.
+    /// A sign-in in the browser is gone: only the owner, signing in again, brings it back.
     case signInAgain
     /// The phone holds no password for the account, so nothing was sent to the server.
     case noPassword
@@ -45,31 +14,44 @@ public enum SyncProblem: Equatable, Sendable {
     case phoneContacts
     /// A message was refused for good and is back in Drafts.
     case notSent
+    /// The account's organization does not let the app use its mail: no sign-in puts it right.
+    case mailBlocked
+    /// The account's contacts didn't sync, while its mail did.
+    case contacts
+    /// The account's calendar didn't sync, while its mail did.
+    case calendar
 
-    public init(_ error: SyncError) {
-        if let refused = Self.refusal(error) {
-            self = refused
-            return
-        }
-        switch error {
-        case .needsSignIn: self = .signInAgain
-        case .noPassword: self = .noPassword
-        case .imap(.authenticationFailed), .smtp(.authenticationFailed): self = .signIn
-        case .imap(.startTLSNotOffered), .smtp(.startTLSNotOffered): self = .encryption
-        case .imap(.net), .smtp(.net), .oauth(.transport), .graph(.net): self = .unreachable
-        case .keychain: self = .keychain
-        case .store: self = .storage
-        case .phoneContacts: self = .phoneContacts
+    /// The problem a failure's code names, as the engine's journal keeps it (`imap.…`, `smtp.…`,
+    /// `graph.…`, `no_password`, …); nil for one that worked (`""`).
+    public init?(code: String) {
+        guard !code.isEmpty else { return nil }
+        let parts = code.split(separator: ".").map(String.init)
+        let head = parts.first ?? ""
+        let kind = parts.count > 1 ? parts[1] : ""
+        switch (head, kind) {
+        case ("needs_sign_in", _), ("sign_in_needed", _): self = .signInAgain
+        case ("no_password", _): self = .noPassword
+        case ("imap", "authentication_failed"), ("smtp", "authentication_failed"), ("graph", "unauthorized"):
+            self = .signIn
+        case ("graph", "mail_blocked"): self = .mailBlocked
+        case ("imap", "starttls_not_offered"), ("smtp", "starttls_not_offered"): self = .encryption
+        case ("imap", "net"), ("smtp", "net"), ("graph", "net"), ("oauth", "transport"), ("dav", "net"):
+            self = .unreachable
+        case ("secrets", _): self = .keychain
+        case ("store", _): self = .storage
         default: self = .server
         }
     }
 
-    /// A message the server refused for good.
-    private static func refusal(_ error: SyncError) -> SyncProblem? {
-        if error.sendRefusal != nil {
-            return .notSent
+    /// The problem of a send the journal keeps: one refused for good (`retryable` false) is a
+    /// message back in Drafts; one to be tried again is what its code names.
+    public init?(send entry: JournalEntry) {
+        guard !entry.code.isEmpty else { return nil }
+        if !entry.isRetryable {
+            self = .notSent
+        } else {
+            self.init(code: entry.code)
         }
-        return nil
     }
 
     /// A short reason, in the interface's language.
@@ -80,33 +62,22 @@ public enum SyncProblem: Equatable, Sendable {
         case .unreachable: L10n.string("Can't reach the server")
         case .encryption: L10n.string("The server doesn't offer encryption")
         case .keychain: L10n.string("The password couldn't be read")
-        case .noPassword: L10n.string("No password on this phone. Enter it again.")
-        case .storage: L10n.string("Mail couldn't be saved on this phone")
+        case .noPassword: L10n.string(DeviceKind.naming("No password on this phone. Enter it again."))
+        case .storage: L10n.string(DeviceKind.naming("Mail couldn't be saved on this phone"))
         case .server: L10n.string("The server refused")
-        case .phoneContacts: L10n.string("Contacts couldn't be saved to the iPhone")
+        case .phoneContacts: L10n.string(DeviceKind.naming("Contacts couldn't be saved to the iPhone"))
         case .notSent: L10n.string("A message wasn't sent. It's in Drafts.")
-        }
-    }
-}
-
-extension SendRefusal {
-    /// Why a draft wasn't sent, in the interface's language. Never the server's text.
-    var reason: String {
-        switch self {
-        case .recipientRefused: L10n.string("Not sent: the server refused a recipient.")
-        case .messageRefused: L10n.string("Not sent: the server refused the message.")
-        case .invalidRecipient: L10n.string("Not sent: a recipient is not an email address.")
-        case .addressNeedsSMTPUTF8:
-            L10n.string("Not sent: the server takes no address with letters such as å, ä or ö before the @.")
-        case .protectionUnavailable: L10n.string("Not sent: the protection this message asks for is not available.")
-        case .protectionKeyMissing: L10n.string("Not sent: a recipient's key is missing.")
+        case .mailBlocked: L10n.string("Your organization doesn't allow this app to use mail")
+        case .contacts: L10n.string("Contacts couldn't be synced")
+        case .calendar: L10n.string("The calendar couldn't be synced")
         }
     }
 }
 
 /// One account's sync problem, for the banner.
-public struct AccountProblem: Identifiable, Sendable {
-    public var account: Account
+public struct AccountProblem: Identifiable, Sendable, Equatable {
+    /// The engine's id of the account.
+    public var account: String
     public var problem: SyncProblem
-    public var id: AccountID { account.id }
+    public var id: String { account }
 }

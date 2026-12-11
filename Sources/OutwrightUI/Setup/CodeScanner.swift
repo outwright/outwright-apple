@@ -67,22 +67,6 @@ struct CodeScanner: View {
 }
 
 #if canImport(UIKit)
-    /// Whether the camera can be used, asked for when it hasn't been yet.
-    private enum CameraAccess {
-        case checking, allowed, refused, absent
-        /// There is a camera, but it could not be set up to read codes.
-        case failed
-
-        static func ask() async -> CameraAccess {
-            guard AVCaptureDevice.default(for: .video) != nil else { return .absent }
-            switch AVCaptureDevice.authorizationStatus(for: .video) {
-            case .authorized: return .allowed
-            case .notDetermined: return await AVCaptureDevice.requestAccess(for: .video) ? .allowed : .refused
-            default: return .refused
-            }
-        }
-    }
-
     /// The camera's picture, filling its frame, reading QR codes.
     private struct ScannerPreview: UIViewControllerRepresentable {
         let found: (String) -> Void

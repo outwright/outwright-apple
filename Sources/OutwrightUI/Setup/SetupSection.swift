@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightSync
+import OutwrightClient
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -19,21 +19,21 @@ struct SetupSection: View {
 
     var body: some View {
         Section {
-            if !app.accounts.isEmpty {
-                NavigationLink {
+            if !app.engineAccounts.isEmpty {
+                PageLink {
                     ExportSetupView(app: app, purpose: .backup)
                 } label: {
                     ModuleLabel("Back up", systemImage: Icons.backUp)
                 }
                 .accessibilityIdentifier("settings.backUp")
-                NavigationLink {
+                PageLink {
                     SendSetupView(app: app)
                 } label: {
                     ModuleLabel("Move to another device", systemImage: Icons.moveDevice)
                 }
                 .accessibilityIdentifier("settings.moveDevice")
             }
-            NavigationLink {
+            PageLink {
                 ReceiveSetupView(app: app)
             } label: {
                 ModuleLabel("Bring my setup from another device", systemImage: Icons.bringSetup)
@@ -92,9 +92,10 @@ struct FirstRunRestoreSection: View {
         } footer: {
             Text(ui: "A file made with Back up or Send as a file instead.")
         }
+        .closesForQuit($isPicking)
         .fileImporter(isPresented: $isPicking, allowedContentTypes: [.outwrightSetup, .data]) { result in
             guard case .success(let url) = result else { return }
-            app.openSetupFile(url)
+            app.setup.openSetupFile(url)
         }
     }
 }
@@ -102,10 +103,10 @@ struct FirstRunRestoreSection: View {
 /// A row of a list of setup items: one item by its label, or the items of a kind shown as a count.
 enum SetupRow: Equatable, Hashable {
     case item(SetupItem)
-    case counted(SetupItem.Kind, Int)
+    case counted(SetupItemKind, Int)
 
     /// The kinds shown as a count: contacts' keys run into the thousands.
-    static let countedKinds: Set<SetupItem.Kind> = [.contactKey]
+    static let countedKinds: Set<SetupItemKind> = [.contactKey]
 
     /// The items in order, those of a counted kind as one row where the first of them was.
     static func rows(_ items: [SetupItem]) -> [SetupRow] {
@@ -141,7 +142,7 @@ enum SetupRow: Equatable, Hashable {
     }
 
     private struct Pair<Group: Hashable>: Hashable {
-        var kind: SetupItem.Kind
+        var kind: SetupItemKind
         var group: Group
     }
 
@@ -151,7 +152,7 @@ enum SetupRow: Equatable, Hashable {
     }
 
     /// A count of the items of a counted kind.
-    static func counted(_ kind: SetupItem.Kind, _ count: Int) -> Text? {
+    static func counted(_ kind: SetupItemKind, _ count: Int) -> Text? {
         switch kind {
         case .contactKey: Text(ui: "\(count) contacts' keys")
         default: nil
@@ -170,7 +171,7 @@ enum SetupRow: Equatable, Hashable {
 /// A row of what was not added, and why.
 struct SetupSkipRow: Equatable, Hashable {
     var row: SetupRow
-    var reason: SkipReason
+    var reason: SetupSkipReason
 }
 
 /// The items of a setup file by kind, one section each. Before a restore, each account has a
@@ -199,11 +200,11 @@ struct SetupItemSections: View {
         }
     }
 
-    static let kinds: [SetupItem.Kind] = [
+    static let kinds: [SetupItemKind] = [
         .account, .calendar, .ownKey, .contactKey, .addressSettings, .part
     ]
 
-    static func title(_ kind: SetupItem.Kind) -> Text {
+    static func title(_ kind: SetupItemKind) -> Text {
         switch kind {
         case .account: Text(ui: "Accounts")
         case .calendar: Text(ui: "Subscribed calendars")

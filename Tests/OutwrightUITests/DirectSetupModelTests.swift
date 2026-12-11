@@ -2,269 +2,317 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightFakes
-import OutwrightSetup
-import OutwrightSync
-import Synchronization
+import OutwrightClient
+import OutwrightClientFakes
 import Testing
 
 @testable import OutwrightUI
 
+/// The models of the direct move (Bring my setup from another device, Move to another device) on
+/// the engine's `setup.pair` and `setup.send`: what the owner sees at each step, and what goes back.
 @MainActor @Suite struct DirectSetupModelTests {
-    @Test func sendAndReceiveEndToEnd() async throws {
-        let link = FakeLink()
+    /// When the models take a code to be shown.
+    nonisolated static let shown = Date(timeIntervalSince1970: 1_795_000_000)
+
+    func receiver(_ fake: FakeSetup, restored: @escaping @MainActor () async -> Void = {}) async throws
+        -> ReceiveSetupModel {
+        ReceiveSetupModel(setup: try await SetupModelTests.model(fake), restored: restored, now: { Self.shown })
+    }
+
+    func sender(_ fake: FakeSetup, unlock: any DeviceUnlock = FakeUnlock(answer: true)) async throws -> SendSetupModel {
+        SendSetupModel(client: try await fake.client(), unlock: unlock)
+    }
+
+    // MARK: Receiving
+
+    @Test func receivingShowsTheCodeThenWhatComesThenTheReport() async throws {
+        let fake = FakeSetup()
         let restored = Count()
-        let receiver = receiver(link, restored: restored)
+        let receiver = try await receiver(fake) { restored.add() }
         await receiver.start()
-        let code = try #require(shownCode(of: receiver))
-        #expect(code.role == .receives)
-        #expect(code.device == "Pat's iPad")
-
-        let sender = sender(link)
-        await sender.scanned(code.text)
-        #expect(sender.state == .confirm(device: "Pat's iPad", items: Self.items))
-        #expect(await eventually { receiver.state == .waiting })
-
-        confirming(receiver)
-        await sender.send()
-        #expect(sender.state == .sent(device: "Pat's iPad"))
-        #expect(await eventually { if case .report = receiver.state { true } else { false } })
-        guard case .report(let report) = receiver.state else { return }
-        #expect(report.added == Self.items)
-        #expect(restored.value == 1)
-    }
-
-    @Test func confirmShowsTheReceiversName() async throws {
-        let link = FakeLink()
-        let code = PairingCode.generate(role: .receives, device: "Name in the code")
-        let sender = sender(link)
-        async let channel = receivingDevice(link, code: code, name: "Lee's iPad")
-        await sender.scanned(code.text)
-        let held = try await channel
-        defer { held.close() }
-        #expect(sender.state == .confirm(device: "Lee's iPad", items: Self.items))
-        sender.cancel()
-    }
-
-    @Test func refusedUnlockSendsNothing() async throws {
-        let link = FakeLink()
-        let calls = Calls()
-        let code = PairingCode.generate(role: .receives, device: "Lee's iPad")
-        let sender = sender(link, calls: calls, unlocks: false)
-        async let receiving = receivingDevice(link, code: code, name: "Lee's iPad")
-        await sender.scanned(code.text)
-        let channel = try await receiving
-        defer { channel.close() }
-
-        await sender.send()
-        #expect(sender.state == .confirm(device: "Lee's iPad", items: Self.items))
-        #expect(calls.exports == 0)
-        sender.cancel()
-        // The next record is the stop: no bundle went before it.
-        await #expect(throws: SetupError.stopped) { try await channel.receiveBundle() }
-    }
-
-    @Test func cancelOnSenderStopsReceiver() async throws {
-        let link = FakeLink()
-        let calls = Calls()
-        let receiver = receiver(link, calls: calls)
-        await receiver.start()
-        let code = try #require(shownCode(of: receiver))
-        let sender = sender(link)
-        await sender.scanned(code.text)
-        #expect(await eventually { receiver.state == .waiting })
-
-        sender.cancel()
-        #expect(await eventually { receiver.state == .failed(.stopped) })
-        #expect(calls.imports == 0)
-    }
-
-    @Test func aSenderThatGoesStopsReceiver() async throws {
-        let link = FakeLink()
-        let receiver = receiver(link)
-        await receiver.start()
-        let code = try #require(shownCode(of: receiver))
-        var sender: SendSetupModel? = sender(link)
-        await sender?.scanned(code.text)
-        #expect(await eventually { receiver.state == .waiting })
-
-        sender = nil
-        #expect(await eventually { receiver.state == .failed(.stopped) })
-    }
-
-    @Test func aReceiverThatGoesStopsListening() async throws {
-        let link = FakeLink()
-        var receiver: ReceiveSetupModel? = receiver(link, codeLife: .seconds(60))
-        await receiver?.start()
-        #expect(await eventually { link.isWaiting })
-
-        receiver = nil
-        #expect(await eventually { !link.isWaiting })
-    }
-
-    @Test func aNewCodeNeverMeetsAnOldRestore() async throws {
-        let link = FakeLink()
-        let receiver = receiver(link, importTakes: .milliseconds(300))
-        await receiver.start()
-        let code = try #require(shownCode(of: receiver))
-        let sender = sender(link)
-        await sender.scanned(code.text)
-        let sending = Task { await sender.send() }
-        // The owner taps the button once what came shows; the restore then takes its time.
-        #expect(await eventually { if case .choosing = receiver.state { true } else { false } })
-        let confirmed = Task { await receiver.restoreChosen() }
-        #expect(await eventually { receiver.state == .restoring })
-
-        await receiver.newCode()
-        #expect(receiver.state == .restoring)
-        await sending.value
-        #expect(sender.state == .sent(device: "Pat's iPad"))
-        #expect(await eventually { if case .report = receiver.state { true } else { false } })
-        await confirmed.value
-    }
-
-    @Test func theSenderHearsDoneBeforeTheNotificationsAsk() async throws {
-        let link = FakeLink()
-        let gate = Gate()
-        let notices = SetupNotices(anyOn: { true }, ask: { await gate.pass() })
-        let receiver = receiver(link, notices: notices)
-        await receiver.start()
-        let code = try #require(shownCode(of: receiver))
-        let sender = sender(link)
-        await sender.scanned(code.text)
-
-        confirming(receiver)
-        await sender.send()
-        #expect(sender.state == .sent(device: "Pat's iPad"))
-        #expect(await eventually { gate.asked })
-        if case .report = receiver.state {} else { Issue.record("no report while asking: \(receiver.state)") }
-        gate.open()
-    }
-
-    @Test func aConnectionThatNeverProvesTheCodeSpendsIt() async throws {
-        let link = FakeLink()
-        let receiver = receiver(link, handshakeTimeout: .milliseconds(100))
-        await receiver.start()
-        let silent = try await link.connectStream()
-        defer { silent.close() }
-        #expect(await eventually { receiver.state == .failed(.spent) })
-    }
-
-    @Test func anExportThatFailsStopsTheReceiver() async throws {
-        let link = FakeLink()
-        let calls = Calls()
-        let receiver = receiver(link, calls: calls)
-        await receiver.start()
-        let code = try #require(shownCode(of: receiver))
-        let sender = sender(link, exportFails: true)
-        await sender.scanned(code.text)
-
-        await sender.send()
-        #expect(sender.state == .failed(.unavailable))
-        #expect(await eventually { receiver.state == .failed(.stopped) })
-        #expect(calls.imports == 0)
-    }
-
-    @Test func aCancelDuringTheUnlockSendsNothing() async throws {
-        let link = FakeLink()
-        let calls = Calls()
-        let gate = Gate()
-        let code = PairingCode.generate(role: .receives, device: "Lee's iPad")
-        let sender = sender(link, calls: calls, unlock: gate)
-        async let receiving = receivingDevice(link, code: code, name: "Lee's iPad")
-        await sender.scanned(code.text)
-        let channel = try await receiving
-        defer { channel.close() }
-
-        let sending = Task { await sender.send() }
-        #expect(await eventually { gate.asked })
-        sender.cancel()
-        #expect(sender.state == .scanning)
-        gate.open()
-        await sending.value
-        #expect(sender.state == .scanning)
-        #expect(calls.exports == 0)
-        await #expect(throws: SetupError.stopped) { try await channel.receiveBundle() }
-    }
-
-    @Test func wrongCodeNeverConnects() async throws {
-        let link = FakeLink()
-        let sender = sender(link)
-        await sender.scanned("https://example.org")
-        #expect(sender.state == .wrongCode(.notACode))
-        await sender.scanned(PairingCode.generate(role: .sends, device: "Lee's iPad").text)
-        #expect(sender.state == .wrongCode(.sendsToo))
-        var newer = PairingCode.generate(role: .receives, device: "Lee's iPad")
-        newer.version = PairingCode.currentVersion + 1
-        await sender.scanned(newer.text)
-        #expect(sender.state == .wrongCode(.newerVersion))
-        #expect(link.connects == 0)
-    }
-
-    @Test func aReceiverNotFoundIsToldApart() async throws {
-        let sender = SendSetupModel(
-            exchange: SetupExchange(parts: [], device: "Pat's phone", parameters: SetupModelTests.quick),
-            unlock: SetupModelTests.FakeUnlock(answer: true), connect: { _ throws(SetupError) in throw .timedOut },
-            handshakeTimeout: Self.short, timeout: Self.short)
-        await sender.scanned(PairingCode.generate(role: .receives, device: "Lee's iPad").text)
-        #expect(sender.state == .failed(.notFound))
-        sender.scanAgain()
-        #expect(sender.state == .scanning)
-    }
-
-    @Test func strangerSpendsTheCode() async throws {
-        let link = FakeLink()
-        let receiver = receiver(link)
-        await receiver.start()
-        let code = try #require(shownCode(of: receiver))
-
-        var stranger = code
-        stranger.secret = PairingCode.generate(role: .receives, device: "").secret
-        let stream = try await link.connectStream()
-        await #expect(throws: SetupError.handshakeFailed) {
-            try await SetupTransfer.connect(
-                stream, code: stranger, asInitiator: true, handshakeTimeout: Self.short, timeout: Self.short)
-        }
-        #expect(await eventually { receiver.state == .failed(.handshake) })
-
-        await receiver.newCode()
-        let next = try #require(shownCode(of: receiver))
-        #expect(next.secret != code.secret)
-        #expect(next.service != code.service)
-        receiver.cancel()
-    }
-
-    @Test func codeExpires() async throws {
-        let link = FakeLink()
-        let receiver = receiver(link, codeLife: .milliseconds(100))
-        let before = Date()
-        await receiver.start()
-        guard case .showing(_, let expires) = receiver.state else {
+        guard case .showing(let code, let expires) = receiver.state else {
             Issue.record("no code: \(receiver.state)")
             return
         }
-        #expect(expires > before)
-        #expect(await eventually { receiver.state == .failed(.expired) })
+        #expect(code == FakeSetup.shownCode)
+        // The code is valid for the engine's five minutes.
+        #expect(expires == Self.shown.addingTimeInterval(300))
+
+        fake.arrive()
+        try await waitUntil {
+            if case .choosing = receiver.state { true } else { false }
+        }
+        let made = Date(timeIntervalSince1970: 1_795_168_800)
+        #expect(receiver.origin == SetupOrigin(device: "Old phone", created: made))
+        guard case .choosing(let preview) = receiver.state else { return }
+        #expect(preview.items == FakeSetup.twoAccounts)
+
+        receiver.setup.setIncluded("lee@example.org", false)
+        await receiver.restoreChosen()
+        try await waitUntil {
+            if case .report = receiver.state { true } else { false }
+        }
+        #expect(receiver.state == .report(SetupReport(
+            added: [SetupItem(kind: .account, label: "pat@example.org")],
+            skipped: [SetupSkip(item: SetupItem(kind: .account, label: "lee@example.org"), reason: .leftOff)])))
+        #expect(fake.state.answers == [EngineAnswer(text: "use", leaveOff: ["lee@example.org"])])
+        try await waitUntil { restored.value == 1 }
     }
 
-    @Test func lostMidBundleRestoresNothing() async throws {
-        let link = FakeLink()
-        let calls = Calls()
-        let receiver = receiver(link, calls: calls)
+    /// Connected, the code goes: the owner confirms on the other device.
+    @Test func aConnectedDeviceShowsWaiting() async throws {
+        let fake = FakeSetup()
+        fake.change { $0.holdAfterConnecting = true }
+        let receiver = try await receiver(fake)
         await receiver.start()
-        let code = try #require(shownCode(of: receiver))
-
-        // The test as the sending device, whose link breaks a little way into the bundle.
-        let stream = CuttingStream(try await link.connectStream(), limit: 50 + 4_000)
-        let channel = try await SetupTransfer.connect(
-            stream, code: code, asInitiator: true, handshakeTimeout: Self.short, timeout: Self.short)
-        #expect(try await channel.receiveHello() == "Pat's iPad")
-        let part = AccountsPart(held: Self.addresses, calls: Calls(), padding: 200_000)
-        let exchange = SetupExchange(parts: [part], device: "Pat's phone", parameters: SetupModelTests.quick)
-        let bundle = try await exchange.exportBundle().bundle
-        await #expect(throws: SetupError.self) { try await channel.sendBundle(bundle) }
-
-        #expect(await eventually { receiver.state == .failed(.lost) })
-        #expect(calls.imports == 0)
+        fake.arrive()
+        try await waitUntil { receiver.state == .waiting }
+        fake.change { $0.holdAfterConnecting = false }
+        try await waitUntil { if case .choosing = receiver.state { true } else { false } }
+        receiver.cancel()
     }
+
+    @Test func leavingTheScreenEndsTheMove() async throws {
+        let fake = FakeSetup()
+        let receiver = try await receiver(fake)
+        await receiver.start()
+        receiver.cancel()
+        try await waitUntil { fake.state.cancelled == 1 }
+    }
+
+    @Test func aReceiverThatGoesEndsTheMove() async throws {
+        let fake = FakeSetup()
+        var receiver: ReceiveSetupModel? = try await receiver(fake)
+        await receiver?.start()
+        receiver = nil
+        try await waitUntil { fake.state.cancelled == 1 }
+    }
+
+    /// A new code replaces the old one: the old move is ended, and what it still tells changes nothing.
+    @Test func aNewCodeEndsTheOldMove() async throws {
+        let fake = FakeSetup()
+        let receiver = try await receiver(fake)
+        await receiver.start()
+        await receiver.newCode()
+        try await waitUntil { fake.state.cancelled == 1 }
+        guard case .showing = receiver.state else {
+            Issue.record("no new code: \(receiver.state)")
+            return
+        }
+        #expect(await fake.engine.commands.filter { $0.command == "setup.pair" }.count == 2)
+    }
+
+    @Test(arguments: [
+        ("timedOut", ReceiveSetupModel.Failure.expired), ("handshakeFailed", .handshake), ("spent", .spent),
+        ("noNeighbours", .cannotListen), ("connectionLost", .lost)
+    ])
+    func whyNoDeviceCameIsToldApart(failure: String, shown: ReceiveSetupModel.Failure) async throws {
+        let fake = FakeSetup()
+        let receiver = try await receiver(fake)
+        await receiver.start()
+        fake.fail(failure)
+        try await waitUntil { receiver.state == .failed(shown) }
+    }
+
+    @Test(arguments: [
+        ("stopped", ReceiveSetupModel.Failure.stopped), ("unsupported", .newerVersion), ("timedOut", .lost),
+        ("connectionLost", .lost)
+    ])
+    func whyAConnectedMoveEndedIsToldApart(failure: String, shown: ReceiveSetupModel.Failure) async throws {
+        let fake = FakeSetup()
+        fake.change { $0.failAfterConnecting = failure }
+        let receiver = try await receiver(fake)
+        await receiver.start()
+        fake.arrive()
+        try await waitUntil { receiver.state == .failed(shown) }
+    }
+
+    /// The steps the engine told are taken before the end is: a move that connected and then timed
+    /// out is lost, never read as a code that expired, however the two are scheduled.
+    @Test func theStepsAreTakenBeforeTheEnd() async throws {
+        for _ in 0..<40 {
+            let fake = FakeSetup()
+            fake.change { $0.failAfterConnecting = "timedOut" }
+            let receiver = try await receiver(fake)
+            await receiver.start()
+            fake.arrive()
+            try await waitUntil { if case .failed = receiver.state { true } else { false } }
+            #expect(receiver.state == .failed(.lost))
+        }
+    }
+
+    /// The notifications ask comes after the report shows, once the move has ended.
+    @Test func theNotificationsAskComesAfterTheReport() async throws {
+        let fake = FakeSetup()
+        let asked = SetupModelTests.Asked()
+        let setup = SetupModel(
+            client: try await fake.client(), unlock: FakeUnlock(answer: true),
+            notices: SetupNotices(anyOn: { true }, ask: { asked.ask() }))
+        let receiver = ReceiveSetupModel(setup: setup)
+        await receiver.start()
+        fake.arrive()
+        try await waitUntil { if case .choosing = receiver.state { true } else { false } }
+        #expect(asked.times == 0)
+        await receiver.restoreChosen()
+        try await waitUntil { asked.times == 1 }
+        guard case .report = receiver.state else {
+            Issue.record("no report: \(receiver.state)")
+            return
+        }
+    }
+
+    // MARK: Sending
+
+    @Test func sendingScansConfirmsAndSends() async throws {
+        let fake = FakeSetup()
+        fake.arrive()
+        let sender = try await sender(fake)
+        await sender.loadItems()
+        #expect(sender.items == FakeSetup.twoAccounts)
+        await sender.scanned(FakeSetup.receivingCode)
+        #expect(sender.state == .confirm(device: "New phone", items: FakeSetup.twoAccounts))
+        await sender.send()
+        try await waitUntil { sender.state == .sent(device: "New phone") }
+        #expect(fake.state.answers == [EngineAnswer(text: "use")])
+        let sent = CommandRequest(command: "setup.send", params: ["code": FakeSetup.receivingCode])
+        #expect(await fake.engine.commands.contains(sent))
+    }
+
+    /// While the engine looks for the device, the screen names it as the code does.
+    @Test func connectingNamesTheDeviceInTheCode() async throws {
+        let fake = FakeSetup()
+        let sender = try await sender(fake)
+        let scanning = Task { await sender.scanned(FakeSetup.receivingCode) }
+        try await waitUntil { sender.state == .connecting(device: "Lee's iPad") }
+        fake.arrive()
+        await scanning.value
+        sender.cancel()
+    }
+
+    /// A code pasted as text (from a Mac's `outwright setup pair`) goes as a scanned one, the white
+    /// space a copy brings around it dropped.
+    @Test func aPastedCodeIsReadAsAScannedOne() async throws {
+        let fake = FakeSetup()
+        fake.arrive()
+        let sender = try await sender(fake)
+        await sender.pasted("  \(FakeSetup.receivingCode)\n")
+        #expect(sender.state == .confirm(device: "New phone", items: FakeSetup.twoAccounts))
+        sender.cancel()
+    }
+
+    @Test(arguments: [
+        ("not a code", SendSetupModel.Problem.notACode), (FakeSetup.sendingCode, .sendsToo),
+        (FakeSetup.newerCode, .newerVersion)
+    ])
+    func aCodeNotToSendToSaysWhy(code: String, problem: SendSetupModel.Problem) async throws {
+        let sender = try await sender(FakeSetup())
+        await sender.scanned(code)
+        #expect(sender.state == .wrongCode(problem))
+        // Another code can be scanned at once.
+        await sender.scanned(code)
+        #expect(sender.state == .wrongCode(problem))
+    }
+
+    @Test func refusedUnlockSendsNothing() async throws {
+        let fake = FakeSetup()
+        fake.arrive()
+        let sender = try await sender(fake, unlock: FakeUnlock(answer: false))
+        await sender.scanned(FakeSetup.receivingCode)
+        await sender.send()
+        #expect(sender.state == .confirm(device: "New phone", items: FakeSetup.twoAccounts))
+        #expect(fake.state.answers.isEmpty)
+        sender.cancel()
+        try await waitUntil { fake.state.answers == [EngineAnswer(text: "cancel")] }
+    }
+
+    @Test func anUnlockThatFailsEndsTheMoveWithAFailure() async throws {
+        let fake = FakeSetup()
+        fake.arrive()
+        let sender = try await sender(fake, unlock: FakeUnlock(outcome: .failed))
+        await sender.scanned(FakeSetup.receivingCode)
+        await sender.send()
+        #expect(sender.state == .failed(.unavailable))
+        try await waitUntil { fake.state.answers == [EngineAnswer(text: "cancel")] }
+    }
+
+    @Test func cancelAtTheConfirmationStopsTheOtherDevice() async throws {
+        let fake = FakeSetup()
+        fake.arrive()
+        let sender = try await sender(fake)
+        await sender.scanned(FakeSetup.receivingCode)
+        sender.cancel()
+        #expect(sender.state == .scanning)
+        try await waitUntil { fake.state.answers == [EngineAnswer(text: "cancel")] }
+    }
+
+    @Test func aCancelWhileConnectingEndsTheMove() async throws {
+        let fake = FakeSetup()
+        let sender = try await sender(fake)
+        let scanning = Task { await sender.scanned(FakeSetup.receivingCode) }
+        // Connecting shows before the command reaches the engine; a cancel then never asks for it
+        // (EngineClient), so the cancel waits for the engine's first step: the job is running.
+        try await waitUntil { sender.state == .connecting(device: "Lee's iPad") }
+        sender.cancel()
+        await scanning.value
+        #expect(sender.state == .scanning)
+        try await waitUntil { fake.state.cancelled == 1 }
+    }
+
+    @Test func aCancelDuringTheUnlockSendsNothing() async throws {
+        let fake = FakeSetup()
+        fake.arrive()
+        let gate = Gate()
+        let sender = try await sender(fake, unlock: gate)
+        await sender.scanned(FakeSetup.receivingCode)
+        let sending = Task { await sender.send() }
+        try await waitUntil { gate.asked }
+        sender.cancel()
+        #expect(sender.state == .scanning)
+        gate.open()
+        await sending.value
+        #expect(sender.state == .scanning)
+        try await waitUntil { fake.state.answers == [EngineAnswer(text: "cancel")] }
+    }
+
+    @Test func theSenderWaitsForTheReceiverOnceTheSetupWent() async throws {
+        let fake = FakeSetup()
+        fake.arrive()
+        fake.change { $0.failAfterSending = "stopped" }
+        let sender = try await sender(fake)
+        await sender.scanned(FakeSetup.receivingCode)
+        await sender.send()
+        try await waitUntil { sender.state == .failed(.stopped) }
+    }
+
+    @Test(arguments: [
+        ("timedOut", SendSetupModel.Failure.notFound), ("noNeighbours", .notFound), ("handshakeFailed", .handshake)
+    ])
+    func aDeviceNotReachedIsToldApart(failure: String, shown: SendSetupModel.Failure) async throws {
+        let fake = FakeSetup()
+        let sender = try await sender(fake)
+        let scanning = Task { await sender.scanned(FakeSetup.receivingCode) }
+        try await waitUntil { if case .connecting = sender.state { true } else { false } }
+        fake.fail(failure)
+        await scanning.value
+        #expect(sender.state == .failed(shown))
+    }
+
+    @Test(arguments: [
+        ("tooLarge", SendSetupModel.Failure.cannotBeMade), ("malformed", .cannotBeMade), ("", .unavailable)
+    ])
+    func aSetupThatCannotBeMadeIsToldApart(failure: String, shown: SendSetupModel.Failure) async throws {
+        let fake = FakeSetup()
+        fake.arrive()
+        fake.change { $0.exportFailure = failure }
+        let sender = try await sender(fake)
+        await sender.scanned(FakeSetup.receivingCode)
+        await sender.send()
+        try await waitUntil { sender.state == .failed(shown) }
+    }
+}
+
+/// Counts from another task.
+@MainActor final class Count {
+    private(set) var value = 0
+    func add() { value += 1 }
 }

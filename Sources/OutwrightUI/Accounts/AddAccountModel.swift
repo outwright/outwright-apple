@@ -1,12 +1,9 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-public import Foundation
+import Foundation
 public import Observation
-public import OutwrightModel
-public import OutwrightNet
-public import OutwrightStore
-public import OutwrightSync
+public import OutwrightClient
 
 /// Why an account was not added. Never carries the password.
 public enum AddAccountError: Error, Sendable, Equatable {
@@ -16,14 +13,25 @@ public enum AddAccountError: Error, Sendable, Equatable {
     case serversNotConfirmed
     /// An account with this address is already on the phone.
     case alreadyAdded
-    /// A server refused the sign-in, or could not be reached.
-    case signIn(SyncError)
-    case keychain(SyncError)
-    case store
+    /// The servers did not take the user name and password.
+    case refused
+    /// The incoming or outgoing server could not be reached, or failed.
+    case unreachable
+    /// The engine could not add it (it is not answering, or refused it otherwise).
+    case notAdded
 }
 
-/// Adding an account on the owner's own server: the address, the servers its domain names
-/// (RFC 6186), the password; IMAP and SMTP must both take the password before anything is kept.
+/// Adding an account: the address first, and Continue takes it to the sign-in of the provider
+/// that claims it (`proceed`), or else to the owner's own server. Only when the lookup for an
+/// address no provider claims finds no servers are the build's providers offered as well
+/// (`offersProviders`), for an organization whose mail goes through another company first.
+///
+/// Adding an account on the owner's own server: the address, the servers and the calendars' and
+/// contacts' addresses its domain names (the engine's `accounts.discover`), filled in, and the
+/// password; the engine adds it (`accounts.add`) once IMAP and SMTP both take the password. What
+/// the lookup found outside the address's domain is asked about at Connect, before anything goes
+/// to the engine, so no password goes there before the owner's yes; anything the engine itself
+/// still finds outside (`owner_choice`) is asked the same way, and the add made again with the yes.
 @Observable @MainActor
 public final class AddAccountModel {
     public var email = "" {
@@ -32,44 +40,74 @@ public final class AddAccountModel {
             guard email != oldValue else { return }
             hasLookedUp = false
             // What was allowed or filled in for the old address does not carry over to the new one.
+            askedHosts = []
             confirmedHosts = []
+            // The servers found for the old address are forgotten, so none goes with the password
+            // for the new one before its own lookup; an address typed by the owner stays.
+            discovered = nil
+            imap = nil
+            smtp = nil
+            if let foundCalDAV, calDAV == foundCalDAV { calDAV = "" }
+            if let foundCardDAV, cardDAV == foundCardDAV { cardDAV = "" }
+            foundCalDAV = nil
+            foundCardDAV = nil
+            foundOutside = []
             if user == autoFilledUser { user = "" }
             autoFilledUser = nil
+            appPassword = nil
+            appPasswordProvider = nil
+            isOnOfferedProvider = false
+            providerPassword = ""
+            refusedText = nil
         }
     }
+    /// One of the offered providers was chosen, so its app password is asked on a step of its own
+    /// and the own server's form below it stays as the owner left it.
+    public private(set) var isOnOfferedProvider = false
+    /// The app password typed on an offered provider's step, kept apart from the own server's
+    /// `password` so neither goes to the other's servers.
+    public var providerPassword = ""
+    /// The password Connect sends: the step's while an offered provider is chosen.
+    public var typedPassword: String { isOnOfferedProvider ? providerPassword : password }
+    /// The provider `appPassword` is of.
+    private var appPasswordProvider: String?
+    /// The address is a provider's whose accounts sign in with an app password: the form asks for
+    /// that alone, with the provider's help, and the servers stay the engine's.
+    public private(set) var appPassword: AppPasswordSignIn?
+    /// What to say for a refused password, in the provider's words; nil for the usual.
+    public private(set) var refusedText: String?
     public var name = ""
     public var password = ""
     /// The user name for both servers; the address when left empty.
     public var user = ""
-    public var imap: MailEndpoint?
-    public var smtp: MailEndpoint?
-    public private(set) var discovered: DiscoveredServers?
+    public var imap: EngineServer?
+    public var smtp: EngineServer?
+    public private(set) var discovered: EngineDiscovery?
     /// The owner's own server was looked up for the address in the field, and the form below it is shown.
     public private(set) var hasLookedUp = false
     /// The lookup found no server named for the domain, so the fields hold a guess, or nothing.
     public var discoveryFailed: Bool {
-        hasLookedUp && (discovered?.guessed ?? true)
+        hasLookedUp && (discovered?.isGuessed ?? true)
     }
-    /// What the CardDAV lookup found, so an address outside the domain is asked about.
-    private var discoveredCardDAV: DAVFound?
-    /// What the CalDAV lookup found, the same way.
-    private var discoveredCalDAV: DAVFound?
     public private(set) var isDiscovering = false
     public private(set) var isConnecting = false
-    /// Observed, like the two above: the form redraws when the owner says yes (#57).
+    /// The servers outside the address's domain the engine asked the owner about (`owner_choice`).
+    private var askedHosts: [String] = []
+    /// What the owner said yes to. Observed: the form redraws when the owner says yes (#57).
     private(set) var confirmedHosts: Set<String> = []
+    /// The calendars' and contacts' addresses the lookup found, so an address outside the domain
+    /// is asked about while its field names it.
+    private var foundCalDAV: String?
+    private var foundCardDAV: String?
+    /// The hosts the lookup said are outside the address's domain, lower-cased.
+    private var foundOutside: Set<String> = []
     /// The user name `discover()` filled in, so an edit of the address can take it back (one typed stays).
     private var autoFilledUser: String?
 
-    @ObservationIgnored let store: MailStore
-    @ObservationIgnored let secrets: any SecretStore
-    @ObservationIgnored let resolver: any DoHResolving
-    @ObservationIgnored let probe: @Sendable (URL) async -> URL?
-    /// Whether the account has a calendar or an address book at an address (`DAVCollections.exist`).
-    @ObservationIgnored let collections: @Sendable (DAVService, String, Account, Secret) async -> Bool?
-    /// The CardDAV address for contacts. Switched off, or a found one blanked, is saved off, so none
-    /// is looked for later; switched on and blank with nothing found, a later lookup may find one. An
-    /// address appearing in an empty field switches contacts on.
+    @ObservationIgnored private let app: AppModel?
+    /// The CardDAV address for contacts. Switched off, or a found one blanked, the side is added off,
+    /// so none is looked for later; switched on and blank with nothing found, the engine looks for
+    /// one. An address appearing in an empty field switches contacts on.
     public var cardDAV = "" {
         didSet { if oldValue.isEmpty, !cardDAV.isEmpty { contactsOn = true } }
     }
@@ -77,27 +115,53 @@ public final class AddAccountModel {
     public var calDAV = "" {
         didSet { if oldValue.isEmpty, !calDAV.isEmpty { calendarOn = true } }
     }
-    /// The Contacts switch; off keeps the address.
+    /// The Contacts switch; off keeps the address. On once the lookup finds an address.
     public var contactsOn = false
     /// The Calendar switch, the same way.
     public var calendarOn = false
 
-    /// `probe` asks a `/.well-known/carddav` (or `caldav`) address without credentials (`WellKnown.probe`);
-    /// `collections` asks a DAV address with them, at Connect.
-    public init(
-        store: MailStore, secrets: any SecretStore, resolver: any DoHResolving,
-        collections: @escaping @Sendable (DAVService, String, Account, Secret) async -> Bool?,
-        probe: @escaping @Sendable (URL) async -> URL?
-    ) {
-        self.store = store
-        self.secrets = secrets
-        self.resolver = resolver
-        self.collections = collections
-        self.probe = probe
+    public init(app: AppModel) {
+        self.app = app
     }
 
     /// The lower-case domain of the address, when it has one.
     public var domain: String? { Self.domain(of: email) }
+
+    /// The build's providers are offered: only once an address no provider claims was looked up
+    /// and no servers were found for it.
+    public var offersProviders: Bool {
+        discoveryFailed && !(app?.modules.providers.isEmpty ?? true)
+    }
+
+    /// Continue: the sign-in of the provider that claims the address, with the address, or else
+    /// the owner's own server's lookup (`discover`). The account the sign-in gave; nil when the
+    /// form for the own server is shown instead. A sign-in that ends without an account throws,
+    /// and nothing more is offered for it.
+    public func proceed() async throws(ProviderSignInError) -> EngineAccount? {
+        guard isAddressValid, let app else { return nil }
+        let address = email.trimmingCharacters(in: .whitespaces)
+        let claimed = await app.setup.provider(claiming: address)
+        guard !Task.isCancelled else { return nil }
+        if let claimed {
+            switch claimed.signIn {
+            case .browser:
+                return try await app.setup.signIn(email: address, provider: claimed.id)
+            case .appPassword(let help):
+                await discover()
+                appPassword = help
+                appPasswordProvider = claimed.id
+                return nil
+            }
+        }
+        await discover()
+        return nil
+    }
+
+    /// One of the offered providers' sign-in, with the address typed.
+    public func signIn(with provider: any AccountProvider) async throws(ProviderSignInError) -> EngineAccount {
+        guard let app else { throw .failed(L10n.string("Outwright couldn't sign in. Try again.")) }
+        return try await app.setup.signIn(email: email.trimmingCharacters(in: .whitespaces), provider: provider.id)
+    }
 
     /// The lower-case domain of `address`, when it has one.
     public static func domain(of address: String) -> String? {
@@ -111,174 +175,207 @@ public final class AddAccountModel {
         return atSign != email.startIndex && domain != nil && !email.contains(where: \.isWhitespace)
     }
 
-    /// Looks the domain's servers up (only the domain leaves the phone) and fills them in.
+    /// Looks the domain's servers up through the engine (only the domain is looked up) and fills
+    /// them in.
     public func discover() async {
-        guard isAddressValid else { return }
+        guard isAddressValid, let app else { return }
+        let address = email.trimmingCharacters(in: .whitespaces)
         isDiscovering = true
-        let found = await Discovery.imapAndSMTP(for: email, resolver: resolver)
+        let found = await app.onEngine { client throws(ClientError) in
+            try await client.discoverServers(email: address)
+        }
         isDiscovering = false
         discovered = found
         if let found {
             imap = found.imap
             smtp = found.smtp
+            foundOutside = Set(found.outside.map { Self.trimmedHost($0) })
+            foundCalDAV = found.calDAV
+            foundCardDAV = found.cardDAV
+            if let calDAV = found.calDAV { self.calDAV = calDAV }
+            if let cardDAV = found.cardDAV { self.cardDAV = cardDAV }
+            // An address the domain's mail exchangers give to a provider (Google Workspace).
+            if let provider = app.modules.providers.first(where: { $0.id == found.provider }),
+                case .appPassword(let help) = provider.signIn {
+                appPassword = help
+                appPasswordProvider = provider.id
+            }
         }
         if user.isEmpty {
-            user = email.trimmingCharacters(in: .whitespaces)
+            user = address
             autoFilledUser = user
         }
-        await discoverDAV()
         // A lookup that was cancelled for the next one leaves the form to it.
         if !Task.isCancelled { hasLookedUp = true }
     }
 
-    /// The CardDAV and CalDAV addresses found for the address and the servers now filled in (RFC 6764).
-    private func discoverDAV() async {
-        let address = email.trimmingCharacters(in: .whitespaces)
-        let none = MailEndpoint(host: "", port: 0, security: "tls")
-        let probing = Account(
-            id: AccountID(), displayName: address, email: address, colorIndex: 0, imap: imap ?? none,
-            smtp: smtp ?? none, user: address, signature: "", sortOrder: 0)
-        isDiscovering = true
-        let found = await DAVDiscovery.find(.cardDAV, for: probing, resolver: resolver, probe: probe)
-        discoveredCardDAV = found
-        if let found { cardDAV = found.url }
-        let calendars = await DAVDiscovery.find(.calDAV, for: probing, resolver: resolver, probe: probe)
-        isDiscovering = false
-        discoveredCalDAV = calendars
-        if let calendars { calDAV = calendars.url }
-    }
-
-    /// Hosts that came from the lookup, are outside the address's domain and are still in use.
-    public var hostsNeedingConfirmation: [String] {
-        guard let domain else { return [] }
-        // A switched-off address is not asked, so its host gets no password.
-        let davHosts = [
-            contactsOn ? offDomainHost(discoveredCardDAV, cardDAV) : nil,
-            calendarOn ? offDomainHost(discoveredCalDAV, calDAV) : nil
-        ].compactMap { $0 }
+    /// The hosts outside the address's domain the password would go to and the owner has not said
+    /// yes to: those the lookup found that are still in use (a mail server by its host alone, as a
+    /// changed port or encryption still sends the password there; a switched-off address is not
+    /// asked), and those the engine asked about.
+    public var hostsToConfirm: [String] {
+        var used: [String] = []
+        if let discovered {
+            for (current, found) in [(imap, discovered.imap), (smtp, discovered.smtp)] {
+                if let current, Self.sameHost(current.host, found.host) { used.append(Self.trimmedHost(found.host)) }
+            }
+        }
+        if calendarOn, let host = Self.sameHostOf(foundCalDAV, calDAV) { used.append(host) }
+        if contactsOn, let host = Self.sameHostOf(foundCardDAV, cardDAV) { used.append(host) }
         var seen = Set<String>()
-        guard let discovered, discovered.offDomain else {
-            return davHosts.filter { !confirmedHosts.contains($0) && seen.insert($0).inserted }
-        }
-        // By host alone: a changed port or encryption still sends the password to the same host.
-        let used = [(imap, discovered.imap), (smtp, discovered.smtp)].compactMap { current, found -> String? in
-            guard let current, Self.sameHost(current.host, found.host) else { return nil }
-            return found.host.lowercased()
-        }
-        let outside = used.filter { $0 != domain && !$0.hasSuffix("." + domain) } + davHosts
+        let outside = used.filter { foundOutside.contains($0) } + askedHosts.map { Self.trimmedHost($0) }
         return outside.filter { !confirmedHosts.contains($0) && seen.insert($0).inserted }
     }
 
-    /// The host of a DAV address found outside the domain, while its field still names it.
-    private func offDomainHost(_ found: DAVFound?, _ field: String) -> String? {
-        guard let found, found.offDomain, let foundHost = URL(string: found.url)?.host(),
-            let currentHost = URL(string: field.trimmingCharacters(in: .whitespaces))?.host(),
-            Self.sameHost(foundHost, currentHost)
-        else { return nil }
-        return foundHost.lowercased()
-    }
-
-    public var needsServerConfirmation: Bool { !hostsNeedingConfirmation.isEmpty }
-
-    static func sameHost(_ first: String, _ second: String) -> Bool {
-        let trim = { (host: String) in
-            host.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
-        }
-        return trim(first) == trim(second)
-    }
+    /// Something the password would go to outside the domain waits for the owner's yes.
+    public var needsServerConfirmation: Bool { !hostsToConfirm.isEmpty }
 
     /// The owner said yes to sending the password to the hosts shown.
     public func confirmServers() {
-        confirmedHosts.formUnion(hostsNeedingConfirmation)
+        confirmedHosts.formUnion(hostsToConfirm)
     }
 
-    /// Signs in to IMAP and SMTP; only when both take the password is the account saved and the
-    /// password put in the keychain. A CalDAV or CardDAV address with no calendar or address book
-    /// behind it for this password is saved off (the address kept), to be turned on in the account's
-    /// settings (#60); one that could not be asked stays on, and sync reports what is wrong.
-    public func connect() async throws(AddAccountError) -> Account {
-        guard isAddressValid, !password.isEmpty, let imap, let smtp,
-            !imap.host.isEmpty, !smtp.host.isEmpty, imap.port > 0, smtp.port > 0
+    static func sameHost(_ first: String, _ second: String) -> Bool {
+        trimmedHost(first) == trimmedHost(second)
+    }
+
+    static func trimmedHost(_ host: String) -> String {
+        host.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+    }
+
+    /// The host of a found address, while the field still names that host.
+    private static func sameHostOf(_ found: String?, _ field: String) -> String? {
+        guard let found, let foundHost = URL(string: found)?.host(),
+            let currentHost = URL(string: field.trimmingCharacters(in: .whitespaces))?.host(),
+            sameHost(foundHost, currentHost)
+        else { return nil }
+        return trimmedHost(foundHost)
+    }
+
+    /// Both servers have a host and a port.
+    private static func serversFilled(_ imap: EngineServer?, _ smtp: EngineServer?) -> Bool {
+        guard let imap, let smtp else { return false }
+        return !imap.host.isEmpty && !smtp.host.isEmpty && imap.port > 0 && smtp.port > 0
+    }
+
+    /// Whether the server is the one the lookup found, as found.
+    private static func isFound(_ server: EngineServer, _ found: EngineServer?) -> Bool {
+        guard let found else { return false }
+        return sameHost(server.host, found.host) && server.port == found.port && server.security == found.security
+    }
+
+    /// Adds the account on the engine, which signs in to IMAP and SMTP first and keeps nothing
+    /// unless both take the password. What the lookup found outside the domain throws
+    /// `serversNotConfirmed` (the hosts in `hostsToConfirm`) before anything goes to the engine,
+    /// until the owner says yes (`confirmServers`); servers left as found are found again by the
+    /// engine, which asks about any other outside host the same way, and the add is then made with
+    /// the yes. The calendars' and contacts' addresses go as the form has them; a side switched
+    /// off, or whose found address was blanked, is added off.
+    public func connect() async throws(AddAccountError) -> EngineAccount {
+        // A provider's servers are the engine's; the own server's are the form's.
+        guard isAddressValid, !typedPassword.isEmpty,
+            appPassword != nil || Self.serversFilled(imap, smtp)
         else { throw .incomplete }
-        guard !needsServerConfirmation else { throw .serversNotConfirmed }
+        guard let app else { throw .notAdded }
         let address = email.trimmingCharacters(in: .whitespaces)
-        let existing: [Account]
-        do {
-            existing = try store.accounts()
-        } catch {
-            throw .store
-        }
-        guard !existing.contains(where: { $0.email.lowercased() == address.lowercased() }) else {
+        guard !app.engineAccounts.contains(where: { $0.address.lowercased() == address.lowercased() }) else {
             throw .alreadyAdded
         }
+        guard !needsServerConfirmation else { throw .serversNotConfirmed }
         let trimmedName = name.trimmingCharacters(in: .whitespaces)
         let trimmedUser = user.trimmingCharacters(in: .whitespaces)
-        let trimmedCardDAV = keptAddress(cardDAV, on: contactsOn, found: discoveredCardDAV)
-        let trimmedCalDAV = keptAddress(calDAV, on: calendarOn, found: discoveredCalDAV)
-        var account = Account(
-            id: AccountID(), displayName: trimmedName.isEmpty ? address : trimmedName, email: address,
-            colorIndex: 0, imap: imap, smtp: smtp, user: trimmedUser.isEmpty ? address : trimmedUser,
-            signature: DefaultSignature.text, sortOrder: 0, cardDAV: trimmedCardDAV,
-            cardDAVOff: Self.isOff(contactsOn, trimmedCardDAV, discoveredCardDAV), calDAV: trimmedCalDAV,
-            calDAVOff: Self.isOff(calendarOn, trimmedCalDAV, discoveredCalDAV)
-        ).placed(after: existing, colors: AccountColors.count)
-        let secret = Secret(password)
+        // Both as found: the engine finds them again; one the owner changed: both as the form has them.
+        // A provider's servers are the engine's.
+        let imapFound = imap.map { Self.isFound($0, discovered?.imap) } ?? false
+        let smtpFound = smtp.map { Self.isFound($0, discovered?.smtp) } ?? false
+        let asFound = appPassword != nil || imapFound && smtpFound
+        // An offered provider's step: the address, the app password and the provider's calendars
+        // and contacts (the engine's); nothing of the own server's form below it.
+        let own = !isOnOfferedProvider
+        let addition = AccountAddition(
+            email: address, password: typedPassword, senderName: trimmedName,
+            user: !own || trimmedUser.lowercased() == address.lowercased() ? "" : trimmedUser,
+            imap: asFound ? nil : imap, smtp: asFound ? nil : smtp,
+            calDAV: own ? keptAddress(calDAV, on: calendarOn, found: foundCalDAV) : nil,
+            cardDAV: own ? keptAddress(cardDAV, on: contactsOn, found: foundCardDAV) : nil,
+            calendars: !own || Self.isOn(calendarOn, calDAV, foundCalDAV),
+            contacts: !own || Self.isOn(contactsOn, cardDAV, foundCardDAV), provider: appPasswordProvider)
+        let chosen = !confirmedHosts.isEmpty
         isConnecting = true
         defer { isConnecting = false }
-        do {
-            try await AccountCheck.signIn(account, password: secret)
-        } catch {
-            throw .signIn(error)
+        let added = await app.onEngineResult { client throws(ClientError) in
+            try await client.addAccount(addition, chosen: chosen)
         }
-        await keepOnlyWhatExists(&account, password: secret)
-        do {
-            try secrets.setPassword(secret, for: account.id)
-        } catch {
-            throw .keychain(error)
-        }
-        do {
-            try store.save(account)
-        } catch {
-            try? secrets.remove(for: account.id)
-            throw .store
+        let account: EngineAccount
+        switch added {
+        case .success(let made):
+            account = made
+        case .failure(let error):
+            if let consent = AccountAddConsent(error) {
+                askedHosts = consent.hosts
+                throw .serversNotConfirmed
+            }
+            let failed = Self.addError(error)
+            refusedText = failed == .refused ? appPassword?.refused : nil
+            throw failed
         }
         password = ""
+        providerPassword = ""
         return account
     }
 
-    /// The address to save: none when blank, and none when switched off on a host outside the domain
-    /// the owner never allowed (turned on later, it is looked up again and asked about).
-    private func keptAddress(_ field: String, on switchedOn: Bool, found: DAVFound?) -> String? {
-        let typed = field.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !typed.isEmpty else { return nil }
-        if !switchedOn, let host = offDomainHost(found, typed), !confirmedHosts.contains(host) { return nil }
+    /// The address to give: none when blank, and none when switched off on a host outside the
+    /// domain the owner never allowed (turned on later, it is looked for again and asked about).
+    private func keptAddress(_ field: String, on switchedOn: Bool, found: String?) -> String? {
+        guard let typed = Self.trimmed(field) else { return nil }
+        if !switchedOn, let host = Self.sameHostOf(found, typed), foundOutside.contains(host),
+            !confirmedHosts.contains(host) {
+            return nil
+        }
         return typed
     }
 
-    /// Off when switched off, and when a found address was blanked; on and blank with nothing found
-    /// stays on, for a later lookup.
-    private static func isOff(_ switchedOn: Bool, _ address: String?, _ found: DAVFound?) -> Bool {
-        !switchedOn || (address == nil && found != nil)
+    /// On unless switched off, or a found address was blanked; on and blank with nothing found
+    /// stays on, for the engine to look for one.
+    private static func isOn(_ switchedOn: Bool, _ field: String, _ found: String?) -> Bool {
+        switchedOn && !(trimmed(field) == nil && found != nil)
     }
 
-    /// Turns off the DAV addresses the server says have nothing behind them for this account; both
-    /// are asked at once.
-    private func keepOnlyWhatExists(_ account: inout Account, password: Secret) async {
-        let checked = account
-        let ask = collections
-        let calDAV = checked.calDAVOff ? nil : checked.calDAV
-        let cardDAV = checked.cardDAVOff ? nil : checked.cardDAV
-        async let calendars = calDAV.asyncMap { await ask(.calDAV, $0, checked, password) }
-        async let contacts = cardDAV.asyncMap { await ask(.cardDAV, $0, checked, password) }
-        if await calendars == false { account.calDAVOff = true }
-        if await contacts == false { account.cardDAVOff = true }
+    private static func trimmed(_ text: String) -> String? {
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return typed.isEmpty ? nil : typed
+    }
+
+    /// Why the engine did not add it, by its code.
+    static func addError(_ error: ClientError) -> AddAccountError {
+        guard case .engine(let code, _, _) = error else { return .notAdded }
+        switch code {
+        case "sign_in_needed": return .refused
+        case "server_failed": return .unreachable
+        default: return .notAdded
+        }
     }
 }
 
-extension Optional {
-    /// The value mapped by an async `transform`, or nil.
-    fileprivate func asyncMap<T>(_ transform: (Wrapped) async -> T?) async -> T? {
-        guard let self else { return nil }
-        return await transform(self)
+/// An offered provider chosen, and going back from it.
+extension AddAccountModel {
+    /// One of the offered providers chosen for an address whose servers were not found: one that
+    /// signs in with an app password is asked on a step of its own, its servers, calendars and
+    /// contacts the engine's.
+    public func choose(_ provider: any AccountProvider) {
+        guard case .appPassword(let help) = provider.signIn else { return }
+        appPassword = help
+        appPasswordProvider = provider.id
+        isOnOfferedProvider = true
+    }
+
+    /// Back from an offered provider's step: the own server's form, untouched by the step.
+    public func leaveOfferedProvider() {
+        guard isOnOfferedProvider else { return }
+        appPassword = nil
+        appPasswordProvider = nil
+        refusedText = nil
+        isOnOfferedProvider = false
+        providerPassword = ""
     }
 }

@@ -3,13 +3,10 @@
 
 import Combine
 import Foundation
-import Network
-import OutwrightMIME
-import OutwrightModel
-import OutwrightStore
-import OutwrightSync
+import OutwrightClient
+import OutwrightHandover
+import OutwrightPhone
 import OutwrightUI
-import Synchronization
 import SwiftUI
 import UserNotifications
 
@@ -17,7 +14,11 @@ import UserNotifications
 struct OutwrightApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
-    @State private var app: AppModel? = Self.makeModel()
+    @State private var app: AppModel? = Self.makeModel().map { model in
+        // A test that is not about What's new keeps it off its screens.
+        model.usage.whatsNewState.enabled = Self.hooks.showsWhatsNew
+        return model
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -32,6 +33,12 @@ struct OutwrightApp: App {
                         .receive(on: DispatchQueue.main)) { _ in
                         Task { await app.phoneZoneChanged() }
                     }
+                    // The first unlock after a restart: a handover that waited for the keychain goes on.
+                    .onReceive(NotificationCenter.default.publisher(
+                        for: UIApplication.protectedDataDidBecomeAvailableNotification
+                    ).receive(on: DispatchQueue.main)) { _ in
+                        Task { await app.handover.protectedDataBecameAvailable() }
+                    }
             } else {
                 ContentUnavailableView(
                     "Outwright can't open its mail store", systemImage: "exclamationmark.triangle",
@@ -39,40 +46,35 @@ struct OutwrightApp: App {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            // The reminders are handed to the phone again on every return to the front (the sample too).
-            if let app, phase == .active {
-                Task { await app.sync.rescheduleReminders() }
-            }
             guard let app, !Self.isSample else { return }
             switch phase {
             case .active:
-                StoreGrace.sharing.cameToFront()
-                // What the notification extension stored meanwhile shows in the lists.
-                try? app.store.lookAgain()
-                app.sceneChanged(toActive: true) { await WiFi.isOn() }
-                Task { await AppPush.renewIfDue() }
+                let change = app.sceneChanged(toActive: true)
+                // Once the engine is back: push renewed at most every 12 hours.
+                Task {
+                    await change.value
+                    await app.push.renewPushIfDue()
+                }
             case .background:
-                BackgroundRefresh.schedule()
-                app.sceneChanged(toActive: false)
-                app.sweepSetupFiles()
-                StoreGrace.sharing.wentToBackground()
+                Self.scheduleRefresh()
+                EngineGrace.suspendEngine(tasks: UIKitGraceTasks()) { grace in
+                    let change = app.sceneChanged(toActive: false, grace: grace)
+                    return Task {
+                        await change.value
+                        return !app.engineHeldFiles
+                    }
+                }
+                app.setup.sweepSetupFiles()
             default:
                 break
             }
         }
         .backgroundTask(.appRefresh(BackgroundRefresh.identifier)) {
             // Turned off in settings: nothing is fetched and none is asked for again.
-            guard BackgroundRefresh.isOn else { return }
+            guard BackgroundRefresh.isOn(.standard) else { return }
             // The next one is asked for first, so a refresh cut short still leaves one coming.
-            BackgroundRefresh.schedule()
-            await StoreGrace.sharing.refresh {
-                guard let app = Self.backgroundModel() else { return }
-                // First, so the reminders are refilled even when the refresh is cut short.
-                await app.sync.rescheduleReminders()
-                await app.refresh()
-                await app.announceNewMail()
-                await AppPush.renewIfDue()
-            }
+            await Self.scheduleRefresh()
+            await Self.refreshInBackground()
         }
     }
 
@@ -82,149 +84,115 @@ struct OutwrightApp: App {
     /// The app runs on a sample (the end-to-end build's `--sample`).
     @MainActor static var isSample: Bool { hooks.startsSample }
 
-    /// The sample when a hook gives one; otherwise the store in Application Support.
+    /// The sample when a hook gives one; otherwise the app on its engine, which takes over what an
+    /// upgraded phone's Swift engine kept (the handover).
     @MainActor
     static func makeModel() -> AppModel? {
         if let sample = hooks.sampleModel() {
             return sample
         }
         guard let folder = applicationSupport() else { return nil }
-        let url = storeURL(in: folder)
         // Application Support, where the modules' files stay (a fresh start clears the app group too).
         hooks.prepare(storeFolder: folder)
-        guard let store = try? MailStore(path: url) else { return nil }
-        hooks.storeOpened(store)
-        removeLeftoverAttachmentFiles()
-        SetupModel.removeLeftovers()
-        // The modules keep their own files where they always were; only the store moved.
-        var modules = Composition.modules(store: store, folder: folder, hooks: hooks.hooks)
-        modules.providers = hooks.providers(modules.providers)
-        let providers = ProviderSet([OwnServerProvider()] + modules.providers)
-        DefaultSignature.fillEmpty(store: store)
-        DefaultSignature.replaceOld(store: store)
+        // What an earlier run left, removed in the background: the first frame waits for none of it.
+        LaunchCleanup.start()
         let offset = hooks.clockOffset
         let clock: @Sendable () -> Date = { [offset] in Date().addingTimeInterval(offset) }
-        store.setOpenings(modules.openings)
-        let journal = DiagnosticsJournal(
-            fileURL: DiagnosticsJournal.place(container: PushPlaces.container, fallback: folder))
-        // Off the main thread: a count over a large store, or the extension holding the file, must
-        // not hold up the first screen.
-        Task.detached(priority: .utility) { noteLaunch(journal, store: store, at: url) }
-        let sync = SyncCoordinator(
-            store: store, secrets: KeychainSecretStore(), tokens: providers.tokens, available: Set(providers.ids),
-            now: clock, phoneContacts: SystemPhoneContacts(), reminders: SystemReminders(now: clock),
-            graphBases: providers.graphBases, meetingWording: AppModel.meetingWording,
-            protections: modules.protections, journal: journal)
-        let model = AppModel(store: store, sync: sync)
+        let settings = BuildSettings.main
+        let appGroup = settings.appGroup
+        // Bonjour for the app's own engine; the one-shot engine needs none.
+        let engine = PhoneEngine.phone(
+            build: EngineBuild.values { settings.value($0) ?? ($0 == "OutwrightVersion" ? EngineBuild.version : nil) },
+            home: { () throws(EngineHostError) in try EngineHost.home(appGroup: appGroup) },
+            binding: { syncing in
+                EngineServices.make(browser: SignInBrowser.shared, neighbours: syncing).map(GoBinding.init)
+            })
+        phoneEngine = engine
+        let model = AppModel(client: AppModel.engineClient(DeferredConnection(engine)), host: engine)
+        // The sign-in sheet closes when the engine's sign-in answers; the owner's Cancel ends it.
+        model.setup.signInSheet = SignInSheetControl(close: { SignInBrowser.shared.finish() })
+        SignInBrowser.shared.cancelled = { [weak model] in Task { @MainActor in model?.setup.cancelSignIn() } }
+        // A phone upgraded from the Swift engine hands what it kept to the engine at its start.
+        model.handover.reader = Handover(
+            places: HandoverPlaces(applicationSupport: folder, container: PushPlaces.container),
+            names: Self.oldKeychainNames(settings),
+            parts: Composition.handoverParts(), oauthClientIDs: Composition.oauthClientIDs(),
+            device: UIDevice.current.name)
+        // The modules are made after the model: they reach the engine through it (`model.engine`).
+        var modules = Composition.modules(engine: model.engine, folder: folder, hooks: hooks.hooks)
+        modules.providers = hooks.providers(modules.providers)
         model.modules = modules
         model.now = clock
-        model.push = AppPush.support()
-        Task { await model.movePushToLocalWhereNotIncluded() }
-        model.diagnostics = Metrics.start()
-        NetworkWatch.start { [weak model] in model?.networkChanged() }
-        StoreChanges.observe { [weak model] in try? model?.store.lookAgain() }
-        model.showBadge()
+        model.push.support = AppPush.support()
+        // The phone's copy of the contacts, kept by the app beside its store.
+        let phoneRecords = PhoneExportRecords(file: folder.appending(path: "phone-contacts.json"))
+        model.phoneExport = PhoneExport(phone: SystemPhoneContacts(), records: phoneRecords)
+        model.postNotices = { await NewMailPosting.post($0) }
+        // A test's hooks work on the engine first (the accounts it starts with), then the app reads it.
+        let engineHooks = hooks.hooks.compactMap { $0 as? any EngineLaunchHooks }
+        Task {
+            for hook in engineHooks { await hook.engineReady(engine) }
+            await model.startEngine()
+            await model.push.movePushToLocalWhereNotIncluded()
+            model.showBadge()
+            if let token = AppPush.deviceToken { await model.push.pushTokenArrived(token) }
+        }
+        NetworkWatch.start({ [weak model] in model?.networkChanged() }, path: { [weak model] expensive, constrained in
+            model?.networkPath(expensive: expensive, constrained: constrained)
+        })
         shared = model
-        front = model
-        openPendingEvent()
+        taps.front = model
+        taps.openPending()
         return model
     }
 
-    /// The model in front, the sample's too: where a tapped reminder opens its event.
-    @MainActor static var front: AppModel?
-    /// A reminder tapped before the model was made.
-    @MainActor static var pendingEvent: EventRequest?
-
-    static func open(_ request: EventRequest) {
-        if let front {
-            front.showEvent(request)
-        } else {
-            pendingEvent = request
-        }
-    }
-
-    /// A new-mail notice tapped before the model was made.
-    @MainActor static var pendingMessage: MessageRequest?
-
-    static func open(_ request: MessageRequest) {
-        if let front {
-            front.showMessage(request)
-        } else {
-            pendingMessage = request
-        }
-    }
-
-    @MainActor
-    static func openPendingEvent() {
-        if let request = pendingMessage, let front {
-            pendingMessage = nil
-            front.showMessage(request)
-        }
-        guard let request = pendingEvent, let front else { return }
-        pendingEvent = nil
-        front.showEvent(request)
-    }
+    /// Where a tapped notification opens: the model in front, the sample's too.
+    @MainActor static let taps = NotificationTaps()
 
     /// The model a background refresh works on: the app's own, never the sample's.
     @MainActor static var shared: AppModel?
+    /// The app's engine, which background work opens the one-shot engine beside.
+    @MainActor static var phoneEngine: PhoneEngine?
 
-    @MainActor
-    static func backgroundModel() -> AppModel? {
-        shared
+    /// The keychain services the Swift engine kept its secrets under, as the build names them (none in
+    /// the open build), which the handover reads.
+    static func oldKeychainNames(_ settings: BuildSettings) -> OldKeychainNames {
+        OldKeychainNames(
+            engine: settings.value("OutwrightOldKeychainService"),
+            push: settings.value("OutwrightOldPushKeychainService"))
     }
 
-    /// The launch, the store's size and any migrations opening it applied, for the diagnostics.
-    private nonisolated static func noteLaunch(_ journal: DiagnosticsJournal, store: MailStore, at url: URL) {
-        let info = Bundle.main.infoDictionary ?? [:]
-        let version = info["CFBundleShortVersionString"] as? String ?? ""
-        journal.note(.launch(version: version, build: info["CFBundleVersion"] as? String ?? ""))
-        let bytes = [url.path, url.path + "-wal"].reduce(Int64(0)) { total, path in
-            total + ((try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0)
-        }
-        journal.note(.store(bytes: bytes, messages: (try? store.messageCount()) ?? 0))
-        if !store.migrated.names.isEmpty {
-            journal.note(.migration(names: store.migrated.names, milliseconds: Int(store.migrated.seconds * 1_000)))
-        }
+    /// Asks for the next background refresh (`BackgroundRefresh`).
+    @MainActor
+    static func scheduleRefresh() {
+        BackgroundRefresh.schedule(on: SystemRefreshScheduler(), defaults: .standard, now: Date())
+    }
+
+    /// The app's background work (a refresh, the relay's wake) on its own model and engine, never
+    /// the sample's; nil before they are made.
+    @MainActor
+    static func background() -> PhoneBackground? {
+        guard let app = shared, let engine = phoneEngine else { return nil }
+        return PhoneBackground(
+            app: app, oneShot: { await engine.oneShot() },
+            inBackground: { UIApplication.shared.applicationState == .background },
+            post: { await NewMailPosting.post($0) })
+    }
+
+    /// A background refresh (`PhoneBackground.refresh`).
+    @MainActor
+    static func refreshInBackground() async {
+        await background()?.refresh()
+    }
+
+    /// The relay's wake (`PhoneBackground.renewPushOnWake`): whether push was renewed.
+    @MainActor
+    static func renewPushOnWake() async -> Bool {
+        await background()?.renewPushOnWake() ?? false
     }
 
     static func applicationSupport() -> URL? {
         try? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-    }
-
-    /// In the app group, where the notification extension reaches it, moved there once from
-    /// Application Support; in Application Support for a build without an app group.
-    static func storeURL(in applicationSupport: URL) -> URL {
-        let old = applicationSupport.appendingPathComponent("mail.sqlite")
-        guard let container = PushPlaces.container else { return old }
-        return StoreFile.place(old: old, new: PushPlaces.store(in: container))
-    }
-}
-
-/// Whether the phone is on Wi-Fi now (bodies are prefetched only then).
-enum WiFi {
-    static func isOn() async -> Bool {
-        await withCheckedContinuation { continuation in
-            let answered = Once()
-            let monitor = NWPathMonitor()
-            monitor.pathUpdateHandler = { path in
-                guard answered.first() else { return }
-                monitor.cancel()
-                continuation.resume(returning: path.status == .satisfied && path.usesInterfaceType(.wifi))
-            }
-            monitor.start(queue: DispatchQueue(label: "app.outwright.wifi"))
-        }
-    }
-}
-
-/// True the first time only.
-final class Once: Sendable {
-    private let done = Mutex(false)
-
-    func first() -> Bool {
-        done.withLock { done in
-            defer { done = true }
-            return !done
-        }
     }
 }

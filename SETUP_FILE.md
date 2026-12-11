@@ -3,8 +3,8 @@
 A setup file carries the owner's accounts, their passwords and sign-in tokens, their subscribed
 calendars and their keys from one device to another. How the app is set up (its settings) stays
 on each device. It is made by the owner on purpose, from
-the app's settings, and it is encrypted with a passphrase the app shows once when the file is
-made. This page describes the format, so the owner can always get their keys out of it with
+the app's settings, and it is encrypted with a passphrase: six words the app makes and shows once,
+or one the owner chooses. This page describes the format, so the owner can always get their keys out of it with
 other software, and so another app can read or write the file. The last section describes the
 other way to move a setup, straight from one device to another with nothing in between, so
 another app can take part in that too.
@@ -26,13 +26,22 @@ with the file name extension `outwright-setup`.
 
 ## The passphrase
 
-Six words from the EFF large word list (7 776 words), chosen at random, about 77 bits. The four
-hyphenated words of the list (`drop-down`, `felt-tip`, `t-shirt`, `yo-yo`) are never chosen,
-because the hyphen separates the words. The passphrase is written as the words in lower case
-joined by single hyphens, for example `abacus-abdomen-abdominal-abide-abiding-ability`, and
-those UTF-8 bytes are the passphrase the encryption uses. When reading, the app accepts any
-case and spaces or hyphens between the words, and refuses a word that is not on the list. Another
-reader should pass the hyphen-joined form to the OpenPGP software.
+The owner has two ways to a passphrase. The app can make one: six words from the EFF large word
+list (7 776 words), chosen at random, about 77 bits. The four hyphenated words of the list
+(`drop-down`, `felt-tip`, `t-shirt`, `yo-yo`) are never chosen, because the hyphen separates the
+words. It is written as the words in lower case joined by single hyphens, for example
+`abacus-abdomen-abdominal-abide-abiding-ability`. Or the owner chooses their own: any text, at most
+1 KiB. The app refuses one it finds too easy to guess (a common password, one word, a word and a
+year, a run of keys), but asks for little: the file is kept on the owner's own devices, so someone
+guessing at it has already taken one, and the owner changes their passwords then anyway.
+
+Either way the passphrase is a string, and its UTF-8 bytes are what the encryption uses. The app
+trims the white space around what is typed and normalises it to Unicode form NFC, so the same
+letters typed on two keyboards are the same passphrase; other software does not, so a passphrase
+with letters outside ASCII may not open the file there unless it is given in NFC. When reading,
+the app takes six words of the list in any case with spaces or hyphens between them as the words
+joined by hyphens; any other text is the passphrase as typed. Another reader should pass the
+hyphen-joined form of six words to the OpenPGP software, and anything else as it was chosen.
 
 ## The encryption
 
@@ -96,10 +105,13 @@ reader shows it for a part it leaves alone. It is optional: a reader uses the pa
 its place when it is missing, empty, longer than 256 UTF-8 octets or holds a control or
 format character, and a word of its own when the name is empty or holds one too.
 
-Parts are independent. A part whose content cannot be read (its JSON does not decode as this
-page describes, such as a field of the wrong type where the part's section below does not say
-otherwise, or it is over a limit) is listed as one that cannot be read and left out, and the
-other parts are restored.
+Parts are independent. A part whose content cannot be read (its JSON does not decode, a list
+its section below names is missing, or it is over a limit) is listed as one that cannot be read
+and left out, and the other parts are restored. Within a part each entry is read on its own: one
+with a field missing, of the wrong type or out of shape is skipped and reported as failed, one
+with a value this version does not know is skipped and reported as not in this version, and the
+other entries are restored. A value is never replaced by a default without saying so; one that is
+left out is the default.
 
 The parts the app writes are `accounts`, `subscriptions`, `openpgp` and `smime`. Each
 one a build carries is written every time, with empty lists when there is nothing in it. Files
@@ -114,7 +126,7 @@ nothing else about the item changes. Each part below says when an item counts as
 there.
 
 Some of what is already there can differ from the file: an account's password or sign-in, its
-servers, its signature, the current own key for an address. The app asks the owner about each,
+servers, its signature. The app asks the owner about each,
 one at a time, before it restores anything; the device's stays unless the owner chooses the
 file's. Each part below says what it asks about. The owner may also leave an account off the
 device: nothing of it is added (its own keys, certificates and settings neither), and one already
@@ -136,8 +148,8 @@ Nothing is ever removed from the receiving device.
       "colorIndex": 1, "sortOrder": 0, "signature": "",
       "imap": {"host": "imap.example.org", "port": 993, "security": "tls"},
       "smtp": {"host": "smtp.example.org", "port": 465, "security": "tls"},
-      "auth": "password", "provider": "own-server",
-      "calendarVia": "calDAV", "contactsVia": "cardDAV",
+      "auth": "password", "provider": "standard",
+      "mailVia": "imap", "calendarVia": "calDAV", "contactsVia": "cardDAV",
       "calDAVOff": false, "cardDAVOff": false, "savesContactsToPhone": false
     },
     "password": "the password",
@@ -148,13 +160,26 @@ Nothing is ever removed from the receiving device.
 
 An entry is the account as the app keeps it, plus its secret:
 
-- `account`: `id` (an object holding the account's UUID as `raw`), `displayName`, `email`,
+- `account`: `id` (an object holding the account's UUID as `raw`), `displayName` (the name its
+  mail goes out under), `email`,
   `user` (the sign-in name), `colorIndex`, `sortOrder`, `signature`, `imap` and `smtp` (each
   `host`, `port`, `security`), `auth`, `provider`, `calendarVia` (`calDAV` or `graph`),
-  `contactsVia` (`cardDAV` or `graph`), `calDAVOff`, `cardDAVOff`, `savesContactsToPhone`.
-  When set, also `calDAV`, `calDAVUnconfirmed`, `cardDAV` and `cardDAVUnconfirmed` (addresses).
-- `auth` is `password` or `oauth`. `provider` names who the account is with (`own-server`
-  for the owner's own server); a provider the receiving app does not carry is skipped.
+  `contactsVia` (`cardDAV` or `graph`), `mailVia` (`imap`, `jmap` or `graph`), `calDAVOff`, `cardDAVOff`,
+  `savesContactsToPhone`. An account without `mailVia` (a file written before it was carried)
+  gets the one its provider gives on import; one with it keeps it.
+  When set, also `label` (the owner's name for the account; left out, it is called after its
+  domain), `initials` (the owner's for its badge, at most three characters; others are dropped),
+  `calDAV`, `calDAVUnconfirmed`, `cardDAV` and `cardDAVUnconfirmed` (addresses),
+  and `addresses`: the extra addresses the account sends from, each `email`, `name` and, when
+  it has its own, `signature` with `ownSignature` true. At most 50; a list that cannot be read
+  or kept leaves the account without its extra addresses, never without the account.
+- `auth` is `password` or `oauth`. `provider` names who the account is with (`standard`
+  for an account that goes by the standards alone, with no provider's own sign-in; `own-server`, the id
+  written before, and an empty one are read as it); a provider the receiving app does not carry is skipped.
+  An account whose server `security`, `auth`, `calendarVia`, `contactsVia` or `mailVia` the
+  receiving app does not know is skipped as not in this version; `auth` and the three protocols
+  left out, or empty, are their defaults (`password`, `calDAV`, `cardDAV`, and the provider's mail
+  type).
 - `password`: the account's password, for `auth` `password`.
 - `refreshToken` and `clientID`: for `auth` `oauth`, the refresh token and the client id it
   was issued to. A receiving app that signs in with another client id cannot use the token
@@ -171,7 +196,9 @@ as it is used, so another one than the file's is no difference by itself: the ow
 about it only when the device's sign-in for the account does not work (the server refused it, or
 it needs signing in again). When its servers or user name (`imap`, `smtp`, `user`) differ from
 the file's, the owner is asked too, and only those three change when they take the file's; a host
-name is compared in any case, a user name as typed.
+name is compared in any case, a user name as typed. An account here takes the file's extra
+addresses it does not have, unasked; the device that wrote the file checked them with the server,
+so they are not checked again.
 
 The app's default signature ("Sent from Outwright for iOS", in any language it shipped in) is
 each device's own: an account that comes with it gets the receiving device's default, and it
@@ -234,18 +261,24 @@ Addresses are lower case. A receiver checks each entry's shape: an address (at m
 octets, with an `@`, no white space or control characters), a fingerprint as above, a
 `standing`, `trust` or armor header this page names, and no field over its limit. It then
 checks each key against its bytes: the fingerprint has to match, a secret key has to be a
-secret key, and the key needs a user id for the address. An entry that fails either check is
-skipped and reported, and the rest of the part is restored. Limits: 1 024 own keys, 8 192
+secret key, and the key needs a user id for the address. An entry that fails either check, or
+misses a field this page requires, is skipped and reported as failed, and so is a contact key
+whose `source` is `own` (a contact's key is never taken for the owner's). A `standing`, `trust` or
+`source` the receiver does not know is skipped and reported as not in this version. A rejected key
+is no item of the owner's, so one that cannot be had is left out unreported. The rest of the part
+is restored. Limits: 1 024 own keys, 8 192
 contact keys, 1 024 settings of each kind, 6 MiB for one key; a list over its limit makes the
 whole part one that cannot be read. The owner's own keys always come along or the file is
 not made; contacts' keys come along while the part stays within 8 MiB.
 
 An own key with the same address and fingerprint as one on the receiving device is already
-there: its secret key is filled in when the device has none, and its standing stays as the
-device has it. A contact's key the device holds, or has rejected, is already there, and so is
-a setting for an address the device has one for. When the file's current key for an address is
-another than the device's current one, the owner is asked: the file's key is added either way,
-and it becomes the current one (the device's kept, retired) only when the owner chooses so.
+there: its secret key is filled in when the device has none. The owner's keys come as the file
+has them, without a question: for an address the file has a `current` key for, that key is the
+one in use on the receiving device (the first the device can take, when a file has more than one), and every other
+own key of the address there is retired. An own key the device has that the file does not carry
+is kept, retired, and shown to the owner as being only on that device. An address the file has
+no own key for is left as it is. A contact's key the device holds, or has rejected, is already
+there, and so is a setting for an address the device has one for.
 
 To use a key elsewhere, decrypt the file, decode the `openpgp` part's `content` from base64,
 and take `secretKey` from an entry of `ownKeys`; it is an armored key as any OpenPGP software
@@ -283,7 +316,9 @@ base64, so any S/MIME software can use them once they are out of the JSON.
 
 Addresses are lower case. A receiver checks each entry's shape (an address as in the openpgp
 part, a certificate or key of at most 512 KiB, at most 16 addresses for a learned certificate),
-drops an entry out of shape, and then checks each against its bytes: an own key has to sign as its
+skips and reports an own certificate, learned certificate or setting out of shape or missing a
+field (a root or intermediate that cannot be read is left out, as neither is restored as such),
+and then checks each against its bytes: an own key has to sign as its
 certificate's key, and a learned certificate has to chain to a root its account trusts on the
 receiving device. An entry that fails is skipped and reported. Limits: 1 024 own certificates,
 8 192 learned, 2 048 intermediates, 1 024 organisation roots and 1 024 settings; a list over its
@@ -301,8 +336,8 @@ the owner had them; the plan decides only what they may be used for.
 A reader of the file should treat it as hostile input: check every length against what is
 left, cap sizes, and refuse a bundle or a part over the limits above. The bundle's JSON may
 come from another program, so a part's `content` is decoded and checked on its own: a part
-that does not decode is left out, never the whole file, and in the openpgp part an entry out
-of shape is skipped and reported, never the whole part.
+that does not decode is left out, never the whole file, and an entry that cannot be read is
+skipped and reported, never the whole part.
 
 ## Moving directly
 
@@ -346,12 +381,21 @@ travels by the camera.
 The device that shows the code listens on a TCP port of the system's choosing and advertises it
 with DNS-SD (RFC 6763), service type `_outwright-setup._tcp`, domain `local`, and the code's
 service as the instance name. The device that scans browses for that type and connects to the
-instance whose name is the code's service, waiting at most 30 seconds. Both ask for peer-to-peer
+instance whose name is the code's service, waiting at most 30 seconds. The instance may resolve
+to several addresses, and more may come as the lookup goes on; the scanning device dials them in
+the order found, the next one as soon as the last has failed or has not connected within a
+second, and takes the first that connects. Any other that connects later is closed without a
+word, so the code is tried against one device. Both ask for peer-to-peer
 links where the system has them. The TCP stream carries no TLS: the Noise session below is what
 protects it.
 
-The listener takes the first connection and then stops listening and advertising; a second
-connection is dropped. A device that connects and does not prove it holds the code uses the
+The listener takes the first connection that sends anything and then stops listening and
+advertising; a later connection is dropped. A connection that closes, or sends nothing for 10
+seconds, before its first octet is not a device: it is dropped and the listener goes on (a
+lookup or a port scan does not use the code up; the scanning device speaks first, at once).
+At most 16 connections wait for their first octet at once; a new one over that drops the oldest
+waiting, so connections held open by someone else never shut the scanning device out.
+A device that connects, speaks and does not prove it holds the code uses the
 code up, and the showing device offers a new one. So does a listener the system ends before a
 device connected (iOS does when the app is suspended); a showing device that comes back to the
 front from the background shows a new code in place of one still shown or one whose listening
@@ -373,7 +417,8 @@ X25519 (RFC 7748), ChaCha20-Poly1305 (RFC 8439), SHA-256, and HMAC-SHA-256 insid
   each is 32 octets of ephemeral public key and a 16-octet tag, 48 octets. On the wire each is
   its length as 2 octets and the message, so `00 30` and 48 octets.
 
-Both sides finish the handshake within 30 seconds of starting it. A message that is not 48
+Both sides finish the handshake within 30 seconds of starting it; the showing device counts them
+from when the connection opened, so the wait for its first octet is part of them. A message that is not 48
 octets long, or does not open, fails the handshake. A responder whose first message is not 48
 octets long or does not open answers with the empty frame `00 00` before it closes, so that the
 scanning device learns the code did not match and does not wait; the initiator takes any other
@@ -433,7 +478,7 @@ showed the code.
    confirmation is up, before anything is unlocked or made. When the owner confirms, and after
    the sender has asked the owner to unlock the device, it sends `bundle`.
 6. The receiver restores what it got, as the file's rules say, and sends `done`. When the receiving
-   device already has something that differs from the bundle (a password, the current own key),
+   device already has something that differs from the bundle (a password, the servers),
    it first asks its owner which to keep, as a file's restore does, and restores nothing
    until the owner answers; the sender's wait for `done` (300 seconds, below) is the time the owner
    has. If the sender stops or the connection drops before the answer, the receiver restores

@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import OutwrightClient
 import SwiftUI
 
 /// Selection mode's bar, in place of the floating actions: how many are chosen, and what can be done
-/// to them all (Archive, Delete, Move, Flag, Read or Unread, Select all), or Cancel.
+/// to them all (Archive, Delete, Move, Report junk or Not junk, Flag, Read or Unread, Select all), or
+/// Cancel.
 struct SelectionBar: View {
     @Bindable var model: InboxModel
     /// Delete was tapped: the view asks first where it is for good.
@@ -65,9 +67,32 @@ struct SelectionBar: View {
     @ViewBuilder private var second: some View {
         button("Move", Icons.move, id: "selection.move", action: move)
             .disabled(model.moveTargets(model.selection).isEmpty)
+        report
         button("Archive", Icons.archive, id: "selection.archive") { model.archiveSelected() }
         button("Delete", Icons.delete, id: "selection.delete", action: delete)
             .foregroundStyle(Theme.delete)
+    }
+
+    /// Report junk, a choice of Junk or Phishing; in Junk, Not junk.
+    @ViewBuilder private var report: some View {
+        if model.folderKind == .junk {
+            button("Not junk", Icons.folder(MailFolderKind.inbox), id: "selection.notJunk") {
+                model.reportSelected(.notJunk)
+            }
+        } else {
+            Menu {
+                Button { withAnimation(.snappy) { model.reportSelected(.junk) } } label: {
+                    ModuleLabel("Junk", systemImage: Icons.junk)
+                }
+                Button { withAnimation(.snappy) { model.reportSelected(.phishing) } } label: {
+                    ModuleLabel("Phishing", systemImage: Icons.phishing)
+                }
+            } label: {
+                Image(systemName: Icons.junk)
+            }
+            .accessibilityLabel(Text(ui: "Report junk"))
+            .accessibilityIdentifier("selection.report")
+        }
     }
 
     private func button(

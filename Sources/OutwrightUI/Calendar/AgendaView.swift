@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// The agenda: one list of days, every day with its events or "No events", that opens at the day in
@@ -9,6 +9,10 @@ import SwiftUI
 struct AgendaView: View {
     let app: AppModel
     let model: CalendarModel
+    /// A new event on a day, from the "+" beside the day's title; none where it is nil.
+    var adds: ((Date) -> Void)?
+    /// Join stands under an event, not beside it, as in a narrow pane.
+    var stacksJoin = false
     /// The day at the top of the list.
     @State private var top: Date?
     /// The list has been put at its first day: an end it shows from now on was scrolled to.
@@ -17,7 +21,7 @@ struct AgendaView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(model.days) { day in
+                ForEach(shownDays) { day in
                     dayView(day)
                         .id(day.day)
                         .onAppear { reached(day.day) }
@@ -27,7 +31,8 @@ struct AgendaView: View {
         }
         .scrollPosition(id: $top, anchor: .top)
         .onAppear {
-            top = model.anchorDay
+            // A list with a first day (the Today pane's) opens at its top; else at the day in view.
+            top = model.agendaFloor == nil ? model.anchorDay : nil
             Task { @MainActor in placed = true }
         }
         .onChange(of: top) { _, day in
@@ -37,10 +42,29 @@ struct AgendaView: View {
         .onChange(of: model.nowScrolls) { _, _ in show(model.today) }
     }
 
+    private var shownDays: [DayColumn] {
+        // Past midnight the Today pane's list still holds yesterday until it is read again.
+        guard let floor = model.agendaFloor else { return model.days }
+        return model.days.filter { $0.day >= floor }
+    }
+
     private func dayView(_ day: DayColumn) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            SectionHeader(
-                verbatim: AgendaView.title(day.day, model: model), tint: model.isToday(day.day) ? Theme.accent : nil)
+            HStack(alignment: .firstTextBaseline) {
+                SectionHeader(
+                    verbatim: AgendaView.title(day.day, model: model),
+                    tint: model.isToday(day.day) ? Theme.accent : nil)
+                if let adds {
+                    Spacer(minLength: 4)
+                    Button { adds(day.day) } label: {
+                        Image(systemName: Icons.add).foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(Text(ui: "New event"))
+                    .accessibilityLabel(Text(ui: "New event"))
+                    .disabled(model.refusesNewEvents)
+                }
+            }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
                 .padding(.bottom, 6)
@@ -53,7 +77,7 @@ struct AgendaView: View {
                     .padding(.vertical, 12)
             }
             ForEach(day.allDay + day.timed.map(\.event), id: \.occurrenceKey) { event in
-                AgendaRow(app: app, model: model, event: event, day: day.day)
+                AgendaRow(app: app, model: model, event: event, day: day.day, stacksJoin: stacksJoin)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                 Rectangle().fill(Theme.separator).frame(height: 1).padding(.leading, 16)
@@ -94,22 +118,24 @@ struct AgendaRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let app: AppModel
     let model: CalendarModel
-    let event: CalendarEvent
+    let event: CalendarEventRow
     let day: Date
+    /// Join goes under the row, where the row is narrow.
+    var stacksJoin = false
 
     /// At the accessibility sizes the hours stand above the title, not in a column beside it, and
     /// Join goes under the row.
     private var isStacked: Bool { dynamicTypeSize.isAccessibilitySize }
 
     var body: some View {
-        let layout = isStacked
+        let layout = isStacked || stacksJoin
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
         layout {
             row
             // Read again each minute, by the app's clock.
             TimelineView(.everyMinute) { _ in
-                if let meeting = EventLinks.joinable(event.occurrence, now: model.now()) {
+                if let meeting = EventLinks.joinable(event, now: model.now()) {
                     JoinButton(url: meeting)
                 }
             }
@@ -118,9 +144,8 @@ struct AgendaRow: View {
     }
 
     private var row: some View {
-        let details = event.occurrence.details
-        let color = Color(calendar: model.color(of: event.calendarID))
-        return Button { app.eventToShow = EventRequest(event) } label: {
+        let color = Color(calendar: model.color(of: event.calendar))
+        return Button { app.eventToShow = event.request } label: {
             VStack(alignment: .leading, spacing: 4) {
                 if isStacked { hours }
                 HStack(alignment: .top, spacing: 12) {
@@ -133,12 +158,12 @@ struct AgendaRow: View {
                         .frame(width: 10, height: 10)
                         .padding(.top, 5)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: details.title.isEmpty ? L10n.string("(No title)") : details.title)
+                        Text(verbatim: event.shownTitle)
                             .font(.body.weight(.medium))
-                            .strikethrough(details.status == .cancelled)
+                            .strikethrough(event.isCancelled)
                             .lineLimit(isStacked ? 4 : 2)
-                        if !details.place.isEmpty {
-                            Text(verbatim: details.place)
+                        if !event.place.isEmpty {
+                            Text(verbatim: event.place)
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.secondaryText)
                                 .lineLimit(isStacked ? 2 : 1)
@@ -154,8 +179,8 @@ struct AgendaRow: View {
     }
 
     @ViewBuilder private var hours: some View {
-        let occurrence = event.occurrence
-        if occurrence.allDayStart != nil {
+        let occurrence = event
+        if occurrence.allDay {
             Text(ui: "All day").font(.subheadline)
         } else {
             let calendar = model.calendar

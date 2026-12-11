@@ -17,16 +17,10 @@ extension AppModel {
         personToShow = nil
     }
 
-    /// A pull on the contacts: every account's contacts are synced again, its mail left alone.
-    func pullContacts() async {
-        for account in accounts { await sync.refreshContacts(of: account.id) }
-        await updateAttention()
-    }
-
     /// A pull on the calendar: every account's calendars and the subscribed ones are read again.
     func pullCalendars() async {
-        for account in accounts { await sync.refreshCalendars(of: account.id) }
-        await sync.refreshSubscriptions(force: true)
+        await refreshOnEngine(.calendars)
+        await refreshOnEngine(.subscriptions)
         await updateAttention()
     }
 }

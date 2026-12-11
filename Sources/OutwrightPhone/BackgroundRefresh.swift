@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: Outwright contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+public import Foundation
+import OutwrightUI
+
+/// iOS's scheduler of background app refresh (BackgroundTasks), as the app has it.
+public protocol RefreshScheduling {
+    /// Forgets the refresh asked for under `identifier`.
+    func cancel(_ identifier: String)
+    /// Asks for a refresh under `identifier`, not before `earliest`.
+    func submit(_ identifier: String, earliest: Date)
+}
+
+/// Background app refresh: iOS wakes the app now and then to fetch new mail. The identifier is
+/// listed in Info.plist's `BGTaskSchedulerPermittedIdentifiers` (App/app.yml).
+public enum BackgroundRefresh {
+    public static let identifier = "app.outwright.refresh"
+    public static let interval: TimeInterval = 15 * 60
+    /// The refresh's time: iOS gives a background refresh about 30 s.
+    public static let time: TimeInterval = 25
+    /// The grace a cold background launch's engine gets to be suspended in (it may be replaying its
+    /// queue), before the one-shot engine takes the home.
+    public static let launchGrace = Duration.seconds(3)
+
+    /// Whether the owner lets the app refresh in the background (Settings; on unless turned off).
+    public static func isOn(_ defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: SettingsKeys.backgroundRefresh) as? Bool ?? true
+    }
+
+    /// Asks for the next refresh 15 minutes from `now` (iOS decides when it really runs); turned
+    /// off, cancels the one asked for instead.
+    public static func schedule(on scheduler: any RefreshScheduling, defaults: UserDefaults, now: Date) {
+        guard isOn(defaults) else {
+            scheduler.cancel(identifier)
+            return
+        }
+        scheduler.submit(identifier, earliest: now.addingTimeInterval(interval))
+    }
+}

@@ -1,21 +1,21 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightStore
+import OutwrightClient
 import SwiftUI
 
 /// Filter: all mail, unread, flagged or with attachments; and Mark all read for the folder in view.
 struct FilterMenu: View {
-    @Binding var filter: InboxFilter
+    @Binding var filter: MailListFilter
     var markAllRead: () -> Void = {}
 
     var body: some View {
         Menu {
             Picker(selection: $filter) {
-                ModuleLabel("All", systemImage: Icons.mail).tag(InboxFilter.all)
-                ModuleLabel("Unread", systemImage: Icons.unread).tag(InboxFilter.unread)
-                ModuleLabel("Flagged", systemImage: Icons.flagOutline).tag(InboxFilter.flagged)
-                ModuleLabel("Has attachments", systemImage: Icons.attachment).tag(InboxFilter.attachments)
+                ModuleLabel("All", systemImage: Icons.mail).tag(MailListFilter.all)
+                ModuleLabel("Unread", systemImage: Icons.unread).tag(MailListFilter.unread)
+                ModuleLabel("Flagged", systemImage: Icons.flagOutline).tag(MailListFilter.flagged)
+                ModuleLabel("Has attachments", systemImage: Icons.attachment).tag(MailListFilter.attachments)
             } label: {
                 Text(ui: "Filter")
             }
@@ -38,7 +38,7 @@ struct FilterMenu: View {
         }
     }
 
-    static func title(_ filter: InboxFilter) -> LocalizedStringKey {
+    static func title(_ filter: MailListFilter) -> LocalizedStringKey {
         switch filter {
         case .all: "Filter"
         case .unread: "Unread"

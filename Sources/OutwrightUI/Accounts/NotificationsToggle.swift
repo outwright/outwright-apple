@@ -3,64 +3,21 @@
 
 public import Foundation
 public import Observation
-public import OutwrightModel
-public import OutwrightPush
-public import OutwrightStore
-public import OutwrightSync
+import OutwrightClient
 
-/// Switching push on and off for an account: `PushController`, or a stand-in in tests.
-public protocol PushSwitching: Sendable {
-    func isEnabled(_ account: AccountID) async -> Bool
-    func enable(_ account: Account) async throws(PushError)
-    func disable(_ account: AccountID) async throws(PushError)
-    /// The account was changed in the app: push's copy of it (the notification extension's) follows.
-    func accountChanged(_ account: Account) async
-}
-
-extension PushController: PushSwitching {}
-
-/// What the app gives settings for push: the switch, whether a push method offers push for an account,
-/// asking for permission to notify, and registering for remote notifications. A host that
-/// answers is remembered for the session; one that does not is asked again next time.
+/// What the phone gives push: asking the owner to let Outwright notify, and registering for
+/// remote notifications (APNs then answers with the token, `NotificationsModel.pushTokenArrived`).
+/// Whether push is offered for an account, on, or why not is the engine's (`push.*`).
 @MainActor
 public final class PushSupport {
-    let switcher: any PushSwitching
-    private let offersPush: @Sendable (Account) async -> Bool
     let askPermission: @Sendable () async -> Bool
     let registerForRemote: @MainActor () -> Void
-    let setupGuide: @Sendable (Account) async -> URL?
-    /// Whether the account's push was switched off because what it came through went away.
-    let dropped: @Sendable (AccountID) async -> Bool
-    private var answers: [AccountID: Task<Bool, Never>] = [:]
 
     public init(
-        switcher: any PushSwitching, offersPush: @escaping @Sendable (Account) async -> Bool,
-        askPermission: @escaping @Sendable () async -> Bool, registerForRemote: @escaping @MainActor () -> Void,
-        setupGuide: @escaping @Sendable (Account) async -> URL? = { _ in nil },
-        dropped: @escaping @Sendable (AccountID) async -> Bool = { _ in false }
+        askPermission: @escaping @Sendable () async -> Bool, registerForRemote: @escaping @MainActor () -> Void
     ) {
-        self.dropped = dropped
-        self.switcher = switcher
-        self.offersPush = offersPush
         self.askPermission = askPermission
         self.registerForRemote = registerForRemote
-        self.setupGuide = setupGuide
-    }
-
-    func isAvailable(_ account: Account) async -> Bool {
-        if let known = answers[account.id] {
-            return await known.value
-        }
-        let check = offersPush
-        // Detached: the check is network work and never runs on the main actor.
-        let task = Task.detached { await check(account) }
-        answers[account.id] = task
-        let answer = await task.value
-        if !answer {
-            // Only a yes is kept: a failure is asked again the next time.
-            answers[account.id] = nil
-        }
-        return answer
     }
 }
 
@@ -82,40 +39,9 @@ public enum NotificationsMessage: Sendable, Equatable {
     case dropped
 }
 
-/// Local new-mail notices, as the switch sees them: the store, or a stand-in in tests.
-public protocol LocalNotifying: Sendable {
-    func isOn(_ account: AccountID) async -> Bool
-    func set(_ wanted: Bool, for account: AccountID) async throws(StoreError)
-    /// Asks the owner for permission to notify (once; later calls answer as before).
-    func askPermission() async -> Bool
-}
-
-/// Local notices kept in the store.
-public struct StoreLocalNotifying: LocalNotifying {
-    let store: MailStore
-    let permission: @Sendable () async -> Bool
-
-    public init(store: MailStore, askPermission: @escaping @Sendable () async -> Bool) {
-        self.store = store
-        self.permission = askPermission
-    }
-
-    public func isOn(_ account: AccountID) async -> Bool {
-        (try? store.notifiesNewMail(account)) ?? false
-    }
-
-    public func set(_ wanted: Bool, for account: AccountID) async throws(StoreError) {
-        try store.setNotifiesNewMail(wanted, for: account)
-    }
-
-    public func askPermission() async -> Bool {
-        await permission()
-    }
-}
-
-/// The Notifications switch of one account, shown for every account: push where the account's host
-/// offers push, the build has push and push is included, local notices after a background refresh
-/// otherwise.
+/// The Notifications switch of one account, shown for every account: push where the engine offers
+/// push for it and push is included, local notices after a background refresh otherwise. The switch
+/// itself is the engine's `notifications.<account>` setting, on for either.
 @Observable @MainActor
 public final class NotificationsToggleModel {
     public private(set) var isOn = false
@@ -126,26 +52,35 @@ public final class NotificationsToggleModel {
     /// Whether the build's alternative is shown: where push from the server is not on (missing,
     /// failed, or not tried), or where the account already uses it.
     public private(set) var showsAlternative = false
-    /// Push is not on for the account, so the alternative is shown for want of it, not only for being in use.
-    public private(set) var missesPush = false
 
-    @ObservationIgnored private let account: Account
-    @ObservationIgnored private let support: PushSupport?
-    @ObservationIgnored private let local: any LocalNotifying
+    @ObservationIgnored private let account: EngineAccount
+    @ObservationIgnored private let app: AppModel?
     @ObservationIgnored private let alternative: (any PushAlternative)?
     /// Push is included for this user (`Offering`); without it, on is local notices only.
     public let pushIncluded: Bool
 
-    public init(
-        account: Account, support: PushSupport?, local: any LocalNotifying, pushIncluded: Bool = true,
-        alternative: (any PushAlternative)? = nil
+    /// How often, and how far apart, switching on asks again while the engine has no device token yet.
+    static let tokenTries = 10
+    static let tokenWait = Duration.milliseconds(500)
+
+    convenience init(
+        account: EngineAccount, app: AppModel, pushIncluded: Bool? = nil, alternative: (any PushAlternative)? = nil
+    ) {
+        self.init(account: account, app: Optional(app), pushIncluded: pushIncluded, alternative: alternative)
+    }
+
+    /// Without an app (it went), the switch reads and changes nothing.
+    init(
+        account: EngineAccount, app: AppModel?, pushIncluded: Bool? = nil, alternative: (any PushAlternative)? = nil
     ) {
         self.account = account
+        self.app = app
         self.alternative = alternative
-        self.support = support
-        self.local = local
-        self.pushIncluded = pushIncluded
+        self.pushIncluded = pushIncluded ?? app?.modules.offering?.includes(.push) ?? true
     }
+
+    /// The setting that is the switch.
+    private var key: String { "notifications.\(account.id)" }
 
     public func load() async {
         await settle()
@@ -167,76 +102,109 @@ public final class NotificationsToggleModel {
     }
 
     private func switchOn() async {
+        guard let app else { return }
         isOn = true
-        let allowed: Bool
-        if let support {
-            allowed = await support.askPermission()
-        } else {
-            allowed = await local.askPermission()
-        }
+        let allowed = await (app.push.support?.askPermission ?? app.push.notifyPermission)()
         guard allowed else {
             isOn = false
             message = .permissionDenied
             return
         }
-        if pushIncluded, let support, await support.isAvailable(account) {
+        if pushIncluded, app.capabilities.pushRegistration, let support = app.push.support,
+            await status()?.isOffered == true {
             support.registerForRemote()
-            do {
-                try await support.switcher.enable(account)
-            } catch {
-                message = await Self.message(for: error, account: account, support: support)
+            await app.push.waitForPushToken()
+            switch await enablePush() {
+            case .success:
+                await setSwitch(true)
+            case .failure(let error):
+                message = await failure(error)
             }
         } else {
-            do {
-                try await local.set(true, for: account.id)
-            } catch {
-                message = .notChanged
-            }
+            await setSwitch(true)
         }
     }
 
-    private static func message(
-        for error: PushError, account: Account, support: PushSupport
-    ) async -> NotificationsMessage {
-        switch error {
-        case .limit: .limit
-        case .serverRefused: .serverRefused
-        case .notSetUp: .notSetUp(guide: await support.setupGuide(account))
-        default: .failed
+    /// Switches push on, asking again for a few seconds while the engine has no device token yet.
+    private func enablePush() async -> Result<Bool, ClientError> {
+        guard let app else { return .failure(.closed) }
+        let id = account.id
+        var answer = Result<Bool, ClientError>.failure(.closed)
+        for attempt in 1...Self.tokenTries {
+            answer = await app.onEngineResult { client throws(ClientError) in try await client.enablePush(account: id) }
+            guard case .failure(.engine("no_device_token", _, _)) = answer, attempt < Self.tokenTries else { break }
+            try? await Task.sleep(for: Self.tokenWait)
+        }
+        return answer
+    }
+
+    /// What a refused switch on says, by the engine's code.
+    private func failure(_ error: ClientError) async -> NotificationsMessage {
+        guard case .engine(let code, _, _) = error else { return .failed }
+        switch code {
+        case "push_limit": return .limit
+        case "push_refused": return .serverRefused
+        case "push_not_set_up":
+            let guide = await status()?.guide.flatMap { $0.isEmpty ? nil : URL(string: $0) }
+            return .notSetUp(guide: guide)
+        default: return .failed
         }
     }
 
     private func switchOff() async {
+        guard let app else { return }
         isOn = false
-        if let support, await support.switcher.isEnabled(account.id) {
-            // Off whatever the servers answer: the phone forgets the subscription either way.
-            do {
-                try await support.switcher.disable(account.id)
-            } catch {
-                message = .failed
+        if app.push.support != nil, await status()?.isEnabled == true {
+            // Off whatever the servers answer: the engine forgets the subscription either way.
+            let id = account.id
+            let off = await app.onEngineResult { client throws(ClientError) in
+                try await client.disablePush(account: id)
             }
+            if case .failure = off { message = .failed }
         }
-        if await local.isOn(account.id) {
-            do {
-                try await local.set(false, for: account.id)
-            } catch {
-                message = .notChanged
-            }
-        }
+        await setSwitch(false)
+    }
+
+    /// Keeps the switch in the engine's setting; a refusal says the change was not made.
+    private func setSwitch(_ isOn: Bool) async {
+        guard let app else { return }
+        let key = key
+        let set = await app.onEngineResult { client throws(ClientError) in try await client.setSetting(key, to: isOn) }
+        if case .failure = set, message == nil { message = .notChanged }
+    }
+
+    /// Push's state for the account; nil when the engine could not say.
+    private func status() async -> PushAccountStatus? {
+        guard let app else { return nil }
+        let id = account.id
+        let status = await app.onEngine { client throws(ClientError) in try await client.pushStatus(account: id) }
+        return status?.account(id)
     }
 
     private func settle() async {
-        var pushed = false
-        if let support { pushed = await support.switcher.isEnabled(account.id) }
-        let locally = await local.isOn(account.id)
-        isOn = pushed || locally
-        isLocal = !pushed && locally
-        guard let support else { return }
-        if message == nil, !isOn, await support.dropped(account.id) {
+        guard let app else { return }
+        let key = key
+        let pushState = app.push.support == nil ? nil : await status()
+        let pushed = pushState?.isEnabled == true
+        let setting = await app.onEngine { client throws(ClientError) in try await client.setting(key) } ?? nil
+        let switched = setting?.bool == true
+        let dropped = pushIncluded && pushState?.isAddressDropped == true
+        if !pushed, switched, dropped, message == nil {
+            // Push went by itself (the address it came through is gone): the switch goes off with it.
+            message = .dropped
+            await setSwitch(false)
+            isOn = false
+            isLocal = false
+        } else {
+            isOn = pushed || switched
+            isLocal = !pushed && switched
+        }
+        guard app.push.support != nil else { return }
+        if message == nil, !isOn, pushState?.isAddressDropped == true {
             message = .dropped
         }
         // A failure is not kept between visits, so push not on is what counts as missing.
-        missesPush = pushIncluded && !pushed
+        let missesPush = pushIncluded && !pushed
         guard let alternative, alternative.offers(account) else {
             showsAlternative = false
             return

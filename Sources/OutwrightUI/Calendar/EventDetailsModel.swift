@@ -3,55 +3,56 @@
 
 public import Foundation
 import Observation
-import OutwrightMIME
-public import OutwrightModel
-import OutwrightStore
-import OutwrightSync
+import OutwrightClient
 
-/// A request to show an event's details: one occurrence of it, or the event when it does not recur.
+/// A request to show an event's details: one occurrence of it (by the token a list gave), or the
+/// event when it does not recur.
 public struct EventRequest: Identifiable, Sendable, Equatable {
     public let id: UUID
-    public let event: EventID
-    public let occurrence: EventTime?
+    public let event: String
+    public let occurrence: String?
 
-    public init(id: UUID = UUID(), event: EventID, occurrence: EventTime?) {
+    public init(id: UUID = UUID(), event: String, occurrence: String?) {
         self.id = id
         self.event = event
         self.occurrence = occurrence
     }
 
-    /// From a tapped reminder's `userInfo` (as `SystemReminders` writes it); nil when it names no event.
+    /// The beginning of every reminder's identifier, as the engine hands reminders to the phone.
+    public static let reminderPrefix = "outwright.event."
+
+    /// From a tapped reminder's `userInfo`, as the engine's reminders carry it (`sync.reminders_again`):
+    /// the event's id, and for an occurrence of a series its token; nil when it names no event.
     public init?(userInfo: [AnyHashable: Any]) {
-        let number: Int64? = (userInfo["event"] as? Int64) ?? (userInfo["event"] as? Int).map(Int64.init)
-        guard let number else { return nil }
-        var occurrence: EventTime?
-        if let text = userInfo["occurrence"] as? String, text.utf8.count <= 4_096 {
-            occurrence = try? JSONDecoder().decode(EventTime.self, from: Data(text.utf8))
-        }
-        self.init(event: EventID(raw: number), occurrence: occurrence)
+        guard let event = userInfo["event"] as? String, Self.isWord(event) else { return nil }
+        let occurrence = (userInfo["occurrence"] as? String).flatMap { Self.isWord($0) ? $0 : nil }
+        self.init(event: event, occurrence: occurrence)
+    }
+
+    /// A short id or token: not empty, no space, nothing a sentence needs.
+    private static func isWord(_ text: String) -> Bool {
+        !text.isEmpty && text.utf8.count <= 256 && !text.contains(where: { $0.isWhitespace || $0.isNewline })
     }
 }
 
-/// One event's details as the details sheet shows them; everything in it is the sender's text, data
-/// only.
+/// One event's details as the details sheet shows them, from the engine; everything in it is the
+/// sender's text, data only. What the owner can do (answer, keep the reply back, remove) is the
+/// engine's.
 @Observable @MainActor
 final class EventDetailsModel {
-    private(set) var event: CalendarEvent?
-    private(set) var calendar: CalendarInfo?
-    private(set) var account: Account?
-    private(set) var series: EventSeries?
-    /// "Don't send a response" can be kept for this copy (`ReplyRoute.canWithholdReply`).
-    private var withholdable = false
+    private(set) var event: CalendarEventRow?
+    private(set) var calendar: CalendarRow?
+    private(set) var account: EngineAccount?
     /// The web links in the place and the notes, found once per load.
     private(set) var links: [URL] = []
     /// The link that joins the meeting (`EventLinks.meeting`), one of `links`.
     var meeting: URL? { EventLinks.meeting(in: links) }
     /// The links but the meeting's, behind More links.
     var otherLinks: [URL] { links.filter { $0 != meeting } }
-    /// The store could not be read or watched: the sheet may be out of date, and says so.
-    var failed: Bool { readFailed || watchFailed }
-    private var readFailed = false
-    private var watchFailed = false
+    /// The engine could not be read: the sheet may be out of date, and says so.
+    private(set) var failed = false
+    /// The first read has ended.
+    private(set) var loaded = false
 
     @ObservationIgnored private let app: AppModel
     @ObservationIgnored let request: EventRequest
@@ -67,74 +68,57 @@ final class EventDetailsModel {
         self.request = request
         phone = calendar
         self.defaults = defaults
-        reload()
     }
 
-    /// Follows the store while the sheet is open: a sync's change shows, and an event the server no
-    /// longer has goes (the sheet then says so). Until the task is cancelled.
-    func observe() async {
-        await watch(app.store.observeCalendars())
-    }
-
-    /// Reloads for each value of the stream; an error other than the sheet going away shows as `failed`.
-    func watch(_ stream: AsyncThrowingStream<Void, any Error>) async {
-        do {
-            for try await _ in stream { reload() }
-        } catch is CancellationError {
-            return
-        } catch {
-            watchFailed = true
+    /// Reads the event again; an event the calendar no longer has goes (the sheet then says so).
+    /// Not read is not gone: what was shown stays, under the banner.
+    func reload() async {
+        // Before the engine answers (a reminder's tap at a cold launch) nothing is read: the view
+        // reads again once it does (`calendarReads`).
+        guard app.calendarReads.ready else { return }
+        let request = request
+        let read = await app.onEngineResult { client throws(ClientError) in
+            try await client.event(request.event, occurrence: request.occurrence)
         }
-    }
-
-    func reload() {
-        let found: CalendarEvent?
-        do {
-            found = try app.store.event(request.event, occurrence: request.occurrence)
-            readFailed = false
-        } catch {
-            // Not read is not gone: what was shown stays, under the banner.
-            readFailed = true
+        loaded = true
+        guard case .success(let found) = read else {
+            failed = true
             return
         }
-        if found != event { event = found }
+        failed = false
         guard let found else {
+            event = nil
             calendar = nil
             account = nil
-            series = nil
             links = []
             return
         }
-        calendar = (try? app.store.allCalendars())?.first { $0.id == found.calendarID }
+        // Everything the event itself carries is shown at once, with its title (Join among it);
+        // only the calendar's colour waits for the calendars' read.
+        let foundLinks = EventLinks.find(in: found.place + "\n" + found.notes)
+        if foundLinks != links { links = foundLinks }
+        account = app.engineAccounts.first { $0.id == found.account }
+        if found != event { event = found }
+        let calendars = await app.onEngine { client throws(ClientError) in try await client.calendars() } ?? []
+        calendar = calendars.first { $0.id == found.calendar }
             .map { CalendarColors.applied($0, CalendarColors.chosen(defaults)) }
-        account = app.accounts.first { $0.id == found.accountID }
-        series = try? app.store.series(found.id)
-        withholdable = ReplyRoute.canWithholdReply(
-            copy: (try? app.store.eventObject(found.id)) ?? nil,
-            onServer: (try? app.store.isOnServer(found.id)) ?? true,
-            serverSchedules: found.accountID.flatMap { try? app.store.serverSchedules($0) } ?? true)
-        links = EventLinks.find(in: found.occurrence.details.place + "\n" + found.occurrence.details.notes)
     }
-
-    var details: EventDetails? { event?.occurrence.details }
 
     /// The owner may change or delete it: an own event in a writable calendar.
-    var canEdit: Bool { event?.isEditable ?? false }
+    var canEdit: Bool { event?.editable ?? false }
 
     /// The event repeats: an edit or a delete asks whether it is for this occurrence or the series.
-    var isSeries: Bool { event?.isSeries ?? false }
+    var isSeries: Bool { event?.series ?? false }
 
     /// This occurrence alone; nil for an event that does not repeat.
-    var occurrenceScope: EditScope? {
-        guard isSeries, let time = event?.occurrence.recurrenceID else { return nil }
-        return .occurrence(time)
+    var occurrenceScope: EventScope? {
+        guard isSeries, let token = event?.occurrence else { return nil }
+        return .occurrence(token)
     }
 
-    /// The owner's change the server held a newer version against.
-    var conflict: EventEdit? { event?.conflict }
-
-    /// How many changes the conflict holds, all of which Apply again sends; 0 without a conflict.
-    var conflictChanges: Int { event?.conflictChanges ?? 0 }
+    /// How many of the owner's changes a conflict with the server's newer version holds, all of which
+    /// Apply again sends; 0 without a conflict.
+    var conflictChanges: Int { event?.conflict ?? 0 }
 
     /// The server refused the owner's last change.
     var changeFailed: Bool { event?.changeFailed ?? false }
@@ -142,180 +126,211 @@ final class EventDetailsModel {
     // MARK: An invitation
 
     /// Someone else's meeting the owner is invited to: answered, not changed.
-    var isInvitation: Bool { event?.isInvitation ?? false }
+    var isInvitation: Bool { event?.invitation ?? false }
 
     /// The owner's own answer, when the owner is an attendee.
-    var response: Attendee.Response? { event?.ownResponse }
-
-    /// The calendar takes the owner's answer and own reminder.
-    private var isWritable: Bool { calendar.map { !$0.isReadOnly } ?? false }
+    var response: Attendee.Response? { InvitationCardModel.response(event?.response) }
 
     /// Accept, Tentative and Decline: an invitation the organiser has not called off, in a writable calendar.
-    var canAnswer: Bool { isInvitation && isWritable && event?.isCancelled == false }
+    var canAnswer: Bool { event?.canAnswer ?? false }
 
     /// The owner's own reminder on an invitation can be changed (RFC 6638 lets an attendee).
-    var canEditReminder: Bool { isInvitation && isWritable }
+    var canEditReminder: Bool { isInvitation && calendar.map { !$0.readOnly } == true }
 
     /// Delete on an invitation declines it.
     var canDecline: Bool { canAnswer }
 
-    /// "Don't send a response" is offered where the app sends the reply itself, and over Graph, which
-    /// takes `sendResponse: false`.
-    var canWithholdReply: Bool { withholdable || account?.calendarVia == .graph }
+    /// "Don't send a response" is offered where the reply can be kept back (the engine's).
+    var canWithholdReply: Bool { event?.canWithholdReply ?? false }
 
-    /// A comment can go with the answer wherever the reply can be kept back: the app writes it, or Graph.
+    /// A comment can go with the answer wherever the reply can be kept back.
     var canComment: Bool { canWithholdReply }
 
     /// The organiser called it off and the owner did not organise it: it can go from the calendar.
-    var canRemoveCancelled: Bool { event?.isCancelled == true && !canEdit && isWritable }
+    var canRemoveCancelled: Bool { event?.canRemove ?? false }
 
     /// The server took the owner's answer, but its reply mail could not be sent: Retry sends it.
     var replyFailed: Bool { event?.replyFailed ?? false }
 
     /// Answers the invitation, for this occurrence or the whole event. A reply always goes where the
-    /// owner cannot keep it back (the server sends it).
-    /// The owner's `comment` goes with the reply.
+    /// owner cannot keep it back (the server sends it). The owner's `comment` goes with the reply.
     func answer(
-        _ response: Attendee.Response, sendReply: Bool, scope: EditScope, comment: String? = nil
-    ) throws(InvitationError) {
-        guard let id = event?.id else { return }
+        _ response: Attendee.Response, sendReply: Bool, scope: EventScope, comment: String? = nil
+    ) async throws(InvitationError) {
+        guard let id = event?.id, let answer = InvitationCard.answer(response) else { return }
         let sends = sendReply || !canWithholdReply
-        try invitationChange { () throws(StoreError) in
-            try app.store.respond(id, response, scope: scope, sendReply: sends, comment: sends ? comment : nil)
+        try await invitationChange { client throws(ClientError) in
+            try await client.respond(
+                id, occurrence: scope.occurrence, answer: answer, comment: sends ? comment : nil, send: sends)
         }
     }
 
     /// The owner's own reminder, in minutes before the start; nil for none.
-    func setReminder(_ minutes: Int?, scope: EditScope) throws(InvitationError) {
+    func setReminder(_ minutes: Int?, scope: EventScope) async throws(InvitationError) {
         guard let id = event?.id else { return }
-        try invitationChange { () throws(StoreError) in
-            try app.store.setOwnReminder(id, minutes: minutes, scope: scope)
+        try await invitationChange { client throws(ClientError) in
+            try await client.setReminder(id, occurrence: scope.occurrence, minutes: minutes)
         }
     }
 
     /// Delete on an invitation: a decline, sent to the organiser.
-    func declineByDeleting(scope: EditScope) throws(InvitationError) {
+    func declineByDeleting(scope: EventScope) async throws(InvitationError) {
         guard let id = event?.id else { return }
-        try invitationChange { () throws(StoreError) in try app.store.declineByDeleting(id, scope: scope) }
+        try await invitationChange { client throws(ClientError) in
+            try await client.declineAndRemove(id, occurrence: scope.occurrence)
+        }
     }
 
     /// Takes a cancelled meeting out of the calendar.
-    func removeFromCalendar() throws(InvitationError) {
+    func removeFromCalendar() async throws(InvitationError) {
         guard let id = event?.id else { return }
-        try invitationChange { () throws(StoreError) in try app.store.removeCancelled(id) }
+        try await invitationChange { client throws(ClientError) in try await client.removeCancelled(id) }
     }
 
     /// Queues the owner's current answer again, for the reply that could not be sent.
-    func retryReply() throws(InvitationError) {
+    func retryReply() async throws(InvitationError) {
         guard let id = event?.id else { return }
-        try invitationChange { () throws(StoreError) in try app.store.retryEventReply(id) }
+        try await invitationChange { client throws(ClientError) in try await client.retryReply(id) }
     }
 
-    private func invitationChange(_ change: () throws(StoreError) -> Void) throws(InvitationError) {
-        do {
-            try change()
-        } catch {
-            throw InvitationError(error)
+    private func invitationChange(
+        _ change: @Sendable (EngineClient) async throws(ClientError) -> Void
+    ) async throws(InvitationError) {
+        if case .failure(let error) = await app.onEngineResult(change) { throw InvitationError(error) }
+        await reload()
+    }
+
+    /// Deletes the whole event or this occurrence; it is gone from the views at once. A meeting with
+    /// guests is cancelled: they are told.
+    func delete(scope: EventScope) async throws(ClientError) {
+        guard let id = event?.id else { return }
+        try await mutate { client throws(ClientError) in
+            do throws(ClientError) {
+                try await client.deleteEvent(id, occurrence: scope.occurrence)
+            } catch .engine(code: "has_guests", _, _) {
+                try await client.cancelMeeting(id, occurrence: scope.occurrence)
+            }
         }
-        reload()
     }
 
-    /// Queues the delete of the whole event or this occurrence; it is gone from the views at once.
-    func delete(scope: EditScope) throws(StoreError) {
+    /// Sends the owner's changes again, over the server's newer version; who they tell is told.
+    func applyAgain() async throws(ClientError) {
         guard let id = event?.id else { return }
-        try mutate { () throws(StoreError) in try app.store.deleteEvent(id, scope: scope) }
-    }
-
-    /// Sends the owner's change again, over the server's newer version.
-    func applyAgain() throws(StoreError) {
-        guard let id = event?.id else { return }
-        try mutate { () throws(StoreError) in try app.store.applyEventConflictAgain(id) }
+        try await mutate { client throws(ClientError) in
+            do throws(ClientError) {
+                try await client.resolve(id, keepMine: true)
+            } catch .engine(code: "has_guests", _, _) {
+                try await client.resolveMeeting(id)
+            }
+        }
     }
 
     /// Keeps the server's version and drops the owner's change.
-    func discard() throws(StoreError) {
+    func discard() async throws(ClientError) {
         guard let id = event?.id else { return }
-        try mutate { () throws(StoreError) in try app.store.discardEventConflict(id) }
+        try await mutate { client throws(ClientError) in try await client.resolve(id, keepMine: false) }
     }
 
     /// Gives up the change the server did not take: the server's version comes back (an event it
     /// never had goes).
-    func discardFailedChange() throws(StoreError) {
+    func discardFailedChange() async throws(ClientError) {
         guard let id = event?.id else { return }
-        try mutate { () throws(StoreError) in try EventRestore.discardFailedChange(id, in: app.store) }
+        try await mutate { client throws(ClientError) in try await client.discardFailedChange(id) }
     }
 
-    private func mutate(_ change: () throws(StoreError) -> Void) throws(StoreError) {
-        try change()
-        reload()
+    private func mutate(
+        _ change: @Sendable (EngineClient) async throws(ClientError) -> Void
+    ) async throws(ClientError) {
+        if case .failure(let error) = await app.onEngineResult(change) { throw error }
+        await reload()
     }
 
     var timeText: String {
-        guard let occurrence = event?.occurrence else { return "" }
-        return EventText.time(occurrence, in: phone)
+        guard let event else { return "" }
+        return EventText.time(event, in: phone)
     }
 
     /// The time in the event's own zone, when that zone's clock differs from the phone's at the time.
     var zoneNote: String? {
-        guard let occurrence = event?.occurrence else { return nil }
-        return EventText.zoneNote(occurrence, zones: series?.zones ?? [:], phone: phone)
+        guard let event, let zone = event.zone, let offset = event.zoneOffset else { return nil }
+        return EventText.zoneNote(start: event.start, end: event.end, zone: zone, offset: offset, phone: phone)
     }
 
-    /// The organiser's name (from their attendee line), else their address; nil when there is none.
+    /// The organiser's name, else their address; nil when there is none.
     var organizer: String? {
-        guard let details, let email = details.organizer else { return nil }
-        let line = details.attendees.first { $0.email.lowercased() == email.lowercased() }
-        let name = line?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? email : name
+        guard let address = organizerAddress else { return nil }
+        return address.name ?? address.email
     }
 
-    /// The organiser's address; nil when there is none.
-    var organizerAddress: Address? {
-        guard let details, let email = details.organizer else { return nil }
-        let line = details.attendees.first { $0.email.lowercased() == email.lowercased() }
-        return Self.address(email, name: line?.name)
+    /// The organiser's address, named from their attendee line when the organiser line has none.
+    var organizerAddress: MailAddress? {
+        guard let event, let organizer = event.organizer, !organizer.email.isEmpty else { return nil }
+        let line = event.attendees.first { $0.email.lowercased() == organizer.email.lowercased() }
+        return Self.address(organizer.email, name: organizer.name ?? line?.name)
     }
 
-    /// Who Email attendees writes to: the organiser and everyone invited, each once, but the account.
-    var emailRecipients: [Address] {
-        guard let details else { return [] }
-        let own = account?.email.lowercased()
-        var seen: Set<String> = own.map { [$0] } ?? []
-        var result: [Address] = []
+    /// Who Email attendees writes to: the organiser and everyone invited, each once, but the account's
+    /// own and extra addresses.
+    var emailPeople: [MailAddress] {
+        guard let event else { return [] }
+        var seen: Set<String> = account?.ownAddresses ?? []
+        var result: [MailAddress] = []
         if let organizer = organizerAddress, seen.insert(organizer.email.lowercased()).inserted {
             result.append(organizer)
         }
-        for attendee in details.attendees where seen.insert(attendee.email.lowercased()).inserted {
+        for attendee in event.attendees where seen.insert(attendee.email.lowercased()).inserted {
             result.append(Self.address(attendee.email, name: attendee.name))
         }
         return result
     }
 
     /// A person's card, opened over the account the event is in.
-    func person(_ address: Address) -> PersonRequest {
-        PersonRequest(address: address, account: event?.accountID)
+    func person(_ address: MailAddress) -> PersonRequest {
+        PersonRequest(address: address, account: event?.account)
     }
 
-    static func address(_ email: String, name: String?) -> Address {
+    static func address(_ email: String, name: String?) -> MailAddress {
         let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return Address(name: name.isEmpty ? nil : name, email: email)
+        return MailAddress(name: name.isEmpty ? nil : name, email: email)
     }
+
+    /// Email attendees: the organiser and everyone invited, those beyond what the details carry
+    /// too (read again with every guest), each once, but the account.
+    func everyoneToEmail() async -> [MailAddress] {
+        guard let event, event.attendeesMore > 0 else { return emailPeople }
+        let request = request
+        guard let whole = await app.onEngine({ client throws(ClientError) in
+            try await client.event(request.event, occurrence: request.occurrence, allAttendees: true)
+        }), let all = whole else { return emailPeople }
+        var seen: Set<String> = account?.ownAddresses ?? []
+        var result: [MailAddress] = []
+        if let organizer = organizerAddress, seen.insert(organizer.email.lowercased()).inserted {
+            result.append(organizer)
+        }
+        for attendee in all.attendees where seen.insert(attendee.email.lowercased()).inserted {
+            result.append(Self.address(attendee.email, name: attendee.name))
+        }
+        return result
+    }
+
+    /// How many guests there are beyond those listed.
+    var moreAttendees: Int { event?.attendeesMore ?? 0 }
 
     /// Everyone invited but the organiser, with their answers.
-    var attendees: [Attendee] {
-        guard let details else { return [] }
-        let organizer = details.organizer?.lowercased()
-        return details.attendees.filter { $0.email.lowercased() != organizer }
+    var attendees: [EventAttendee] {
+        guard let event else { return [] }
+        let organizer = event.organizer?.email.lowercased()
+        return event.attendees.filter { $0.email.lowercased() != organizer }
     }
 
     var reminderText: String {
-        guard let minutes = details?.reminder else { return L10n.string("None", locale: phone.locale ?? .current) }
+        guard let minutes = event?.reminder else { return L10n.string("None", locale: phone.locale ?? .current) }
         return EventText.reminder(minutes, locale: phone.locale ?? .current)
     }
 
     /// How the series repeats; nil for an event that does not.
     var repeatText: String? {
-        guard let series, series.rule != nil || !series.rdates.isEmpty else { return nil }
-        return EventText.repeats(series.rule, calendar: phone)
+        guard let event, event.series else { return nil }
+        return EventText.repeats(event.ruleParts, calendar: phone)
     }
 }

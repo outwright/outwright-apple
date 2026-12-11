@@ -1,0 +1,16 @@
+# Tests take their order from gates and waits, never from the clock: the wait helpers
+# (Sources/OutwrightClientFakes/Waiting.swift) hold the only clock a test may touch.
+included: [Tests]
+# The helpers' own tests time the helpers' limit, as the Go helper's tests do.
+excluded: [Tests/OutwrightClientTests/WaitingTests.swift]
+only_rules: [custom_rules]
+custom_rules:
+  no_test_clock:
+    name: "No clock in tests"
+    # A sleep (Task's, a thread's, a clock's), a deferred run, a real clock made or read, the time
+    # since now, a timer, or a time limit on a test. A test clock the test moves by hand starts
+    # from a real instant once, with a disable comment saying so.
+    regex: '\bTask\.sleep\b|\.sleep\((for|until):|\.delay\(|\basyncAfter\b|\bThread\.sleep\b|\busleep\(|\b(Continuous|Suspending)Clock(\(\)|\.now\b)|\bDate(\(\)|\.now)\.timeIntervalSince\b|\.timeIntervalSinceNow\b|\bTimer(\.scheduledTimer|\.publish|\()|\.timeLimit\('
+    match_kinds: [identifier, keyword]
+    message: "A test takes its order from a gate or a wait (waitUntil), never from the clock."
+    severity: error

@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightMIME
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// An event's details, under a band in its calendar's colour with Join for a meeting. Its text is
@@ -11,51 +10,33 @@ import SwiftUI
 /// and the people open their cards, and Email attendees writes to them all.
 struct EventDetailsView: View {
     let app: AppModel
-    @State private var model: EventDetailsModel
-    @State private var seriesAction: SeriesAction?
+    @State var model: EventDetailsModel
+    @State var seriesAction: SeriesAction?
     @State private var confirmsDelete = false
     @State private var actionFailed = false
     @State private var invitationFailure: InvitationError?
     @State private var confirmsDecline = false
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) var dismiss
+    @Environment(\.openURL) var openURL
+    /// The Mac window's detail pane: what empties the pane (the details are no sheet to dismiss
+    /// there), with Edit and Close in a bar of the pane's own rather than in the window's toolbar.
+    let closesPane: (() -> Void)?
 
-    init(app: AppModel, request: EventRequest) {
+    init(app: AppModel, request: EventRequest, closesPane: (() -> Void)? = nil) {
         self.app = app
+        self.closesPane = closesPane
         _model = State(initialValue: EventDetailsModel(app: app, request: request))
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let details = model.details {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            heading(details)
-                            content(details).padding(16)
-                        }
-                    }
-                } else {
-                    ContentUnavailableView {
-                        ModuleLabel("Event not found", systemImage: Icons.calendar)
-                    } description: {
-                        Text(ui: "It is no longer in the calendar.")
-                    }
-                }
-            }
-            .background(Theme.background)
-            .task { await model.observe() }
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { toolbar }
-        }
+        framed
         .seriesScopeDialog($seriesAction, occurrence: model.occurrenceScope) { action, scope in
             switch action {
             case .edit: edit(scope)
             case .delete: delete(scope)
             }
         }
+        .closesForQuit($confirmsDecline)
         .confirmationDialog(
             Text(ui: "Delete this invitation?"), isPresented: $confirmsDecline, titleVisibility: .visible
         ) {
@@ -74,6 +55,7 @@ struct EventDetailsView: View {
         } message: {
             Text(ui: "The meeting is declined, and the organiser is told.")
         }
+        .closesForQuit($confirmsDelete)
         .confirmationDialog(Text(ui: "Delete this event?"), isPresented: $confirmsDelete, titleVisibility: .visible) {
             Button(role: .destructive) { delete(.event) } label: { Text(ui: "Delete event") }
                 .accessibilityIdentifier("event.confirmDelete")
@@ -84,30 +66,60 @@ struct EventDetailsView: View {
     }
 
     /// Opens the editor once these details have closed: this occurrence, or the event (the series).
-    private func edit(_ scope: EditScope) {
+    var details: some View {
+        Group {
+            if let event = model.event {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        heading(event)
+                        content(event).padding(16)
+                    }
+                }
+            } else if model.loaded {
+                ContentUnavailableView {
+                    ModuleLabel("Event not found", systemImage: Icons.calendar)
+                } description: {
+                    Text(ui: "It is no longer in the calendar.")
+                }
+            } else {
+                // Until the first read: the task below runs on a view, never on none.
+                Color.clear
+            }
+        }
+        .background(Theme.background)
+        // Read once the engine answers (a reminder's tap at a cold launch), again after the
+        // background and for each `calendar` broadcast: a sync's change shows.
+        .task(id: app.calendarReads) {
+            if app.calendarReads.ready { await model.reload() }
+        }
+    }
+
+    func edit(_ scope: EventScope) {
         guard let event = model.event else { return }
-        app.edit(EventRequest(event: event.id, occurrence: event.occurrence.recurrenceID), scope: scope)
+        app.edit(event.request, scope: scope)
     }
 
-    private func delete(_ scope: EditScope) {
-        attempt {
-            try model.delete(scope: scope)
-            dismiss()
+    private func delete(_ scope: EventScope) {
+        attempt { () async throws(ClientError) in
+            try await model.delete(scope: scope)
+            close()
         }
     }
 
-    private func attempt(_ change: () throws -> Void) {
-        do {
-            try change()
-            actionFailed = false
-        } catch {
-            actionFailed = true
+    private func attempt(_ change: @escaping () async throws(ClientError) -> Void) {
+        Task {
+            do throws(ClientError) {
+                try await change()
+                actionFailed = false
+            } catch {
+                actionFailed = true
+            }
         }
     }
 
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+    @ToolbarContentBuilder var toolbar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
-            Button { dismiss() } label: { Image(systemName: Icons.close) }
+            Button { close() } label: { Image(systemName: Icons.close) }
                 .accessibilityLabel(Text(ui: "Close"))
                 .accessibilityIdentifier("event.close")
         }
@@ -123,10 +135,10 @@ struct EventDetailsView: View {
         }
     }
 
-    private func content(_ details: EventDetails) -> some View {
+    private func content(_ details: CalendarEventRow) -> some View {
         VStack(alignment: .leading, spacing: 20) {
             banners
-            if model.conflict != nil { conflictBanner }
+            if model.conflictChanges > 0 { conflictBanner }
             if model.canAnswer { rsvp }
             row(Icons.time) {
                 Text(verbatim: model.timeText)
@@ -171,12 +183,14 @@ struct EventDetailsView: View {
             ProblemBanner(text: InvitationCard.message(invitationFailure))
         }
         if model.replyFailed {
-            FailedReplyBanner { answering { () throws(InvitationError) in try model.retryReply() } }
-        } else if model.changeFailed && model.conflict == nil {
+            FailedReplyBanner { answering { () async throws(InvitationError) in try await model.retryReply() } }
+        } else if model.changeFailed && model.conflictChanges == 0 {
             // The change the server did not take, and giving it up for the server's version.
             HStack(spacing: 0) {
                 ProblemBanner(text: L10n.string("Could not be saved"))
-                Button(role: .destructive) { attempt { try model.discardFailedChange() } } label: {
+                Button(role: .destructive) {
+                    attempt { () async throws(ClientError) in try await model.discardFailedChange() }
+                } label: {
                     Text(ui: "Discard")
                 }
                 .buttonStyle(.bordered)
@@ -192,30 +206,31 @@ struct EventDetailsView: View {
         return ConflictBanner(
             title: count > 1 ? "Your \(count) changes were not saved" : "Your change was not saved",
             message: count > 1 ? Self.conflictsMessage : Self.conflictMessage,
-            primary: ("Apply again", { attempt { try model.applyAgain() } }),
-            secondary: ("Discard", { attempt { try model.discard() } }))
+            primary: ("Apply again", { attempt { () async throws(ClientError) in try await model.applyAgain() } }),
+            secondary: ("Discard", { attempt { () async throws(ClientError) in try await model.discard() } }))
     }
 
     /// The band at the top, in the calendar's colour: the title, the calendar and its account, the
     /// event's state and Join for a meeting.
-    private func heading(_ details: EventDetails) -> some View {
-        let color = Color(calendar: model.calendar?.color ?? 0x8A8F98)
+    private func heading(_ details: CalendarEventRow) -> some View {
+        let color = Color(calendar: model.calendar?.colorValue ?? 0x8A8F98)
+        let account = model.account.map { $0.name.isEmpty ? $0.address : $0.name }
         return VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: details.title.isEmpty ? L10n.string("(No title)") : details.title)
+            Text(verbatim: details.shownTitle)
                 .font(.title2.bold())
-                .strikethrough(details.status == .cancelled)
+                .strikethrough(details.isCancelled)
                 .accessibilityIdentifier("event.title")
             HStack(spacing: 8) {
                 Circle().fill(color).frame(width: 10, height: 10)
-                Text(verbatim: [model.calendar?.name, model.account?.displayName].compactMap { $0 }
+                Text(verbatim: [model.calendar?.name, account].compactMap { $0 }
                     .joined(separator: " · "))
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
             }
-            if model.event?.isTentative == true {
+            if details.isTentative {
                 Text(ui: "Tentative").font(.subheadline).foregroundStyle(Theme.secondaryText)
             }
-            if details.status == .cancelled {
+            if details.isCancelled {
                 Text(ui: "Cancelled").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.delete)
             }
             if details.isPrivate {
@@ -234,20 +249,22 @@ struct EventDetailsView: View {
 // MARK: The parts of the details
 
 extension EventDetailsView {
-    private func decline(_ scope: EditScope) {
+    private func decline(_ scope: EventScope) {
         answering {
-            () throws(InvitationError) in
-            try model.declineByDeleting(scope: scope)
-            dismiss()
+            () async throws(InvitationError) in
+            try await model.declineByDeleting(scope: scope)
+            close()
         }
     }
 
-    private func answering(_ change: () throws(InvitationError) -> Void) {
-        do {
-            try change()
-            invitationFailure = nil
-        } catch {
-            invitationFailure = error
+    private func answering(_ change: @escaping () async throws(InvitationError) -> Void) {
+        Task {
+            do throws(InvitationError) {
+                try await change()
+                invitationFailure = nil
+            } catch {
+                invitationFailure = error
+            }
         }
     }
 
@@ -257,8 +274,8 @@ extension EventDetailsView {
             response: model.response, occurrence: model.occurrenceScope, canWithholdReply: model.canWithholdReply,
             canComment: model.canComment
         ) { response, sends, scope, comment in
-            answering { () throws(InvitationError) in
-                try model.answer(response, sendReply: sends, scope: scope, comment: comment)
+            answering { () async throws(InvitationError) in
+                try await model.answer(response, sendReply: sends, scope: scope, comment: comment)
             }
         }
     }
@@ -286,9 +303,9 @@ extension EventDetailsView {
             .accessibilityIdentifier("event.decline")
         } else if model.canRemoveCancelled {
             Button(role: .destructive) {
-                answering { () throws(InvitationError) in
-                    try model.removeFromCalendar()
-                    dismiss()
+                answering { () async throws(InvitationError) in
+                    try await model.removeFromCalendar()
+                    close()
                 }
             } label: {
                 Text(ui: "Remove from calendar").frame(maxWidth: .infinity, minHeight: 44)
@@ -299,13 +316,13 @@ extension EventDetailsView {
     }
 
     /// The owner's own reminder on an invitation, for the whole event.
-    private func reminderPicker(_ details: EventDetails) -> some View {
+    private func reminderPicker(_ details: CalendarEventRow) -> some View {
         let current = details.reminder
         let choices = EventEditorView.reminders.contains(current)
             ? EventEditorView.reminders : EventEditorView.reminders + [current]
         let locale = model.phone.locale ?? .current
         return Picker(selection: Binding(get: { current }, set: { minutes in
-            answering { () throws(InvitationError) in try model.setReminder(minutes, scope: .event) }
+            answering { () async throws(InvitationError) in try await model.setReminder(minutes, scope: .event) }
         })) {
             ForEach(choices, id: \.self) { minutes in
                 Text(verbatim: minutes.map { EventText.reminder($0, locale: locale) }
@@ -320,62 +337,33 @@ extension EventDetailsView {
         .accessibilityIdentifier("event.reminder")
     }
 
-    /// The place: a button to Maps, or plain text when it holds a link.
-    @ViewBuilder private func place(_ text: String) -> some View {
-        row(Icons.place) {
-            if let maps = EventLinks.maps(for: text) {
-                Button { openURL(maps) } label: {
-                    Text(verbatim: text).multilineTextAlignment(.leading).foregroundStyle(Theme.accent)
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint(Text(ui: "Opens in Maps"))
-                .accessibilityIdentifier("event.place")
-            } else {
-                Text(verbatim: text).textSelection(.enabled)
-            }
-        }
-    }
-
-    /// The links but the meeting's, behind More links: each shows its whole address.
-    private var links: some View {
-        row(Icons.link) {
-            DisclosureGroup {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(model.otherLinks, id: \.self) { url in
-                        Button { openURL(url) } label: {
-                            Text(verbatim: url.absoluteString).lineLimit(2).multilineTextAlignment(.leading)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Theme.accent)
-                    }
-                }
-                .padding(.top, 6)
-            } label: {
-                Text(ui: "More links")
-            }
-            .tint(Theme.secondaryText)
-            .accessibilityIdentifier("event.moreLinks")
-        }
-    }
-
     private var attendees: some View {
         row(Icons.attendees) {
             Text(ui: "People").font(.subheadline).foregroundStyle(Theme.secondaryText)
             ForEach(Array(model.attendees.enumerated()), id: \.offset) { _, attendee in
+                let response = InvitationCardModel.response(attendee.response) ?? .needsAction
                 personButton(EventDetailsModel.address(attendee.email, name: attendee.name)) {
                     HStack(spacing: 8) {
-                        Image(systemName: Icons.response(attendee.response))
-                            .foregroundStyle(Self.color(attendee.response))
-                            .accessibilityLabel(Text(ui: Self.response(attendee.response)))
-                        Text(verbatim: attendee.name.isEmpty ? attendee.email : attendee.name).lineLimit(1)
+                        Image(systemName: Icons.response(response))
+                            .foregroundStyle(Self.color(response))
+                            .accessibilityLabel(Text(ui: Self.response(response)))
+                        Text(verbatim: attendee.name ?? attendee.email).lineLimit(1)
                     }
                 }
             }
-            if !model.emailRecipients.isEmpty {
+            if model.moreAttendees > 0 {
+                Text(String(localized: "\(model.moreAttendees) more guests", bundle: .module))
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("event.moreAttendees")
+            }
+            if !model.emailPeople.isEmpty {
                 Button {
-                    app.pendingCompose = ComposeRequest(
-                        kind: .people(model.emailRecipients, subject: model.details?.title ?? ""))
-                    dismiss()
+                    // Every guest, those not listed too.
+                    Task {
+                        let people = await model.everyoneToEmail()
+                        app.pendingCompose = ComposeRequest(kind: .people(people, subject: model.event?.title ?? ""))
+                        close()
+                    }
                 } label: {
                     Label { Text(ui: "Email attendees") } icon: { Image(systemName: Icons.emailPeople) }
                 }
@@ -388,10 +376,10 @@ extension EventDetailsView {
     }
 
     /// A person's line: their card opens once the details have closed.
-    private func personButton(_ address: Address, @ViewBuilder label: () -> some View) -> some View {
+    private func personButton(_ address: MailAddress, @ViewBuilder label: () -> some View) -> some View {
         Button {
             app.pendingPerson = model.person(address)
-            dismiss()
+            close()
         } label: {
             label().contentShape(Rectangle())
         }
