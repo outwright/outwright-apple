@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// The account's calendar: on or off, and an address found outside the domain to say yes or no to. The
@@ -12,24 +12,25 @@ extension AccountSettingsView {
         Section {
             Toggle(isOn: calendarOn) { Text(ui: "Sync calendar") }
                 .accessibilityIdentifier("account.calendarOn")
-            if !stored.calDAVOff {
+            if stored?.calendars.isOff == false {
                 foundAddress
             }
         } header: {
             Text(ui: "Calendar")
         } footer: {
             if calendarsNotSaved {
-                Text(ui: "The change couldn't be saved on this phone.").foregroundStyle(Theme.delete)
+                Text(uiNamingDevice: "The change couldn't be saved on this phone.").foregroundStyle(Theme.delete)
             } else {
-                Text(ui: "Off, this account's calendar stays on the server but not on this phone.")
+                Text(uiNamingDevice: "Off, this account's calendar stays on the server but not on this phone.")
             }
         }
+        .closesForQuit($isConfirmingCalDAVOff)
         .confirmationDialog(
             Text(ui: "\(unsentEvents) event changes that haven't reached the server will be lost."),
             isPresented: $isConfirmingCalDAVOff, titleVisibility: .visible
         ) {
             Button(role: .destructive) {
-                turnCalendar(on: false)
+                switchCalendar(on: false, confirmed: true)
             } label: {
                 Text(ui: "Turn off the calendar")
             }
@@ -41,25 +42,16 @@ extension AccountSettingsView {
 
     /// An address found outside the domain, to say yes or no to.
     @ViewBuilder private var foundAddress: some View {
-        if let parked = stored.calDAVUnconfirmed {
+        if let parked = stored?.calendars.waiting {
             Text(ui: "The calendar is at \(Self.host(of: parked)), not at \(ownDomain).")
             Button {
-                do {
-                    try app.confirmCalDAV(account.id)
-                    Task { await app.refreshCalendars(account.id) }
-                } catch {
-                    calendarsNotSaved = true
-                }
+                answerCalendarAddress(yes: true)
             } label: {
                 Text(ui: "Allow")
             }
             .accessibilityIdentifier("account.confirmCalDAV")
             Button(role: .destructive) {
-                do {
-                    try app.declineCalDAV(account.id)
-                } catch {
-                    calendarsNotSaved = true
-                }
+                answerCalendarAddress(yes: false)
             } label: {
                 Text(ui: "Don't use")
             }
@@ -74,33 +66,34 @@ extension AccountSettingsView {
 
     /// The domain of the account's address.
     var ownDomain: String {
-        AddAccountModel.domain(of: account.email) ?? account.email
+        AddAccountModel.domain(of: account.address) ?? account.address
+    }
+
+    /// The owner's yes (used from the next sync, which follows at once) or no to the address found
+    /// outside the domain.
+    private func answerCalendarAddress(yes: Bool) {
+        Task {
+            let kept = await app.settings.answerFoundDAVAddress(.calendars, yes: yes, for: account.id)
+            if !kept { calendarsNotSaved = true }
+        }
     }
 
     /// The switch: off with unsent event changes asks first.
     private var calendarOn: Binding<Bool> {
-        Binding { !stored.calDAVOff } set: { isOn in
-            let count = isOn ? 0 : app.unsentEventChanges(of: account.id)
-            guard count == 0 else {
-                unsentEvents = count
-                isConfirmingCalDAVOff = true
-                return
-            }
-            turnCalendar(on: isOn)
-        }
+        Binding { stored?.calendars.isOff == false } set: { isOn in switchCalendar(on: isOn) }
     }
 
-    /// Turns the calendar on (synced at once, its address looked for when it has none) or off.
-    func turnCalendar(on isOn: Bool) {
+    /// Turns the calendar on (synced at once, its address looked for when it has none) or off;
+    /// `confirmed` is the owner's yes to losing unsent changes.
+    func switchCalendar(on isOn: Bool, confirmed: Bool = false) {
         Task {
-            do throws(AccountSettingsError) {
-                try await app.setCalendarOn(isOn, for: account.id)
-                calendarsNotSaved = false
-            } catch {
-                calendarsNotSaved = true
-                return
+            switch await app.settings.switchDAV(.calendars, on: isOn, for: account.id, confirmed: confirmed) {
+            case .done: calendarsNotSaved = false
+            case .asks(let unsent):
+                unsentEvents = unsent
+                isConfirmingCalDAVOff = true
+            case .notSaved: calendarsNotSaved = true
             }
-            if isOn { await app.refreshCalendars(account.id) }
         }
     }
 }

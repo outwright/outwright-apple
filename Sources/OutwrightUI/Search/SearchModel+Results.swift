@@ -2,68 +2,155 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightMIME
-import OutwrightModel
-import OutwrightStore
-import OutwrightSync
+import OutwrightClient
 
-/// What one query found on the phone, before the chip picks from it.
+/// What one query found, before the chip picks from it.
 struct SearchFound {
     var people: [SearchPerson] = []
-    var events: [CalendarEvent] = []
-    var messages: [MessageRow] = []
+    var events: [CalendarEventRow] = []
+    var messages: [MailRow] = []
     var files: [FileHit] = []
     var suggestions: [String] = []
 }
 
-/// What the store holds for one query, read off the main actor.
-struct SearchLocal: Sendable {
-    /// The mail matching, as the filter admits it.
-    var messages: [MessageRow] = []
-    /// The mail matching whatever the filter (files are not filtered); nil when no filter is on.
-    var unfiltered: [MessageRow]?
-    var contacts: [SearchPerson] = []
-    var events: [CalendarEvent] = []
-    var suggestions: [String] = []
-}
-
 extension SearchModel {
-    /// Asks the servers once per query; what they bring in joins the results and goes when search
-    /// closes. After search has closed nothing more is asked.
-    func ask(_ query: ServerQuery) async {
-        guard !isClosed else { return }
-        guard let searchServer, serverHits[query] == nil, !query.searchesNothing else {
+    /// The accounts still being asked in the search on the servers under way, by name.
+    public var stillSearching: [String] { accountNames(searchingAccounts.filter { !doneAccounts.contains($0) }) }
+    /// The accounts that ran out of time in the last search on the servers, by name: what they
+    /// found by then is shown.
+    public var didNotFinish: [String] { accountNames(timedOutAccounts) }
+    /// The accounts whose servers could not be searched in the last search on the servers, by name.
+    public var couldNotSearch: [String] { accountNames(failedAccounts) }
+
+    /// The names of the accounts `ids` name, in that order: an account's own name, else its address.
+    private func accountNames(_ ids: [String]) -> [String] {
+        ids.compactMap { id in
+            app.engineAccounts.first { $0.id == id }.map { $0.name.isEmpty ? $0.address : $0.name }
+        }
+    }
+
+    /// Asks the servers once per search for mail not held that it finds, which the engine then
+    /// holds until search closes; after search has closed nothing more is asked, and what an
+    /// answer then brings in is let go at once.
+    func ask(_ asks: [MailSearchAsk]) async {
+        let fresh = asks.filter { !asked.contains($0) }
+        guard !isClosed, !fresh.isEmpty else {
             schedule(after: .zero)
             await resultsSettled()
             return
         }
         isAskingServers = true
-        let found = await searchServer(query)
+        timedOutAccounts = []
+        failedAccounts = []
+        for search in fresh {
+            asked.insert(search)
+            askRound &+= 1
+            let round = askRound
+            // Which accounts are asked is the engine's to say; each account's finds show as it
+            // answers, the slower accounts still asked.
+            let told: @Sendable (SearchServerProgress) -> Void = { [weak self] news in
+                Task { @MainActor in self?.serversTold(news, round: round) }
+            }
+            let answer = await app.onEngineResult { client throws(ClientError) in
+                try await client.search(search, limit: 1, server: true, progress: told)
+            }
+            let page = try? answer.get()
+            // Failed on the engine: no account was searched, and each is named. A search cancelled
+            // or an engine suspended searched nothing, and names none.
+            if case .failure(let error) = answer, engineFailed(error) {
+                for id in (searchingAccounts.isEmpty ? app.engineAccounts.map(\.id) : searchingAccounts)
+                where !failedAccounts.contains(id) && !doneAccounts.contains(id) {
+                    failedAccounts.append(id)
+                }
+            }
+            searchingAccounts = []
+            doneAccounts = []
+            broughtIn.formUnion(page?.broughtIn ?? [])
+            for id in page?.timedOut ?? [] where !timedOutAccounts.contains(id) {
+                timedOutAccounts.append(id)
+            }
+            for id in page?.failed ?? [] where !failedAccounts.contains(id) {
+                failedAccounts.append(id)
+            }
+            // Not answered, or not by every account: the next submit asks again.
+            if page == nil || !(page?.failed ?? []).isEmpty || !(page?.timedOut ?? []).isEmpty {
+                asked.remove(search)
+            }
+        }
         isAskingServers = false
-        serverHits[query] = found
-        broughtIn.formUnion(found)
-        if isClosed {
-            removeBroughtIn()
+        guard !isClosed else {
+            forgetBroughtIn()
             return
         }
         schedule(after: .zero)
         await resultsSettled()
     }
 
-    /// Queues `query` behind any ask under way, so one query is asked once and one at a time.
-    func enqueueAsk(_ query: ServerQuery) {
-        let previous = asking
-        asking = Task { [weak self] in
-            await previous?.value
-            await self?.ask(query)
+    /// Whether a search on the servers ended by the engine failing it, not by being cancelled or by
+    /// an engine that is only suspended or starting.
+    private func engineFailed(_ error: ClientError) -> Bool {
+        if Task.isCancelled || app.engineAnswersLater(error) { return false }
+        if case .engine(code: "cancelled", _, _) = error { return false }
+        return true
+    }
+
+    /// What the servers' search of `round` told: the accounts it asks, or one account done with
+    /// it, no longer being asked, whose finds are held now, so the list is redone to show them;
+    /// after search has closed they go at once.
+    private func serversTold(_ news: SearchServerProgress, round: Int) {
+        switch news {
+        case let .asking(accounts):
+            if round == askRound, isAskingServers { searchingAccounts = accounts }
+        case let .done(done):
+            if round == askRound, isAskingServers { doneAccounts.insert(done.account) }
+            accountAnswered(done)
         }
     }
 
-    /// What the servers are asked for what is shown now.
-    var serverQuery: ServerQuery {
+    /// What an account brought in is held now, so the list is redone to show it; after search
+    /// has closed that goes at once.
+    private func accountAnswered(_ done: SearchAccountDone) {
+        let ids = done.broughtIn
+        guard !ids.isEmpty else { return }
+        broughtIn.formUnion(ids)
+        guard !isClosed else {
+            forgetBroughtIn()
+            return
+        }
+        schedule(after: .zero)
+    }
+
+    /// The mail the servers brought in goes again, unless it was opened (the engine keeps one
+    /// with a change waiting for the server), so it does not linger in folder lists.
+    func forgetBroughtIn() {
+        let ids = broughtIn.sorted()
+        broughtIn = []
+        guard !ids.isEmpty else { return }
+        let previous = forgetting
+        forgetting = Task { [app] in
+            await previous?.value
+            await app.onEngine { client throws(ClientError) in try await client.forgetFound(ids) }
+        }
+    }
+
+    /// Queues `asks` behind any ask under way, so one search is asked once and one at a time.
+    func enqueueAsk(_ asks: [MailSearchAsk]) {
+        let previous = asking
+        asking = Task { [weak self] in
+            await previous?.value
+            await self?.ask(asks)
+        }
+    }
+
+    /// What the servers are asked for what is shown now: the words, or a person's mail by all of
+    /// their addresses; nothing for neither.
+    var serverAsks: [MailSearchAsk] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let token else { return ServerQuery(text: text, before: filter.olderThan) }
-        return ServerQuery(text: text, people: Set(token.emails), direction: direction, before: filter.olderThan)
+        let age = SearchFilters(olderThan: filter.olderThan)
+        guard let token else {
+            return text.isEmpty && age.olderThan == nil ? [] : [Self.ask(text, filter: age)]
+        }
+        return [personAsk(token, text, filter: age)]
     }
 
     /// The person, their direction or the age changed: the list is redone and, for a person or
@@ -71,7 +158,7 @@ extension SearchModel {
     func changedAsking() {
         schedule(after: .zero)
         guard token != nil || filter.olderThan != nil else { return }
-        enqueueAsk(serverQuery)
+        enqueueAsk(serverAsks)
     }
 
     func schedule(after delay: Duration) {
@@ -83,6 +170,7 @@ extension SearchModel {
                 try? await Task.sleep(for: delay)
             }
             guard !Task.isCancelled else { return }
+            self?.rerunWaits = false
             await self?.update(wanted)
         }
     }
@@ -95,119 +183,128 @@ extension SearchModel {
         }
         guard !text.isEmpty else {
             allResults = []
+            readFailed = false
             return
         }
-        let (store, chip, filter, instant) = (store, chip, filter, now())
-        let local = await Task.detached {
-            Self.readLocal(store, text, chip: chip, filter: filter, now: instant)
-        }.value
-        guard wanted == generation, !Task.isCancelled else { return }
-        var found = SearchFound()
-        found.messages = withServerHits(local.messages, filter: filter) { _ in true }
-        if chip == .all || chip == .people {
-            found.people = persons(text, contacts: local.contacts, senders: chip == .people ? found.messages : [])
-        }
-        found.events = local.events
-        found.suggestions = local.suggestions
+        let (chip, filter) = (chip, filter)
+        guard let read = await found(text, chip: chip, filter: filter, wanted: wanted) else { return }
+        var found = read.0
+        let broke = read.1
         // Mail first, files as soon as they are read.
         allResults = compose(found)
+        readFailed = broke
         guard chip == .all || chip == .files else { return }
-        let all = local.unfiltered.map { withServerHits($0, filter: SearchFilter()) { _ in true } } ?? found.messages
-        guard let files = await files(of: all, wanted) else { return }
-        found.files = files
+        let files = await files(Self.ask(text, filter: SearchFilters(olderThan: filter.olderThan)))
+        guard wanted == generation, !Task.isCancelled else { return }
+        found.files = files ?? []
         allResults = compose(found)
+        readFailed = broke || files == nil
+    }
+
+    /// What `text` finds under `chip` before files (mail, people, events, suggestions), and whether a
+    /// read of it failed; nil when a newer search took over.
+    private func found(
+        _ text: String, chip: SearchChip, filter: SearchFilters, wanted: Int
+    ) async -> (SearchFound, Bool)? {
+        var found = SearchFound()
+        let messages = await mail(Self.ask(text, filter: filter))
+        var broke = messages == nil
+        found.messages = messages ?? []
+        guard wanted == generation, !Task.isCancelled else { return nil }
+        if chip == .all || chip == .people {
+            let (matched, contacts) = await peopleFound(text)
+            if contacts == nil { broke = true }
+            guard wanted == generation, !Task.isCancelled else { return nil }
+            found.people = persons(matched, contacts: contacts ?? [], senders: chip == .people ? found.messages : [])
+        }
+        if chip == .all || chip == .events {
+            // Under All one more than shown, to know whether there is more.
+            let events = await events(text, limit: chip == .all ? Self.allLimit + 1 : Self.peopleLimit)
+            if events == nil { broke = true }
+            found.events = events ?? []
+        }
+        if chip == .all {
+            found.suggestions = await suggestions(text, limit: Self.allLimit + 1)
+        }
+        guard wanted == generation, !Task.isCancelled else { return nil }
+        return (found, broke)
+    }
+
+    /// The people known that `text` matches, and the contacts the engine finds for it (nil when its
+    /// search failed).
+    private func peopleFound(_ text: String) async -> (known: [Address], contacts: [SearchPerson]?) {
+        let contacts = await searched { client throws(ClientError) in
+            try await client.searchContacts(text, limit: Self.peopleLimit)
+        }
+        // The people known are looked through off the main actor: there may be many.
+        let known = people
+        let matched = await Task.detached {
+            known.filter { PeopleIndex.matches(name: $0.name, email: $0.email, text) }
+        }.value
+        return (matched, contacts?.map(SearchPerson.init(contact:)))
     }
 
     /// The person's mail (From or To), narrowed by the words and the filter: all of it under All
     /// and Mail, the person under People, its files (whatever the filter) under Files.
     private func updatePerson(_ person: SearchPerson, _ text: String, _ wanted: Int) async {
-        let (store, emails, direction, filter) = (store, Set(person.emails), direction, filter)
-        let (filtered, unfiltered) = await Task.detached { () -> ([MessageRow], [MessageRow]?) in
-            func read(_ narrowing: SearchFilter) -> [MessageRow] {
-                (try? store.messages(
-                    involving: emails, direction: direction, matching: text, filter: narrowing,
-                    limit: SearchModel.localLimit)) ?? []
-            }
-            return (read(filter), filter == SearchFilter() ? nil : read(SearchFilter()))
-        }.value
-        guard wanted == generation, !Task.isCancelled else { return }
-        // The servers match addresses as substrings (bo@ in jbo@): their hits are checked as the
-        // phone's own query checks.
-        let isTheirs = { (row: MessageRow) -> Bool in
-            switch direction {
-            case .from: emails.contains(row.from.email.lowercased())
-            case .to: (row.to + row.cc).contains { emails.contains($0.email.lowercased()) }
-            }
-        }
         switch chip {
         case .all, .mail:
-            allResults = withServerHits(filtered, filter: filter, admitting: isTheirs).map(SearchResult.message)
+            let found = await mail(personAsk(person, text, filter: filter))
+            guard wanted == generation, !Task.isCancelled else { return }
+            allResults = (found ?? []).map(SearchResult.message)
+            readFailed = found == nil
         case .people:
             allResults = [.person(person)]
+            readFailed = false
         case .events:
             allResults = []
+            readFailed = false
         case .files:
             allResults = []
-            let all = withServerHits(unfiltered ?? filtered, filter: SearchFilter(), admitting: isTheirs)
-            guard let files = await files(of: all, wanted) else { return }
-            allResults = files.map(SearchResult.file)
+            let files = await files(personAsk(person, text, filter: SearchFilters(olderThan: filter.olderThan)))
+            guard wanted == generation, !Task.isCancelled else { return }
+            allResults = (files ?? []).map(SearchResult.file)
+            readFailed = files == nil
         }
     }
 
-    /// The files of `rows`, read off the main actor; nil when a newer query or chip took over.
-    private func files(of rows: [MessageRow], _ wanted: Int) async -> [FileHit]? {
-        let attached = rows.filter(\.hasAttachment)
-        guard !attached.isEmpty else { return nil }
-        let (scan, store) = (scanFiles, store)
-        let files = await Task.detached { await scan(store, attached) }.value
-        guard wanted == generation, !Task.isCancelled else { return nil }
-        return files
+    /// The search of a person's mail by all of their addresses, in the direction chosen, with the
+    /// words and the filter.
+    func personAsk(_ person: SearchPerson, _ text: String, filter: SearchFilters) -> MailSearchAsk {
+        var ask = Self.ask(text, filter: filter)
+        ask.people = Array(person.emails.prefix(Self.personAddresses))
+        ask.direction = direction == .from ? .from : .to
+        return ask
     }
 
-    /// The store's part of a query: mail, contacts, events and suggestions (it reads the database:
-    /// run it off the main actor).
-    nonisolated static func readLocal(
-        _ store: MailStore, _ text: String, chip: SearchChip, filter: SearchFilter, now: Date
-    ) -> SearchLocal {
-        var local = SearchLocal()
-        local.messages = (try? store.search(text, filter: filter, limit: localLimit)) ?? []
-        if filter != SearchFilter(), chip == .all || chip == .files {
-            local.unfiltered = (try? store.search(text, filter: SearchFilter(), limit: localLimit)) ?? []
-        }
-        if chip == .all || chip == .people {
-            local.contacts = ((try? store.searchContacts(text, limit: peopleLimit)) ?? [])
-                .map(SearchPerson.init(contact:))
-        }
-        if chip == .all {
-            // One more than shown, to know whether there is more.
-            local.events = (try? store.searchEvents(text, now: now, limit: allLimit + 1)) ?? []
-            local.suggestions = suggestions(text, in: store, limit: allLimit + 1)
-        }
-        if chip == .events {
-            local.events = (try? store.searchEvents(text, now: now, limit: peopleLimit)) ?? []
-        }
-        return local
-    }
-
-    /// `local` with what the servers brought in for what is shown now, as `filter` and `admitting`
-    /// let it through; newest first.
-    private func withServerHits(
-        _ local: [MessageRow], filter: SearchFilter, admitting: (MessageRow) -> Bool
-    ) -> [MessageRow] {
-        var messages = local
-        var seen = Set(messages.map(\.id))
-        for id in serverHits[serverQuery] ?? [] where !seen.contains(id) {
-            if let row = try? store.message(id), Self.admits(row, filter), admitting(row) {
-                messages.append(row)
-                seen.insert(id)
+    /// The mail the search finds, newest first, up to `localLimit` and at most `maxPages` pages; nil
+    /// when the engine could not be searched.
+    private func mail(_ ask: MailSearchAsk) async -> [MailRow]? {
+        let found = await searched { client throws(ClientError) -> [MailRow] in
+            var page = try await client.search(ask, limit: 100)
+            var all = page.rows
+            var pages = 1
+            while all.count < Self.localLimit, pages < Self.maxPages, let cursor = page.next {
+                page = try await client.search(ask, cursor: cursor)
+                all += page.rows
+                pages += 1
             }
+            return all
         }
-        return messages.sorted { $0.date > $1.date }
+        return found.map { Array($0.prefix(Self.localLimit)) }
     }
 
-    private static func admits(_ row: MessageRow, _ filter: SearchFilter) -> Bool {
-        !(filter.unread && row.isRead) && !(filter.flagged && !row.isFlagged)
-            && !(filter.attachments && !row.hasAttachment) && filter.olderThan.map { row.date < $0 } ?? true
+    /// The files of the mail the search finds whose bodies are held; nil when they could not be read.
+    private func files(_ ask: MailSearchAsk) async -> [FileHit]? {
+        let found = await searched { client throws(ClientError) in try await client.files(ask) }
+        return found?.map(FileHit.init)
+    }
+
+    /// The search for typed words and a filter: the words go as they were typed, searched as words.
+    nonisolated static func ask(_ text: String, filter: SearchFilters) -> MailSearchAsk {
+        MailSearchAsk(
+            text: text, unread: filter.unread ? true : nil, flagged: filter.flagged ? true : nil,
+            attachment: filter.attachments ? true : nil, before: filter.olderThan)
     }
 
     private func compose(_ found: SearchFound) -> [SearchResult] {
@@ -234,9 +331,16 @@ extension SearchModel {
         }
     }
 
+    /// The events whose text holds the words, from the engine (`calendar.search`); nil when they
+    /// could not be read.
+    private func events(_ text: String, limit: Int) async -> [CalendarEventRow]? {
+        await searched { client throws(ClientError) in try await client.searchEvents(text, limit: limit) }
+    }
+
     /// The contacts that matched, then people mail was exchanged with whose name or address matches,
     /// then (under People) the senders of the mail found; one row per person, never the owner.
-    private func persons(_ text: String, contacts: [SearchPerson], senders: [MessageRow]) -> [SearchPerson] {
+    private func persons(_ matched: [Address], contacts: [SearchPerson], senders: [MailRow]) -> [SearchPerson] {
+        let ownAddresses = ownAddresses
         var seen = Set(contacts.flatMap(\.emails)).union(ownAddresses)
         // The owner's own card is no one to find; a person in two address books is one row.
         var known = Set<String>()
@@ -246,7 +350,7 @@ extension SearchModel {
             known.formUnion(person.emails)
             found.append(person)
         }
-        let others = people.filter { PeopleIndex.matches($0, text) } + senders.map(\.from)
+        let others = matched + senders.map { Address(name: $0.from.name, email: $0.from.email) }
         for address in others where found.count < Self.peopleLimit {
             let key = address.email.lowercased()
             guard !key.isEmpty, seen.insert(key).inserted else { continue }
@@ -257,7 +361,7 @@ extension SearchModel {
 
     /// Completions of the word being typed (the letters and digits at the end of `text`), with all
     /// that comes before it kept as typed. None once the text ends in anything else.
-    nonisolated static func suggestions(_ text: String, in store: MailStore, limit: Int = allLimit) -> [String] {
+    func suggestions(_ text: String, limit: Int = allLimit) async -> [String] {
         var start = text.endIndex
         var count = 0
         while start > text.startIndex, count < 64 {
@@ -269,33 +373,20 @@ extension SearchModel {
         guard start < text.endIndex else { return [] }
         let lead = String(text[..<start])
         let word = String(text[start...])
-        return ((try? store.suggestedWords(startingWith: word, limit: limit)) ?? []).map { lead + $0 }
+        let words = await app.onEngine { client throws(ClientError) in try await client.suggest(word, limit: limit) }
+        return (words ?? []).map { lead + $0 }
+    }
+}
+
+extension SearchModel: MailListener {
+    /// Mail changed in an account the search covers (every account): it runs again, once the
+    /// changes of a sync have settled (as typing does), not once per change while typing goes on.
+    func mailChanged(_ change: MailBroadcast) {
+        guard !isClosed, token != nil || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !rerunWaits else { return }
+        rerunWaits = true
+        schedule(after: debounce)
     }
 
-    /// The attachments of the messages whose bodies are on the phone (read and parsed: run it off
-    /// the main actor), at most 50.
-    nonisolated static func attachmentFiles(_ store: MailStore, _ rows: [MessageRow]) -> [FileHit] {
-        var found: [FileHit] = []
-        for row in rows where found.count < 50 {
-            guard let parsed = (try? store.opened(row.id)).flatMap({ $0 })?.message else { continue }
-            for (index, attachment) in parsed.attachments.enumerated()
-            where !attachment.isInline && !attachment.filename.isEmpty && found.count < 50 {
-                found.append(
-                    FileHit(
-                        name: attachment.filename, mimeType: attachment.mimeType, size: attachment.data.count,
-                        index: index, message: row))
-            }
-        }
-        return found
-    }
-
-    /// The attachment a file hit names, read again from its message: nil when the body is gone or
-    /// the attachment at that place is no longer the one named.
-    nonisolated static func attachment(_ hit: FileHit, in store: MailStore) -> Attachment? {
-        guard let parsed = (try? store.opened(hit.message.id)).flatMap({ $0 })?.message,
-            parsed.attachments.indices.contains(hit.index)
-        else { return nil }
-        let attachment = parsed.attachments[hit.index]
-        return attachment.filename == hit.name ? attachment : nil
-    }
+    func foldersChanged(account: String) {}
 }

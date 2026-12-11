@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
 import SwiftUI
 
 /// Join for a meeting: opens its link outside the app on the owner's tap. Filled under an event's
@@ -57,6 +56,47 @@ extension EventDetailsView {
         case .tentative: "Tentative"
         case .delegated: "Delegated"
         case .needsAction: "No answer yet"
+        }
+    }
+}
+
+/// The place and the links of the details.
+extension EventDetailsView {
+    /// The place: a button to Maps, or plain text when it holds a link.
+    @ViewBuilder func place(_ text: String) -> some View {
+        row(Icons.place) {
+            if let maps = EventLinks.maps(for: text) {
+                Button { openURL(maps) } label: {
+                    Text(verbatim: text).multilineTextAlignment(.leading).foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text(ui: "Opens in Maps"))
+                .accessibilityIdentifier("event.place")
+            } else {
+                Text(verbatim: text).textSelection(.enabled)
+            }
+        }
+    }
+
+    /// The links but the meeting's, behind More links: each shows its whole address.
+    var links: some View {
+        row(Icons.link) {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(model.otherLinks, id: \.self) { url in
+                        Button { openURL(url) } label: {
+                            Text(verbatim: url.absoluteString).lineLimit(2).multilineTextAlignment(.leading)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.accent)
+                    }
+                }
+                .padding(.top, 6)
+            } label: {
+                Text(ui: "More links")
+            }
+            .tint(Theme.secondaryText)
+            .accessibilityIdentifier("event.moreLinks")
         }
     }
 }

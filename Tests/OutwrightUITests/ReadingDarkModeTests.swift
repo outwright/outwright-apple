@@ -10,28 +10,40 @@ import WebKit
 @testable import OutwrightUI
 
 /// A message that sets its own colours stays readable in dark mode: its colours are adapted, its
-/// pictures are not, and the owner can show it as written.
+/// pictures are not but a transparent one sits on a light plate, and the owner can show it as written.
 @MainActor @Suite struct ReadingDarkModeTests {
-    /// A light block, a dark block and a red picture, side by side.
+    /// A light block, a dark block, a red picture, a transparent one, a spacer (one transparent pixel
+    /// stretched) and a picture that never loads (blocked from the web), side by side.
     private static let html = """
         <div style="display:flex">
         <div style="background:#f0f0f0;color:#202020;width:60px;height:60px"></div>
         <div style="background:#202020;width:60px;height:60px"></div>
         <img width="60" height="60" src="data:image/png;base64,\(redPixel)">
+        <img width="60" height="60" src="data:image/png;base64,\(clearPicture)">
+        <img width="60" height="60" src="data:image/png;base64,\(clearPixel)">
+        <img width="60" height="60" alt="Logo" src="https://example.org/logo.png">
         </div>
         """
     private static let redPixel =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+    /// 20 by 20 transparent pixels.
+    private static let clearPicture =
+        "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAFUlEQVR4nGNgGAWjYBSMglEwCqgDAAZUAAGDHP/NAAAAAElFTkSuQmCC"
+    private static let clearPixel =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="
+
+    private static let width = 420.0
 
     private struct Shown {
         let light: Double, dark: Double, picture: (red: Double, green: Double, blue: Double)
+        let clear: Double, spacer: Double, notLoaded: Double
     }
 
     /// The page, laid out in the given appearance, sampled in the middle of each block.
     private func render(dark: Bool, adaptsColors: Bool) async throws -> Shown {
         let configuration = ReadingConfiguration.make(
-            allowRemote: false, cidHandler: CIDSchemeHandler(attachments: []))
-        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 120), configuration: configuration)
+            allowRemote: false, cidHandler: CIDSchemeHandler(pictures: [:]))
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: Self.width, height: 120), configuration: configuration)
         webView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let loaded = Loaded()
         webView.navigationDelegate = loaded
@@ -40,7 +52,7 @@ import WebKit
         try await loaded.wait()
         let image = try await webView.takeSnapshot(configuration: nil)
         let bitmap = try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil).map(NSBitmapImageRep.init))
-        let scale = Double(bitmap.pixelsWide) / 300
+        let scale = Double(bitmap.pixelsWide) / Self.width
         func sample(_ x: Double) throws -> NSColor {
             let color = try #require(bitmap.colorAt(x: Int(x * scale), y: Int(30 * scale)))
             return try #require(color.usingColorSpace(.sRGB))
@@ -48,14 +60,19 @@ import WebKit
         let picture = try sample(16 + 120 + 30)
         return Shown(
             light: try sample(16 + 30).brightnessComponent, dark: try sample(16 + 60 + 30).brightnessComponent,
-            picture: (picture.redComponent, picture.greenComponent, picture.blueComponent))
+            picture: (picture.redComponent, picture.greenComponent, picture.blueComponent),
+            clear: try sample(16 + 180 + 30).brightnessComponent, spacer: try sample(16 + 240 + 30).brightnessComponent,
+            notLoaded: try sample(16 + 300 + 30).brightnessComponent)
     }
 
-    @Test func inDarkModeTheMessagesColoursAreTurnedAroundButNotItsPictures() async throws {
+    @Test func inDarkModeTheMessagesBackgroundsAreDarkButNotItsPictures() async throws {
         let shown = try await render(dark: true, adaptsColors: true)
         #expect(shown.light < 0.3)
-        #expect(shown.dark > 0.6)
+        #expect(shown.dark < 0.3)
         #expect(shown.picture.red > 0.8 && shown.picture.green < 0.25 && shown.picture.blue < 0.25)
+        #expect(shown.clear > 0.7)
+        #expect(shown.spacer < 0.3)
+        #expect(shown.notLoaded < 0.3)
     }
 
     @Test func inLightModeTheMessageIsShownAsWritten() async throws {

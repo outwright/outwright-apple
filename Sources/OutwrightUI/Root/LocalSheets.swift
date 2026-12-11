@@ -21,6 +21,8 @@ struct ClosesForEvents: ViewModifier {
                 if isOpen { close() }
             }
             .onDisappear { app?.localSheet(id, isOpen: false, inDrawer: inDrawer) }
+            // Quit closes it too, in whatever window it is.
+            .closesForQuit { if isOpen { close() } }
     }
 }
 
@@ -40,6 +42,8 @@ extension AppModel {
         if inDrawer {
             if isOpen { drawerLocalSheets.insert(id) } else { drawerLocalSheets.remove(id) }
         }
+        // The sheets are not observed: what waits for them to close is told here.
+        if !isOpen { usage.considerWhatsNew() }
     }
 
     /// The drawer went. Its sheets went with it, and may never have said so: they are forgotten, and

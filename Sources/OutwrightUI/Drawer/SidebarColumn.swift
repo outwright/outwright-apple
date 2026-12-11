@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
-import OutwrightStore
+import OutwrightClient
 import SwiftUI
 
 /// What the drawer holds, and on iPad the sidebar: a column of accounts (All accounts, one badge
@@ -20,7 +19,7 @@ struct SidebarColumn: View {
     var showsAccounts = true
     @State private var isEditingFavorites = false
     @State var folderSheet: FolderSheet?
-    @State var deleting: (folder: Folder, warning: DeleteWarning)?
+    @State var deleting: (folder: MailFolder, warning: DeleteWarning)?
     @State var folderProblem: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The round badges and the column they stand in grow with the text, up to a limit the drawer can hold.
@@ -45,35 +44,34 @@ struct SidebarColumn: View {
         }
         .sheet(
             isPresented: $isEditingFavorites, onDismiss: { app.openPending() },
-            content: { FavoritesEditor(model: model) })
+            content: { FavoritesEditor(model: model).sheetSize(.form) })
         .closesForEvents(isOpen: isEditingFavorites, inDrawer: true) { isEditingFavorites = false }
-        .sheet(item: $folderSheet, content: folderSheetView)
+        .sheet(item: $folderSheet) { folderSheetView($0).sheetSize(.card) }
+        .closesForQuit($folderProblem)
         .alert(
             Text(ui: "The folder couldn't be changed."),
-            isPresented: Binding(get: { folderProblem != nil }, set: { if !$0 { folderProblem = nil } }),
-            presenting: folderProblem
+            isPresented: Binding(
+                get: { folderProblem != nil || model.problem != nil },
+                set: { if !$0 { folderProblem = nil; model.problem = nil } }),
+            presenting: folderProblem ?? model.problem
         ) { _ in
-            Button { folderProblem = nil } label: { Text(ui: "OK") }
+            Button { folderProblem = nil; model.problem = nil } label: { Text(ui: "OK") }
         } message: { problem in
             Text(problem)
         }
-        // A folder change the server took, or refused, frees the drawer for the next.
-        .task {
-            do {
-                for try await _ in app.store.observeFolderChangeWaiting() { model.reload() }
-            } catch {
-                // The database can't be watched any more: the drawer reads it when it opens.
-            }
-        }
         .closesForEvents(isOpen: folderSheet != nil, inDrawer: true) { folderSheet = nil }
+        .closesForQuit($deleting)
         .confirmationDialog(
             Text(ui: "Delete folder?"),
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
             titleVisibility: .visible, presenting: deleting
         ) { chosen in
             Button(role: .destructive) {
-                folderProblem = app.deleteFolder(chosen.folder)
-                model.reload()
+                let folder = chosen.folder
+                Task {
+                    folderProblem = await app.deleteFolder(folder)
+                    model.reload()
+                }
             } label: {
                 Text(ui: "Delete")
             }
@@ -103,8 +101,14 @@ struct SidebarColumn: View {
             .padding(.bottom, 4)
         } else {
             VStack(spacing: 18) {
-                AccountBadges(app: app, model: model, diameter: badgeDiameter)
-                Spacer()
+                // The badges scroll when there are more accounts than the height holds; help and
+                // settings stay at the foot.
+                ScrollView(.vertical) {
+                    VStack(spacing: 18) { AccountBadges(app: app, model: model, diameter: badgeDiameter) }
+                        .padding(.vertical, 4)
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
                 drawerButtons
             }
             .font(.title2)
@@ -162,9 +166,9 @@ struct SidebarColumn: View {
                 app.showSettings(account: account.id)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(account.displayName).font(.title2.bold()).lineLimit(1)
+                    Text(account.name).font(.title2.bold()).lineLimit(1)
                         .accessibilityIdentifier("drawer.accountHeader")
-                    Text(account.email).font(.body).foregroundStyle(Theme.secondaryText).lineLimit(1)
+                    Text(account.address).font(.body).foregroundStyle(Theme.secondaryText).lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .accessibilityIdentifier("drawer.accountEmail")
                 }
@@ -202,7 +206,7 @@ struct SidebarColumn: View {
             Spacer().frame(height: 14)
         case .account(let id):
             if model.selected == nil, let account = model.accounts.first(where: { $0.id == id }) {
-                Text(account.email).font(.subheadline).foregroundStyle(Theme.secondaryText)
+                Text(account.address).font(.subheadline).foregroundStyle(Theme.secondaryText)
                     .lineLimit(1).padding(.top, 10).padding(.bottom, 4)
             }
             ForEach(section.folders) { folder in
@@ -213,7 +217,7 @@ struct SidebarColumn: View {
     }
 
     private var allInboxesRow: some View {
-        let isCurrent = app.scope == .allAccounts
+        let isCurrent = app.scope == MailScope.allAccounts
         return Button {
             withAnimation(.snappy) { app.openAllInboxes() }
         } label: {
@@ -224,12 +228,9 @@ struct SidebarColumn: View {
         .buttonStyle(.plain)
     }
 
-    private var totalInboxUnread: Int {
-        model.sections.filter { $0.kind != .favorites }.flatMap(\.folders).filter { $0.kind == .inbox }
-            .reduce(0) { $0 + $1.unread }
-    }
+    private var totalInboxUnread: Int { model.inboxUnread }
 
-    private func folderRow(_ folder: Folder, markAccount: Bool = false) -> some View {
+    private func folderRow(_ folder: MailFolder, markAccount: Bool = false) -> some View {
         Button {
             withAnimation(.snappy) { app.open(folder.id) }
         } label: {
@@ -237,7 +238,7 @@ struct SidebarColumn: View {
                 icon: Icons.folder(folder.kind), name: FolderNames.name(folder),
                 unread: folder.kind == .sent || folder.kind == .trash ? 0 : folder.unread,
                 isCurrent: app.scope == .folder(folder.id),
-                accountColor: markAccount ? accountColor(folder.accountID) : nil,
+                accountColor: markAccount ? accountColor(folder) : nil,
                 accountName: markAccount ? model.accountNameBelow(folder) : nil)
         }
         .buttonStyle(.plain)
@@ -245,7 +246,7 @@ struct SidebarColumn: View {
 
     /// A folder in its account's tree: indented under its parent, with a fold toggle when it has
     /// subfolders.
-    private func treeRow(_ folder: Folder) -> some View {
+    private func treeRow(_ folder: MailFolder) -> some View {
         HStack(spacing: 4) {
             folderRow(folder)
                 .contextMenu { folderMenu(folder) }
@@ -267,8 +268,8 @@ struct SidebarColumn: View {
         .padding(.leading, CGFloat(model.depth(folder)) * 20)
     }
 
-    private func accountColor(_ id: AccountID) -> Color? {
-        model.accounts.first { $0.id == id }.map { Theme.avatarColor($0.colorIndex) }
+    private func accountColor(_ folder: MailFolder) -> Color? {
+        model.account(of: folder).map { Theme.avatarColor($0.color) }
     }
 }
 

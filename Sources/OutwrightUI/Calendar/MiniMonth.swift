@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
 import SwiftUI
 
 /// The month that opens under the calendar's title: any day in it is a tap away, and the months

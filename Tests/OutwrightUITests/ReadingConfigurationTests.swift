@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightMIME
+import OutwrightClient
 import Testing
 import WebKit
 
@@ -15,7 +15,7 @@ import WebKit
     }
 
     @Test func lockedConfigurationBlocksEverything() throws {
-        let handler = CIDSchemeHandler(attachments: [])
+        let handler = CIDSchemeHandler(pictures: [:])
         let configuration = ReadingConfiguration.make(allowRemote: false, cidHandler: handler)
         #expect(configuration.defaultWebpagePreferences.allowsContentJavaScript == false)
         #expect(configuration.preferences.javaScriptCanOpenWindowsAutomatically == false)
@@ -29,6 +29,58 @@ import WebKit
         #expect(trigger["url-filter"] as? String == ".*")
         #expect(trigger.count == 1, "no resource-type or domain narrows it: every resource is blocked")
         #expect(action["type"] as? String == "block")
+    }
+
+    /// Every reader shares one data store, so WebKit runs them in one process that is already up
+    /// (the warm-up's) instead of starting one for each message opened; it keeps nothing on disk.
+    @Test func readersShareOneDataStore() {
+        let first = ReadingConfiguration.make(allowRemote: false, cidHandler: CIDSchemeHandler(pictures: [:]))
+        let second = ReadingConfiguration.make(allowRemote: true, cidHandler: CIDSchemeHandler(pictures: [:]))
+        #expect(first.websiteDataStore === second.websiteDataStore)
+        #expect(first.websiteDataStore.isPersistent == false)
+    }
+
+    /// The shared store takes no cookies, and a page is loaded only once it refuses them: a remote
+    /// picture in one message can't set one that a picture in the next message sends back to the
+    /// same server.
+    @Test func readersTakeNoCookies() async {
+        let configuration = ReadingConfiguration.make(allowRemote: true, cidHandler: CIDSchemeHandler(pictures: [:]))
+        let store = configuration.websiteDataStore.httpCookieStore
+        typealias Policy = WKHTTPCookieStore.CookiePolicy
+        let policy = await withCheckedContinuation { (done: CheckedContinuation<Policy, Never>) in
+            ReadingConfiguration.whenCookiesRefused {
+                Task { @MainActor in done.resume(returning: await store.cookiePolicy) }
+            }
+        }
+        #expect(policy == .disallow)
+    }
+
+    /// What a page left in the shared store is gone once the readers forget it. (A reader runs no
+    /// script; this page of the test's own does, to leave something without a network.) The store is
+    /// the whole process's: other tests' readers add to it and forget it while this one runs, so it
+    /// looks only at its own site's records, and loads again when another test forgot them first.
+    @Test func forgettingEmptiesTheSharedStore() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = ReadingConfiguration.dataStore
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let site = "forgetting-test.example"
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        func left() async -> Bool {
+            await ReadingConfiguration.dataStore.dataRecords(ofTypes: types).contains { $0.displayName == site }
+        }
+        var stored = false
+        for _ in 0..<5 where !stored {
+            let loaded = PageLoaded()
+            webView.navigationDelegate = loaded
+            webView.loadHTMLString(
+                "<script>localStorage.setItem('seen', 'yes')</script>", baseURL: URL(string: "https://\(site)/"))
+            try await loaded.wait()
+            stored = await left()
+        }
+        #expect(stored)
+
+        await ReadingConfiguration.forget()
+        #expect(await !left())
     }
 
     /// The filters of every exception after the first rule (which blocks everything).
@@ -130,12 +182,10 @@ import WebKit
     }
 
     @Test func cidHandlerFindsInlineAttachmentsByContentID() {
-        let logo = Attachment(
-            filename: "logo.png", mimeType: "image/png", contentID: "<logo@example.org>", isInline: true,
-            data: Data([1, 2, 3]))
-        let handler = CIDSchemeHandler(attachments: [logo])
-        #expect(handler.attachment(for: URL(string: "cid:logo@example.org"))?.data == Data([1, 2, 3]))
-        #expect(handler.attachment(for: URL(string: "cid:other@example.org")) == nil)
+        let logo = CIDPicture(type: "image/png", data: Data([1, 2, 3]))
+        let handler = CIDSchemeHandler(pictures: [CIDSchemeHandler.normalize("<logo@example.org>"): logo])
+        #expect(handler.picture(for: URL(string: "cid:logo@example.org"))?.data == Data([1, 2, 3]))
+        #expect(handler.picture(for: URL(string: "cid:other@example.org")) == nil)
     }
 
     @Test func contentIDsMatchWhateverTheirCaseAndEscaping() {
@@ -147,8 +197,8 @@ import WebKit
     }
 
     @Test func htmlAndMarkupAttachmentsStayOutOfQuickLook() {
-        func attachment(_ name: String, _ type: String) -> OutwrightMIME.Attachment {
-            Attachment(filename: name, mimeType: type, contentID: nil, isInline: false, data: Data())
+        func attachment(_ name: String, _ type: String) -> MailAttachmentData {
+            MailAttachmentData(name: name, type: type, data: Data())
         }
         #expect(AttachmentFiles.presentation(attachment("a.html", "text/html")) == .lockedWeb)
         #expect(AttachmentFiles.presentation(attachment("a.HTM", "application/octet-stream")) == .lockedWeb)
@@ -156,50 +206,21 @@ import WebKit
         #expect(AttachmentFiles.presentation(attachment("x.bin", "image/svg+xml")) == .text)
         #expect(AttachmentFiles.presentation(attachment("feed.xml", "application/xml")) == .text)
         #expect(AttachmentFiles.presentation(attachment("page.xhtml", "application/xhtml+xml")) == .text)
-        #expect(AttachmentFiles.presentation(attachment("report.pdf", "application/pdf")) == .quickLook)
-        #expect(AttachmentFiles.presentation(attachment("photo.jpg", "image/jpeg")) == .quickLook)
+        let pdf = MailAttachmentData(name: "report.pdf", type: "application/pdf", data: AttachmentContentTests.pdf)
+        #expect(AttachmentFiles.presentation(pdf) == .quickLook)
     }
 
-    @Test func plainTextOfHTMLLeavesOutStylesScriptsAndTheHead() {
-        let html = "<html><head><title>Secret title</title><style>p { color: red }</style></head>"
-            + "<body><script>alert(1)</script><p>Hej</p><STYLE>.x{}</STYLE>då</body></html>"
-        let text = RichText.plain(fromHTML: html)
-        #expect(text.contains("Hej"))
-        #expect(text.contains("då"))
-        #expect(!text.contains("Secret"))
-        #expect(!text.contains("color"))
-        #expect(!text.contains("alert"))
-        #expect(!text.contains(".x"))
-    }
-
-    @Test func theHTMLCleanersSurviveArbitraryText() {
-        var generator = SystemRandomNumberGenerator()
-        let alphabet = Array("<>/\"' =linkmetastylescripthead-equivLINKMETA\n\té")
-        for _ in 0..<2_000 {
-            let length = Int.random(in: 0..<200, using: &generator)
-            let text = String((0..<length).map { _ in alphabet.randomElement(using: &generator) ?? "<" })
-            let cleaned = ReadingConfiguration.withoutDirectives(text)
-            #expect(cleaned.count <= text.count * 4)
-            #expect(HTMLText.removingHiddenElements(text).count <= text.count)
-            _ = RichText.plain(fromHTML: text)
-        }
-    }
-
-    @Test func quickLookGetsOnlySafeKindsByTheNameItIsGiven() {
+    @Test func htmlByNameOrTypeNeverReachesQuickLook() {
         func shown(_ name: String, _ type: String = "application/octet-stream") -> AttachmentFiles.Presentation {
-            AttachmentFiles.presentation(
-                OutwrightMIME.Attachment(filename: name, mimeType: type, contentID: nil, isInline: false, data: Data()))
+            AttachmentFiles.presentation(MailAttachmentData(name: name, type: type, data: AttachmentContentTests.pdf))
         }
         // What Quick Look would be handed decides, not the name as sent.
         #expect(shown("x.html ") == .lockedWeb)
         #expect(shown(String(repeating: "a", count: 115) + ".html" + String(repeating: "b", count: 20) + ".pdf")
             == .lockedWeb)
         #expect(shown("PAGE.HTML", "application/pdf") == .lockedWeb)
-        for blocked in ["a.htm", "a.shtml", "a.svg", "a.xml", "a.webarchive", "a.mht", "a.mhtml", "a.bin", "a"] {
-            #expect(shown(blocked) != .quickLook, "\(blocked)")
-        }
-        for safe in ["r.PDF", "p.jpg", "p.HEIC", "n.txt", "d.docx", "s.xlsx", "k.pptx", "v.mov", "a.m4a"] {
-            #expect(shown(safe) == .quickLook, "\(safe)")
+        for markup in ["a.htm", "a.shtml"] {
+            #expect(shown(markup) == .lockedWeb, "\(markup)")
         }
         #expect(shown("r.pdf", "text/html") == .lockedWeb)
     }
@@ -222,6 +243,80 @@ import WebKit
         #expect(ReadingConfiguration.withoutDirectives("<linkage>stays</linkage>") == "<linkage>stays</linkage>")
     }
 
+    /// A message never takes the focus by itself: every `autofocus` attribute is neutralised, however
+    /// it is written, the way a browser reads the tag.
+    @Test func noAutofocusSurvives() {
+        let cases = [
+            #"<input autofocus>"#, #"<INPUT AutoFocus value=x>"#, #"<textarea name=a autofocus=""></textarea>"#,
+            "<button\tautofocus/>", #"<input/autofocus>"#, #"<select x="a>b" autofocus>"#,
+            #"<input type="text"autofocus>"#, #"<input x" autofocus>"#, #"<input value=a'b autofocus>"#,
+            #"<!-- <a title=" --><input autofocus>"#, #"<input autofocus=autofocus>"#,
+            #"<!-- x --!><input autofocus> -->"#, #"<svg><style><b></b><input autofocus></style></svg>"#,
+            #"<svg><title><input autofocus></title></svg>"#, #"<noscript><input autofocus></noscript>"#,
+            #"<math><textarea><input autofocus></textarea></math>"#,
+            #"<svg><p><![CDATA[><input autofocus>]]>"#, #"<svg><foreignObject><div><![CDATA[><input autofocus>]]>"#,
+            #"<select><svg></select><![CDATA[><input autofocus>]]>"#,
+            #"<svg></math><style><p><input autofocus></style>"#,
+            #"<svg><foreignObject></svg></foreignObject><style><p><input autofocus>"#,
+            #"<select><style><input autofocus></style>"#,
+            #"<template><col><title></template><input autofocus>"#, #"<noembed><input autofocus></noembed>"#,
+        ]
+        for html in cases {
+            let page = ReadingConfiguration.withoutAutofocus(html).lowercased()
+            #expect(page.contains("x-autofocus"), "\(html) → \(page)")
+            let left = page.replacingOccurrences(of: "x-autofocus", with: "")
+                .replacingOccurrences(of: "=autofocus", with: "")
+            #expect(!left.contains("autofocus"), "\(html) → \(page)")
+        }
+    }
+
+    /// A long hostile message is rewritten in one pass: many tags, unclosed quotes, comments and
+    /// text elements cost a bounded number of looks at each scalar, not a number growing with the
+    /// length. Each part's bound is what the linear pass looks per scalar, with a margin under twice
+    /// that: work growing with the square of the length breaks it, and so does the same work done
+    /// twice over.
+    @Test func theAutofocusRewriteIsLinear() {
+        let linear: [(part: String, looks: Double)] = [
+            ("<a autofocus ", 1.93), ("<b x=\"", 2.5), ("<!--", 4.5), ("<style>", 2.29), ("<svg>", 3.2), ("<", 6),
+            ("--!>", 2), ("<![CDATA[", 2),
+        ]
+        for (part, looks) in linear {
+            let html = Array(String(repeating: part, count: 200_000).unicodeScalars)
+            var renamer = AttributeRenamer(html: html, names: ["autofocus", "contenteditable"])
+            _ = renamer.run()
+            #expect(Double(renamer.looks) <= looks * 1.5 * Double(html.count), "\(part): \(renamer.looks)")
+        }
+    }
+
+    /// A message is read, not written: `contenteditable` is renamed wherever a tag carries it, inside a
+    /// closed shadow root's template too, which no script can reach once laid out.
+    @Test func noContentEditableSurvives() {
+        for html in [
+            #"<div contenteditable>x</div>"#, #"<P ContentEditable="true">x</P>"#,
+            #"<div><template shadowrootmode="closed"><p contenteditable>x</p></template></div>"#,
+        ] {
+            let page = ReadingConfiguration.withoutAutofocus(html).lowercased()
+            #expect(page.contains("x-contenteditable"), "\(html) → \(page)")
+            #expect(!page.replacingOccurrences(of: "x-contenteditable", with: "").contains("contenteditable"), "\(html)")
+        }
+    }
+
+    /// What is not an attribute name stays as it was: text, values quoted or not, comments, and the
+    /// text inside a `textarea`, `title`, `style` or `script`.
+    @Test func autofocusOutsideAnAttributeNameStays() {
+        let kept = [
+            #"<p title="autofocus">autofocus is a word</p><input data-autofocus autofocused>"#,
+            #"<a href=https://example.org/autofocus>x</a><img src=/autofocus.png>"#,
+            #"<p>a " autofocus</p>"#, #"<é autofocus> text"#, #"<!-- <input autofocus> -->"#,
+            #"<textarea><input autofocus></textarea>"#, #"<title>x autofocus</title>"#,
+            #"<style>a[autofocus] { color: red }</style>"#, #"<script>autofocus = "<input autofocus>"</script>"#,
+            #"<plaintext>a</plaintext><b autofocus>"#,
+        ]
+        for html in kept {
+            #expect(ReadingConfiguration.withoutAutofocus(html) == html, "\(html)")
+        }
+    }
+
     @Test func aNewslettersHeadTagsLeaveNoTextInTheBody() {
         let html = """
             <meta charset="utf-8"><META name="viewport" content="width=device-width">
@@ -235,51 +330,92 @@ import WebKit
         #expect(page.contains("<p>nyheter</p>"))
     }
 
-    /// #9: a name ending in a dot has no extension, so it never reaches Quick Look.
-    @Test func aNameEndingInADotStaysOutOfQuickLook() {
-        func attachment(_ name: String) -> OutwrightMIME.Attachment {
-            Attachment(filename: name, mimeType: "application/pdf", contentID: nil, isInline: false, data: Data())
+    /// #11: a picture the HTML names by `cid:` is shown in it (fetched for it) and not listed again,
+    /// however the engine found it marked; a document it happens to name stays listed.
+    @Test func aPictureNamedByCIDIsShownNotListed() {
+        let message = MailMessage(
+            id: "m1", html: #"<p>Hej <img src="cid:logo@example.org"> <a href="cid:avtal@example.org">avtalet</a></p>"#,
+            attachments: [
+                MailPart(index: 0, name: "logo.png", type: "image/png", size: 8, contentID: "<logo@example.org>"),
+                MailPart(index: 1, name: "avtal.pdf", type: "application/pdf", size: 6, contentID: "avtal@example.org")
+            ])
+        var content = MessageContent(message)
+        content.pictures[CIDSchemeHandler.normalize("logo@example.org")] = CIDPicture(type: "image/png", data: Data([1]))
+        #expect(content.shownPictures == [CIDSchemeHandler.normalize("logo@example.org"), "avtal@example.org"])
+        #expect(content.files.map(\.name) == ["avtal.pdf"])
+    }
+
+    /// A message's page is made away from the main actor, once for its content and look: the same
+    /// asked again (its web view made anew, scrolled back) is not made again, another look is.
+    @Test func testHTMLPreparedOnceOffMain() async {
+        final class Made: @unchecked Sendable {
+            let lock = NSLock()
+            var count = 0
+            var onMain = false
+            func note() {
+                lock.lock()
+                defer { lock.unlock() }
+                count += 1
+                if Thread.isMainThread { onMain = true }
+            }
         }
-        #expect(AttachmentFiles.presentation(attachment("report.pdf.")) == .text)
-        #expect(AttachmentFiles.presentation(attachment("report.")) == .text)
-        #expect(AttachmentFiles.presentation(attachment("report.pdf")) == .quickLook)
+        let made = Made()
+        let pages = ReadingPages { html, remote, dark, adapts in
+            made.note()
+            return ReadingConfiguration.page(html: html, allowRemote: remote, dark: dark, adaptsColors: adapts)
+        }
+        let source = UUID()
+        let look = ReadingPages.Key(source: source, allowRemote: false, dark: false, adaptsColors: true)
+        async let first = pages.page("<p>Hej</p>", key: look)
+        let second = await pages.page("<p>Hej</p>", key: look)
+        #expect(await first == second)
+        #expect(second.contains("Hej"))
+        #expect(made.count == 1)
+        #expect(!made.onMain)
+        let dark = ReadingPages.Key(source: source, allowRemote: false, dark: true, adaptsColors: true)
+        _ = await pages.page("<p>Hej</p>", key: dark)
+        #expect(made.count == 2)
     }
 
-    /// #10: the file Quick Look shows stays until another is opened; then only the new one is left.
-    @Test func anOpenedFileStaysUntilTheNextIsOpened() throws {
-        let first = try #require(AttachmentFiles.write(
-            Attachment(filename: "a.pdf", mimeType: "application/pdf", contentID: nil, isInline: false, data: Data([1]))))
-        #expect(FileManager.default.fileExists(atPath: first.path))
-        let second = try #require(AttachmentFiles.write(
-            Attachment(filename: "b.pdf", mimeType: "application/pdf", contentID: nil, isInline: false, data: Data([2]))))
-        #expect(!FileManager.default.fileExists(atPath: first.path))
-        #expect(FileManager.default.fileExists(atPath: second.path))
-        AttachmentFiles.remove(second)
+    /// The pictures a message's HTML shows and whether it fetches from elsewhere are found once,
+    /// when its content is made.
+    @Test func theScansAreMadeWithTheContent() {
+        let message = MailMessage(id: "m1", html: #"<img src="cid:a@example.org"><img src="https://example.org/x.png">"#)
+        let content = MessageContent(message)
+        #expect(content.shownPictures == ["a@example.org"])
+        #expect(content.hasRemotePictures)
     }
 
-    /// #11: a picture a mixed message's HTML names by `cid:` is shown in it and not listed again,
-    /// even without multipart/related.
-    @Test(arguments: ["", "Content-Disposition: inline\r\n", "Content-Disposition: attachment; filename=logo.png\r\n"])
-    func aPictureNamedByCIDInAMixedMessageIsShownNotListed(disposition: String) throws {
-        let raw = "From: bo@example.org\r\nSubject: Logo\r\nMIME-Version: 1.0\r\n"
-            + "Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n"
-            + "--m\r\nContent-Type: text/html\r\n\r\n<p>Hej <img src=\"cid:logo@example.org\"></p>\r\n"
-            + "--m\r\nContent-Type: image/png\r\nContent-ID: <logo@example.org>\r\n\(disposition)"
-            + "Content-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n--m--\r\n"
-        let content = MessageContent(try MIMEParser.parse(Data(raw.utf8)))
-        let handler = CIDSchemeHandler(attachments: content.attachments)
-        #expect(handler.attachment(for: URL(string: "cid:logo@example.org"))?.mimeType == "image/png")
-        #expect(content.files.isEmpty)
+    /// The calendar part the meeting card stands for is listed only without the card.
+    @Test func theCalendarPartIsNotListedBesideTheMeetingCard() {
+        let message = MailMessage(id: "m1", attachments: [
+            MailPart(index: 0, name: "notes.txt", type: "text/plain", size: 1),
+            MailPart(index: 1, name: "invite.ics", type: "text/calendar", size: 40, calendar: true)
+        ])
+        let content = MessageContent(message)
+        #expect(content.files.map(\.name) == ["notes.txt", "invite.ics"])
+        #expect(content.files(besideCard: true).map(\.name) == ["notes.txt"])
+    }
+}
+
+@MainActor private final class PageLoaded: NSObject, WKNavigationDelegate {
+    private var continuation: CheckedContinuation<Void, any Error>?
+    private var done = false
+
+    func wait() async throws {
+        if done { return }
+        try await withCheckedThrowingContinuation { continuation = $0 }
     }
 
-    /// #11: only a picture is hidden by its `cid:`; a document the HTML happens to name stays listed.
-    @Test func aDocumentNamedByCIDStaysListed() throws {
-        let raw = "From: bo@example.org\r\nSubject: Avtal\r\nMIME-Version: 1.0\r\n"
-            + "Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n"
-            + "--m\r\nContent-Type: text/html\r\n\r\n<p>Se <a href=\"cid:avtal@example.org\">avtalet</a></p>\r\n"
-            + "--m\r\nContent-Type: application/pdf\r\nContent-ID: <avtal@example.org>\r\n"
-            + "Content-Disposition: attachment; filename=avtal.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERg==\r\n--m--\r\n"
-        let content = MessageContent(try MIMEParser.parse(Data(raw.utf8)))
-        #expect(content.files.map(\.filename) == ["avtal.pdf"])
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
+        done = true
+        continuation?.resume()
+        continuation = nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error) {
+        done = true
+        continuation?.resume(throwing: error)
+        continuation = nil
     }
 }

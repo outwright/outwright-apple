@@ -25,14 +25,15 @@ struct NoAccountView: View {
                 .font(.footnote)
                 .foregroundStyle(Theme.secondaryText)
                 .padding(.top, 8)
-            Button { app.isBringingSetup = true } label: { Text(ui: "Bring my setup from another device") }
+            Button { app.setup.isBringingSetup = true } label: { Text(ui: "Bring my setup from another device") }
                 .accessibilityIdentifier("noAccount.bringSetup")
             Button { isPicking = true } label: { Text(ui: "Import from a file") }
                 .accessibilityIdentifier("noAccount.restore")
         }
+        .closesForQuit($isPicking)
         .fileImporter(isPresented: $isPicking, allowedContentTypes: [.outwrightSetup, .data]) { result in
             guard case .success(let url) = result else { return }
-            app.openSetupFile(url)
+            app.setup.openSetupFile(url)
         }
     }
 }

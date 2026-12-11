@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-public import OutwrightMIME
-public import OutwrightModel
+public import OutwrightClient
 public import SwiftUI
 
 /// What a module adds to the menu of an attachment: its title and the view shown in a sheet.
@@ -19,7 +18,8 @@ public struct AttachmentActionItem {
 }
 
 /// A module's action on attachments, joined to the shared code at app start. Asked for every
-/// attachment shown; it answers nil for one it has nothing to do with.
+/// attachment shown, with the part as `mail.read` lists it and its bytes as `mail.attachment`
+/// gives them; it answers nil for one it has nothing to do with.
 @MainActor public protocol AttachmentAction: AnyObject {
-    func action(for attachment: Attachment, account: Account?) -> AttachmentActionItem?
+    func action(for part: MailPart, data: MailAttachmentData, account: EngineAccount?) -> AttachmentActionItem?
 }

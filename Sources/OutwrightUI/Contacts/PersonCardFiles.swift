@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
+import OutwrightClient
 import SwiftUI
 
 /// The files of the mail with a person: three, and the rest behind Show all; a tap opens one.
 struct PersonCardFiles: View {
-    let files: [FileHit]
+    let files: [MailFile]
     let app: AppModel
     @State private var showsAll = false
     @State private var opening: ShownAttachment?
@@ -16,16 +17,7 @@ struct PersonCardFiles: View {
             SectionHeader("Files")
             VStack(spacing: 0) {
                 ForEach(Array((showsAll ? files : Array(files.prefix(3))).enumerated()), id: \.offset) { _, file in
-                    Button {
-                        if let attachment = SearchModel.attachment(file, in: app.store) {
-                            opening = ShownAttachment(attachment: attachment)
-                        } else {
-                            // Its body is gone from the phone: the message opens, and fetches it.
-                            app.personToShow = nil
-                            app.selectedTab = .mail
-                            app.messageToOpen = file.message.id
-                        }
-                    } label: {
+                    Button { open(file) } label: {
                         HStack(spacing: 12) {
                             FileIcon(name: file.name)
                             VStack(alignment: .leading, spacing: 2) {
@@ -57,8 +49,22 @@ struct PersonCardFiles: View {
         .opensAttachment($opening)
     }
 
+    /// Opens the file the engine holds; when it is gone (or another is there now), its message,
+    /// which fetches it.
+    private func open(_ file: MailFile) {
+        Task {
+            guard let data = await app.attachment(file.message.id, index: file.index), data.name == file.name else {
+                app.personToShow = nil
+                app.selectedTab = .mail
+                app.messageToOpen = file.message.id
+                return
+            }
+            opening = ShownAttachment(file: data, from: AttachmentSource(message: file.message.id, index: file.index))
+        }
+    }
+
     /// The date and time of its message, and its size.
-    static func byline(_ file: FileHit) -> String {
+    static func byline(_ file: MailFile) -> String {
         let when = file.message.date.formatted(date: .abbreviated, time: .shortened)
         return when + " · " + ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file)
     }

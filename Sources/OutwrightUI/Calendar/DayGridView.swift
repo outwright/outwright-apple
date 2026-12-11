@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// Day, 3 Day and the weeks: each day's header, the all-day band, and a scrolling hour grid that
@@ -186,8 +186,8 @@ struct DayColumnView: View {
                     let top = y(placed.startMinute)
                     let bottom = max(y(placed.endMinute), top + 18)
                     let share = width / CGFloat(max(placed.columns, 1))
-                    let color = Color(calendar: model.color(of: placed.event.calendarID))
-                    Button { app.eventToShow = EventRequest(placed.event) } label: {
+                    let color = Color(calendar: model.color(of: placed.event.calendar))
+                    Button { app.eventToShow = placed.event.request } label: {
                         // Sharing the width, the title gets both lines.
                         EventBlock(
                             event: placed.event, color: color, calendar: model.calendar,
@@ -197,6 +197,13 @@ struct DayColumnView: View {
                     .frame(width: max(share - 2, 4), height: bottom - top - 1)
                     .offset(x: share * CGFloat(placed.column) + 1, y: top)
                 }
+                #if os(macOS)
+                if let quick = app.quickEvent, model.calendar.isDate(quick.start, inSameDayAs: column.day) {
+                    QuickEventPlaceholder(app: app, request: quick)
+                        .frame(width: max(width - 2, 4), height: y(30) - 1)
+                        .offset(x: 1, y: y(model.minutes(of: quick.start, on: column.day)))
+                }
+                #endif
                 if model.isToday(column.day) { nowLine(width: width) }
             }
         }
@@ -270,20 +277,19 @@ struct DayHeader: View {
 
 /// An event drawn in its calendar's colour; a tentative one striped with a dashed edge.
 struct EventBlock: View {
-    let event: CalendarEvent
+    let event: CalendarEventRow
     let color: Color
     let calendar: Calendar
     var showsPlace = true
 
     var body: some View {
-        let details = event.occurrence.details
         let shape = RoundedRectangle(cornerRadius: 5)
         VStack(alignment: .leading, spacing: 1) {
-            Text(verbatim: details.title.isEmpty ? L10n.string("(No title)") : details.title)
+            Text(verbatim: event.shownTitle)
                 .font(.caption.weight(.semibold))
-                .strikethrough(details.status == .cancelled)
-            if showsPlace, !details.place.isEmpty {
-                Text(verbatim: details.place).font(.caption2).foregroundStyle(Theme.secondaryText)
+                .strikethrough(event.isCancelled)
+            if showsPlace, !event.place.isEmpty {
+                Text(verbatim: event.place).font(.caption2).foregroundStyle(Theme.secondaryText)
             }
         }
         .lineLimit(2)
@@ -326,9 +332,4 @@ struct Stripes: View {
         }
         .allowsHitTesting(false)
     }
-}
-
-extension CalendarEvent {
-    /// The same for an occurrence however often it is read.
-    var occurrenceKey: String { "\(id.raw).\(occurrence.start.timeIntervalSince1970)" }
 }

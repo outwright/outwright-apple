@@ -2,463 +2,281 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
-import OutwrightNet
-import OutwrightPush
-import OutwrightStore
-import OutwrightSync
-import Synchronization
+import OutwrightClient
+import OutwrightClientFakes
 import Testing
 
 @testable import OutwrightUI
 
-private struct Disabled: Equatable {
-    var account: AccountID
-    var hadPassword: Bool
-}
-
-/// Records each `disable` and whether the account's password was still kept at that moment.
-private final class RemovalSwitch: PushSwitching, Sendable {
-    private let secrets: InMemorySecretStore
-    private let failure: PushError?
-    private let calls = Mutex<[Disabled]>([])
-
-    init(secrets: InMemorySecretStore, failure: PushError? = nil) {
-        self.secrets = secrets
-        self.failure = failure
-    }
-
-    var disabled: [Disabled] { calls.withLock { $0 } }
-    private let changes = Mutex<[Account]>([])
-    var changed: [Account] { changes.withLock { $0 } }
-
-    func accountChanged(_ account: Account) async {
-        changes.withLock { $0.append(account) }
-    }
-
-    func isEnabled(_ account: AccountID) async -> Bool { true }
-    func enable(_ account: Account) async throws(PushError) {}
-
-    func disable(_ account: AccountID) async throws(PushError) {
-        let kept = ((try? secrets.password(for: account)) ?? nil) != nil
-        calls.withLock { $0.append(Disabled(account: account, hadPassword: kept)) }
-        if let failure { throw failure }
-    }
-}
-
+/// An account's settings change on the engine: the screens send what the owner changed, and show
+/// the settings the engine answers.
 @MainActor @Suite struct AccountSettingsTests {
-    @Test func removingAnAccountForgetsItsPassword() async throws {
-        var box = try Mailbox()
-        let anna = try box.addAccount("anna@example.org")
-        let bo = try box.addAccount("bo@example.org")
-        let secrets = InMemorySecretStore()
-        try secrets.setPassword(Secret("pw"), for: anna.id)
-        let app = AppModel(store: box.store, sync: offlineSync(store: box.store, secrets: secrets))
-        app.open(try box.folder(anna, .inbox).id)
-        try await app.removeAccount(anna.id)
-        #expect(app.accounts.map(\.id) == [bo.id])
-        #expect(try secrets.password(for: anna.id) == nil)
-        #expect(app.scope == .allAccounts)
+    /// The account's signature edited in settings goes to the engine as `signature.<account>`, and
+    /// is read from there again.
+    @Test func testSignatureSettingThroughEngine() async throws {
+        var anna = ""
+        let world = try await MailWorld.make { mail in
+            anna = await mail.addAccount("anna@example.org")
+            let id = anna
+            await mail.changeAccounts { $0.settings["signature.\(id)"] = .string("Anna") }
+        }
+        #expect(await world.app.settings.signature(of: anna) == "Anna")
+        try await world.app.settings.setSignature("Anna\nExempel AB", for: anna)
+        let sets = await world.engine.settingsRequests.filter { $0["key"]?.string == "signature.\(anna)" }
+        #expect(sets.map { $0["operation"]?.string } == ["settings.set"])
+        #expect(sets.first?["value"]?.string == "Anna\nExempel AB")
+        #expect(await world.app.settings.signature(of: anna) == "Anna\nExempel AB")
+    }
+
+    /// Settings › Signature opens on the default account, and on the first one while none is chosen
+    /// or the chosen one is gone; an account already chosen there stays while it is there.
+    @Test func theSignaturePageOpensOnTheDefaultAccount() async throws {
+        var (anna, bo) = ("", "")
+        let world = try await MailWorld.make { mail in
+            anna = await mail.addAccount("anna@example.org")
+            bo = await mail.addAccount("bo@example.org")
+        }
+        let draft = SignatureDraft(app: world.app)
+        draft.choose(defaultAccount: bo)
+        #expect(draft.account == bo)
+        draft.account = anna
+        draft.choose(defaultAccount: bo)
+        #expect(draft.account == anna, "a choice made on the page stays")
+        let fresh = SignatureDraft(app: world.app)
+        fresh.choose(defaultAccount: "gone@example.org")
+        #expect(fresh.account == world.app.engineAccounts.first?.id)
+    }
+
+    /// The phone's default signature is the engine's own default (`default_signature`), told it at
+    /// each start of the engine where it holds another, and left alone where it holds it.
+    @Test func theEngineKeepsThePhonesDefaultSignature() async throws {
+        let world = try await MailWorld.make { mail in await mail.addAccount("anna@example.org") }
+        let told = await world.engine.settingsRequests.filter { $0["operation"]?.string == "settings.set" }
+        #expect(told.map { $0["key"]?.string } == ["default_signature"])
+        #expect(told.first?["value"]?.string == DefaultSignature.text)
+
+        let again = try await MailWorld.make { mail in
+            await mail.changeAccounts { $0.settings["default_signature"] = .string(DefaultSignature.text) }
+        }
+        #expect(await again.engine.settingsRequests.allSatisfy { $0["operation"]?.string != "settings.set" })
+    }
+
+    /// The Mac's daemon has a default of its own (the Mac's): the Mac app never tells it the phone's.
+    @Test func theMacLeavesTheDaemonsDefaultSignatureAlone() async throws {
+        let world = try await MailWorld.make(starts: false) { app in app.capabilities = .mac }
+        await world.app.startEngine()
+        #expect(await world.engine.settingsRequests.allSatisfy { $0["key"]?.string != "default_signature" })
+    }
+
+    @Test func aNewNameGoesToTheEngineAndShows() async throws {
+        var anna = ""
+        let world = try await MailWorld.make { mail in anna = await mail.addAccount("anna@example.org") }
+        try await world.app.settings.updateAccount(anna, AccountNames(name: "Work"))
+        try await world.app.settings.updateAccount(anna, AccountNames(senderName: "Anna Lind", initials: "AL"))
+        let updates = await world.commands("accounts.set").map(\.params)
+        #expect(
+            updates == [
+                ["account": anna, "name": "Work"],
+                ["account": anna, "sender_name": "Anna Lind", "initials": "AL"]
+            ])
+        let account = try #require(world.app.engineAccounts.first)
+        #expect(account.name == "Work" && account.senderName == "Anna Lind" && account.initials == "AL")
+    }
+
+    /// The owner's own message goes out under the account's sender name, never what the account is called.
+    @Test func mailIsWrittenUnderTheSenderName() async throws {
+        var anna = ""
+        let world = try await MailWorld.make { mail in anna = await mail.addAccount("anna@example.org") }
+        try await world.app.settings.updateAccount(anna, AccountNames(name: "Work", senderName: "Anna Lind"))
+        #expect(world.app.composeAccounts.first?.name == "Anna Lind")
+        #expect(world.app.composeAccounts.first?.initials == "W")
+    }
+
+    @Test func aPasswordTheServersRefuseIsSaidSo() async throws {
+        var anna = ""
+        let world = try await MailWorld.make { mail in anna = await mail.addAccount("anna@example.org") }
+        await #expect(throws: AccountSettingsError.refused) { try await world.app.settings.changePassword("wrong", for: anna) }
+        try await world.app.settings.changePassword("secret", for: anna)
+        #expect(await world.commands("accounts.set").map { $0.params["password"] } == ["wrong", "secret"])
     }
 
     @Test func removingAnAccountSwitchesItsPushOffFirst() async throws {
-        var box = try Mailbox()
-        let anna = try box.addAccount("anna@example.org")
-        let secrets = InMemorySecretStore()
-        try secrets.setPassword(Secret("pw"), for: anna.id)
-        let switcher = RemovalSwitch(secrets: secrets)
-        let app = AppModel(store: box.store, sync: offlineSync(store: box.store, secrets: secrets))
-        app.push = PushSupport(switcher: switcher, offersPush: { _ in true }, askPermission: { true }, registerForRemote: {})
-        try await app.removeAccount(anna.id)
-        // Switched off while the password was still there to reach the mail server with.
-        #expect(switcher.disabled == [Disabled(account: anna.id, hadPassword: true)])
-        #expect(app.accounts.isEmpty)
+        var anna = ""
+        let world = try await MailWorld.make(prepare: { $0.push.support = PushSupport(askPermission: { true }, registerForRemote: {}) }) {
+            mail in
+            anna = await mail.addAccount("anna@example.org")
+            await mail.addAccount("bo@example.org")
+        }
+        world.app.open(await world.mail.folder(anna, .inbox))
+        try await world.app.settings.removeAccount(anna)
+        let order = await world.engine.commands.map(\.command).filter { $0 == "push.disable" || $0 == "accounts.remove" }
+        // Switched off while the account, and so its password, was still there to reach the server with.
+        #expect(order == ["push.disable", "accounts.remove"])
+        #expect(world.app.engineAccounts.map(\.address) == ["bo@example.org"])
+        #expect(world.app.scope == .allAccounts)
+    }
+
+    /// While the engine deletes the account's mail, the app names the account being removed, so
+    /// every page of it shows it waiting; once done, nothing is.
+    @Test func anAccountBeingRemovedIsNamedUntilItIsGone() async throws {
+        var anna = ""
+        let world = try await MailWorld.make { mail in anna = await mail.addAccount("anna@example.org") }
+        await world.mail.hold("accounts.remove")
+        let removing = Task { try await world.app.settings.removeAccount(anna) }
+        try await world.mail.whenHeld("accounts.remove")
+        #expect(world.app.settings.removal?.account == anna)
+        await world.mail.release("accounts.remove")
+        try await removing.value
+        #expect(world.app.settings.removal == nil)
+        #expect(world.app.engineAccounts.isEmpty)
     }
 
     @Test func removingAnAccountGoesOnWhenPushCannotBeSwitchedOff() async throws {
-        var box = try Mailbox()
-        let anna = try box.addAccount("anna@example.org")
-        let secrets = InMemorySecretStore()
-        try secrets.setPassword(Secret("pw"), for: anna.id)
-        let switcher = RemovalSwitch(secrets: secrets, failure: .timeout)
-        let app = AppModel(store: box.store, sync: offlineSync(store: box.store, secrets: secrets))
-        app.push = PushSupport(switcher: switcher, offersPush: { _ in true }, askPermission: { true }, registerForRemote: {})
-        try await app.removeAccount(anna.id)
-        #expect(switcher.disabled.map(\.account) == [anna.id])
-        #expect(app.accounts.isEmpty)
-        #expect(try secrets.password(for: anna.id) == nil)
-    }
-
-    @Test func aChangedAccountReachesPush() async throws {
-        var box = try Mailbox()
-        var anna = try box.addAccount("anna@example.org")
-        let secrets = InMemorySecretStore()
-        let switcher = RemovalSwitch(secrets: secrets)
-        let app = AppModel(store: box.store, sync: offlineSync(store: box.store, secrets: secrets))
-        app.push = PushSupport(switcher: switcher, offersPush: { _ in true }, askPermission: { true }, registerForRemote: {})
-        anna.displayName = "Anna Lind"
-        try app.updateAccount(anna)
-        await app.pushRefresh?.value
-        #expect(switcher.changed.map(\.displayName) == ["Anna Lind"])
-        #expect(switcher.changed.first?.id == anna.id)
-    }
-
-    @Test func signatureAndNameAreSaved() throws {
-        var box = try Mailbox()
-        var anna = try box.addAccount("anna@example.org")
-        let app = AppModel(store: box.store, sync: offlineSync(store: box.store, secrets: InMemorySecretStore()))
-        anna.signature = "Anna\nExempel AB"
-        anna.displayName = "Anna A"
-        try app.updateAccount(anna)
-        #expect(app.accounts.first?.signature == "Anna\nExempel AB")
-        #expect(try box.store.accounts().first?.displayName == "Anna A")
-    }
-
-    @Test func removingAnAccountTellsWhatWouldBeLost() throws {
-        var box = try Mailbox()
-        let anna = try box.addAccount("anna@example.org")
-        let bo = try box.addAccount("bo@example.org")
-        let app = AppModel(store: box.store, sync: offlineSync(store: box.store, secrets: InMemorySecretStore()))
-        #expect(app.unsentWork(of: anna.id) == UnsentWork(changes: 0, messages: 0))
-        let received = try box.add(anna, uid: 1)
-        let draft = try box.add(anna, .drafts, uid: 0, subject: "Ut")
-        try box.store.apply(.setFlagged(received, true))
-        try box.store.apply(.send(draftID: draft))
-        #expect(app.unsentWork(of: anna.id) == UnsentWork(changes: 1, messages: 1))
-        #expect(app.unsentWork(of: bo.id) == UnsentWork(changes: 0, messages: 0))
-    }
-}
-
-/// The iPhone's Contacts in memory, with access given or refused.
-final class FakePhone: PhoneContacts {
-    private let state = Mutex<(names: [String: String], groups: [String: Set<String>], next: Int)>(([:], [:], 1))
-    let grants: Bool
-    /// Access given at the question but refused when saving (taken back in Settings meanwhile).
-    let refusesSaves: Bool
-
-    init(grants: Bool = true, refusesSaves: Bool = false, ownContacts: [String: String] = [:]) {
-        self.grants = grants
-        self.refusesSaves = refusesSaves
-        state.withLock { $0.names = ownContacts }
-    }
-
-    /// Phone contact identifiers and their names.
-    var names: [String: String] { state.withLock { $0.names } }
-    var groupCount: Int { state.withLock { $0.groups.count } }
-
-    func requestAccess() async -> Bool { grants }
-
-    func group(identifier: String?, name: String) throws(SyncError) -> (identifier: String, adopted: Bool) {
-        if refusesSaves { throw .phoneContactsDenied }
-        return state.withLock { state in
-            if let identifier, state.groups[identifier] != nil { return (identifier, false) }
-            state.groups[name] = []
-            return (name, false)
+        var anna = ""
+        let world = try await MailWorld.make(prepare: { $0.push.support = PushSupport(askPermission: { true }, registerForRemote: {}) }) {
+            mail in
+            anna = await mail.addAccount("anna@example.org")
+            await mail.fail("push.disable", code: "push_refused")
         }
+        try await world.app.settings.removeAccount(anna)
+        #expect(await world.commands("accounts.remove").map { $0.params["id"] } == [anna])
+        #expect(world.app.engineAccounts.isEmpty)
     }
 
-    func members(ofGroup group: String) throws(SyncError) -> [PhoneMember] {
-        state.withLock { state in
-            (state.groups[group] ?? []).map { PhoneMember(identifier: $0, name: state.names[$0] ?? "", email: "") }
+    /// What removing would lose is never taken as nothing when it cannot be read.
+    @Test func unsentWorkThatCannotBeReadIsNotNone() async throws {
+        var anna = ""
+        let world = try await MailWorld.make { mail in anna = await mail.addAccount("anna@example.org") }
+        for command in ["mail.pending", "calendar.pending", "contacts.pending"] {
+            await world.mail.fail(command)
+            #expect(await world.app.settings.unsentWork(of: anna) == nil)
+            await world.mail.succeed(command)
         }
+        #expect(await world.app.settings.unsentWork(of: anna) == UnsentWork(changes: 0, messages: 0))
     }
 
-    func upsert(_ contact: Contact, identifier: String?, group: String, addToGroup: Bool) throws(SyncError) -> String {
-        state.withLock { state in
-            let key = identifier.flatMap { state.names[$0] == nil ? nil : $0 } ?? "phone-\(state.next)"
-            state.next += 1
-            state.names[key] = contact.details.name
-            state.groups[group, default: []].insert(key)
-            return key
+    /// The engine's changes waiting for the server are what removing the account would lose.
+    @Test func removingAnAccountTellsWhatWouldBeLost() async throws {
+        var anna = ""
+        var bo = ""
+        let world = try await MailWorld.make { mail in
+            anna = await mail.addAccount("anna@example.org")
+            bo = await mail.addAccount("bo@example.org")
         }
+        #expect(await world.app.settings.unsentWork(of: anna) == UnsentWork(changes: 0, messages: 0))
+        await world.mail.addPending(anna, kind: "setFlagged", message: "m1")
+        await world.mail.addPending(anna, kind: "send", message: "m2")
+        let id = anna
+        await world.mail.changeCalendar { $0.pending[id] = 1 }
+        #expect(await world.app.settings.unsentWork(of: anna) == UnsentWork(changes: 2, messages: 1))
+        #expect(await world.app.settings.unsentWork(of: bo) == UnsentWork(changes: 0, messages: 0))
     }
 
-    func remove(identifiers: [String], group: String?) throws(SyncError) {
-        state.withLock { state in
-            for identifier in identifiers {
-                state.names[identifier] = nil
-                for key in state.groups.keys { state.groups[key]?.remove(identifier) }
+    @Test func defaultCalendarIsSaved() async throws {
+        let world = try await MailWorld.make { mail in
+            let anna = await mail.addAccount("anna@example.org")
+            await mail.changeCalendar { calendar in
+                calendar.addCalendar("Work", account: anna, isDefault: true)
+                calendar.addCalendar("Family", account: anna)
             }
-            if let group, state.groups[group]?.isEmpty == true { state.groups[group] = nil }
         }
+        let family = try #require(await world.mail.calendar.calendars.first { $0["name"]?.string == "Family" }?["id"]?.string)
+        try await world.app.settings.setDefaultCalendar(family)
+        let rows = try await world.app.client.calendars()
+        #expect(rows.filter(\.isDefault).map(\.id) == [family])
     }
 }
 
-@MainActor @Suite struct AccountContactSettingsTests {
-    private func fixture(_ phone: FakePhone) throws -> (app: AppModel, account: Account, box: Mailbox) {
-        var box = try Mailbox()
-        let anna = try box.addAccount("anna@example.org", cardDAV: true)
-        try box.store.replaceAddressBooks([(href: "/book/", name: "Contacts", isReadOnly: false)], for: anna.id)
-        let book = try #require(try box.store.addressBooks(anna.id).first)
-        for name in ["Ann", "Bo"] {
-            _ = try box.store.createContact(ContactDetails(givenName: name), in: book.id)
+/// The CalDAV and CardDAV addresses and switches, on the engine (`accounts.set`,
+/// `accounts.dav_confirm`, the `caldav.<account>` and `carddav.<account>` settings).
+@MainActor @Suite struct AccountDAVSettingsTests {
+    private func world(_ change: @escaping @Sendable (inout FakeAccounts.Account) -> Void) async throws
+        -> (MailWorld, String) {
+        var anna = ""
+        let world = try await MailWorld.make { mail in
+            anna = await mail.addAccount("anna@example.org")
+            let id = anna
+            await mail.changeAccounts { $0.change(id, change) }
         }
-        let sync = offlineSync(store: box.store, secrets: InMemorySecretStore(), phoneContacts: phone)
-        return (AppModel(store: box.store, sync: sync), anna, box)
+        await world.app.reloadAccountDetails()
+        return (world, anna)
     }
 
-    private func stored(_ box: Mailbox, _ id: AccountID) throws -> Account {
-        try #require(try box.store.accounts().first { $0.id == id })
+    @Test func confirmingAParkedAddressUsesIt() async throws {
+        let (world, anna) = try await world { $0.cardDAVWaiting = "https://dav.elsewhere.example/" }
+        #expect(world.app.attention(for: anna).map(\.id) == ["dav.contactsHost"])
+        try await world.app.settings.answerDAVAddress(.contacts, yes: true, for: anna)
+        let confirm = try #require(await world.commands("accounts.dav_confirm").first)
+        #expect(confirm.params == ["account": anna, "kind": "contacts", "yes": "yes"])
+        #expect(world.app.accountDetails[anna]?.contacts.address == "https://dav.elsewhere.example/")
+        #expect(world.app.attention(for: anna).isEmpty)
     }
 
-    @Test func confirmingParkedURLStartsUsingIt() throws {
-        let (app, anna, box) = try fixture(FakePhone())
-        var parked = anna
-        parked.cardDAVUnconfirmed = "https://dav.provider.example/dav/"
-        try box.store.save(parked)
-        app.reloadAccounts()
-
-        try app.confirmCardDAV(anna.id)
-
-        let account = try stored(box, anna.id)
-        #expect(account.cardDAV == "https://dav.provider.example/dav/")
-        #expect(account.cardDAVUnconfirmed == nil)
-        #expect(app.accounts.first?.cardDAV == "https://dav.provider.example/dav/")
+    @Test func decliningAParkedCalendarAddressTurnsItOff() async throws {
+        let (world, anna) = try await world { $0.calDAVWaiting = "https://cal.elsewhere.example/" }
+        #expect(world.app.attention(for: anna).map(\.id) == ["dav.calendarHost"])
+        try await world.app.settings.answerDAVAddress(.calendars, yes: false, for: anna)
+        #expect(await world.commands("accounts.dav_confirm").first?.params["yes"] == "no")
+        #expect(world.app.accountDetails[anna]?.calendars.isOff == true)
+        #expect(world.app.attention(for: anna).isEmpty)
     }
 
-    @Test func editedURLReplacesParkedOneAndEmptyMeansNone() throws {
-        let (app, anna, box) = try fixture(FakePhone())
-        var parked = anna
-        parked.cardDAVUnconfirmed = "https://dav.provider.example/dav/"
-        try box.store.save(parked)
-
-        try app.setCardDAV(" https://dav.example.org/ ", for: anna.id)
-        #expect(try stored(box, anna.id).cardDAV == "https://dav.example.org/")
-        #expect(try stored(box, anna.id).cardDAVUnconfirmed == nil)
-
-        #expect(try !stored(box, anna.id).cardDAVOff)
-
-        try app.setCardDAV("", for: anna.id)
-        #expect(try stored(box, anna.id).cardDAV == nil)
-        #expect(try stored(box, anna.id).cardDAVOff)
+    @Test func aTypedAddressGoesToTheEngineTrimmed() async throws {
+        let (world, anna) = try await world { $0.calDAV = "https://dav.example.org/cal/" }
+        try await world.app.settings.setDAVAddresses(calDAV: "  https://dav.example.org/other/ ", cardDAV: nil, for: anna)
+        let set = try #require(await world.commands("accounts.set").first)
+        #expect(set.params == ["account": anna, "caldav": "https://dav.example.org/other/"])
+        #expect(world.app.accountDetails[anna]?.calendars.address == "https://dav.example.org/other/")
     }
 
-    @Test func clearedURLIsNotLookedUpAgain() async throws {
-        var box = try Mailbox()
-        var anna = try box.addAccount("anna@example.org")
-        anna.cardDAV = "https://dav.example.org/"
-        try box.store.save(anna)
-        let asked = Mutex(0)
-        let sync = offlineSync(
-            store: box.store, secrets: InMemorySecretStore(), resolver: FixedDoH(answers: [:]),
-            probe: { _ in
-                asked.withLock { $0 += 1 }
-                return URL(string: "https://example.org/dav/")
-            })
-        let app = AppModel(store: box.store, sync: sync)
-        try app.setCardDAV(" ", for: anna.id)
-        await sync.refreshContacts(of: anna.id)
-        #expect(asked.withLock { $0 } == 0)
-        #expect(try stored(box, anna.id).cardDAV == nil)
-    }
-
-    @Test func confirmingParkedURLTurnsCardDAVOn() throws {
-        let (app, anna, box) = try fixture(FakePhone())
-        var off = anna
-        off.cardDAVOff = true
-        off.cardDAVUnconfirmed = "https://dav.provider.example/dav/"
-        try box.store.save(off)
-        try app.confirmCardDAV(anna.id)
-        #expect(try !stored(box, anna.id).cardDAVOff)
-    }
-
-    @Test func savingNameKeepsContactSettings() throws {
-        let (app, anna, box) = try fixture(FakePhone())
-        var onScreen = anna
-        try app.setCardDAV("https://dav.example.org/", for: anna.id)
-        onScreen.displayName = "Anna A"
-        try app.updateAccount(onScreen)
-        #expect(try stored(box, anna.id).displayName == "Anna A")
-        #expect(try stored(box, anna.id).cardDAV == "https://dav.example.org/")
-    }
-
-    @Test func turningExportOffRemovesExportedContacts() async throws {
-        let phone = FakePhone(ownContacts: ["own-1": "Owner's own"])
-        let (app, anna, box) = try fixture(phone)
-
-        try await app.setSavesContactsToPhone(true, for: anna.id)
-        #expect(Set(phone.names.values) == ["Owner's own", "Ann", "Bo"])
-        #expect(try stored(box, anna.id).savesContactsToPhone)
-
-        try await app.setSavesContactsToPhone(false, for: anna.id)
-        #expect(phone.names == ["own-1": "Owner's own"])
-        #expect(phone.groupCount == 0)
-        #expect(try !stored(box, anna.id).savesContactsToPhone)
-        #expect(try box.store.phoneExports(anna.id).isEmpty)
-    }
-
-    @Test func refusedAccessLeavesExportOff() async throws {
-        let phone = FakePhone(grants: false)
-        let (app, anna, box) = try fixture(phone)
-        await #expect(throws: AccountSettingsError.contactsDenied) {
-            try await app.setSavesContactsToPhone(true, for: anna.id)
+    /// The engine's refusals are said as the screens say them: a sign-in the servers refused, a
+    /// server out of reach, anything else not saved.
+    @Test func theEnginesRefusalsAreSaidAsTheScreensSayThem() async throws {
+        let (world, anna) = try await world { _ in }
+        await #expect(throws: AccountSettingsError.refused) {
+            try await world.app.settings.changePassword("wrong", for: anna)
         }
-        #expect(try !stored(box, anna.id).savesContactsToPhone)
-        #expect(phone.names.isEmpty)
-    }
-
-    @Test func refusalWhileSavingTurnsExportBackOff() async throws {
-        let phone = FakePhone(refusesSaves: true)
-        let (app, anna, box) = try fixture(phone)
-        await #expect(throws: AccountSettingsError.contactsDenied) {
-            try await app.setSavesContactsToPhone(true, for: anna.id)
+        await world.mail.changeAccounts { $0.failing["accounts.set"] = "server_failed" }
+        await #expect(throws: AccountSettingsError.unreachable) {
+            try await world.app.settings.updateAccount(anna, AccountNames(name: "Work"))
         }
-        #expect(try !stored(box, anna.id).savesContactsToPhone)
-        #expect(app.accounts.first?.savesContactsToPhone == false)
+        await world.mail.changeAccounts { $0.failing["accounts.set"] = "not_found" }
+        await #expect(throws: AccountSettingsError.notSaved) {
+            try await world.app.settings.setDAVAddresses(calDAV: "https://dav.example.org/", cardDAV: nil, for: anna)
+        }
     }
 
-    @Test func removingAnAccountCountsItsUnsentContactChanges() throws {
-        let (app, anna, _) = try fixture(FakePhone())
-        #expect(app.unsentWork(of: anna.id) == UnsentWork(changes: 2, messages: 0))
+    @Test func anAddressTheEngineRefusesIsNotSaved() async throws {
+        let (world, anna) = try await world { _ in }
+        await #expect(throws: AccountSettingsError.notSaved) {
+            try await world.app.settings.setDAVAddresses(calDAV: nil, cardDAV: "http://dav.example.org/", for: anna)
+        }
     }
 
-    @Test func blankingTheAddressClearsTheAccountsContactsHere() throws {
-        let (app, anna, box) = try fixture(FakePhone())
-        #expect(app.unsentContactChanges(of: anna.id) == 2)
-
-        try app.setCardDAV("", for: anna.id)
-
-        #expect(try box.store.contacts(in: nil, matching: nil).isEmpty)
-        #expect(try box.store.addressBooks(anna.id).isEmpty)
-        #expect(app.unsentContactChanges(of: anna.id) == 0)
+    /// Off is the setting; on is the setting, then the addresses looked for again.
+    @Test func theSwitchesAreTheEnginesSettings() async throws {
+        let (world, anna) = try await world { _ in }
+        try await world.app.settings.setDAVOn(.calendars, false, for: anna)
+        try await world.app.settings.setDAVOn(.contacts, true, for: anna)
+        let sets = await world.engine.settingsRequests.filter {
+            $0["operation"]?.string == "settings.set" && $0["key"]?.string != "default_signature"
+        }
+        #expect(sets.map { $0["key"]?.string } == ["caldav.\(anna)", "carddav.\(anna)"])
+        #expect(sets.map { $0["value"]?.bool } == [false, true])
+        #expect(await world.commands("accounts.dav_lookup").map { $0.params["account"] } == [anna])
     }
 
-    @Test func changedAddressKeepsTheContacts() throws {
-        let (app, anna, box) = try fixture(FakePhone())
-        try app.setCardDAV("https://dav2.example.org/", for: anna.id)
-        #expect(try box.store.contacts(in: nil, matching: nil).count == 2)
+    @Test func turningASideOffCountsItsUnsentChanges() async throws {
+        let (world, anna) = try await world { _ in }
+        await world.mail.changeCalendar { $0.pending[anna] = 3 }
+        #expect(await world.app.settings.unsentChanges(.calendars, of: anna) == 3)
+        #expect(await world.app.settings.unsentChanges(.contacts, of: anna) == 0)
     }
 
-    @Test func decliningParkedURLTurnsCardDAVOff() throws {
-        let (app, anna, box) = try fixture(FakePhone())
-        var parked = anna
-        parked.cardDAV = nil
-        parked.cardDAVUnconfirmed = "https://dav.provider.example/dav/"
-        try box.store.save(parked)
-        try app.declineCardDAV(anna.id)
-        let account = try stored(box, anna.id)
-        #expect(account.cardDAVUnconfirmed == nil)
-        #expect(account.cardDAV == nil)
-        #expect(account.cardDAVOff)
-    }
-
-    @Test func removingAccountRemovesItsExport() async throws {
-        let phone = FakePhone(ownContacts: ["own-1": "Owner's own"])
-        let (app, anna, box) = try fixture(phone)
-        try await app.setSavesContactsToPhone(true, for: anna.id)
-        try await app.removeAccount(anna.id)
-        #expect(phone.names == ["own-1": "Owner's own"])
-        #expect(try box.store.phoneExportAccounts().isEmpty)
-    }
-}
-
-@MainActor @Suite struct AccountCalendarSettingsTests {
-    private func stored(_ fixture: CalendarFixture, _ id: AccountID) throws -> Account {
-        try #require(try fixture.store.accounts().first { $0.id == id })
-    }
-
-    @Test func confirmingParkedCalDAVStartsUsingIt() throws {
-        let fixture = try CalendarFixture()
-        let anna = try #require(fixture.box.accounts.first)
-        var parked = anna
-        parked.calDAV = nil
-        parked.calDAVOff = true
-        parked.calDAVUnconfirmed = "https://cal.provider.example/dav/"
-        try fixture.store.save(parked)
-        fixture.app.reloadAccounts()
-
-        try fixture.app.confirmCalDAV(anna.id)
-
-        let account = try stored(fixture, anna.id)
-        #expect(account.calDAV == "https://cal.provider.example/dav/")
-        #expect(account.calDAVUnconfirmed == nil)
-        #expect(!account.calDAVOff)
-        #expect(fixture.app.accounts.first?.calDAV == "https://cal.provider.example/dav/")
-    }
-
-    @Test func decliningParkedCalDAVTurnsItOff() throws {
-        let fixture = try CalendarFixture()
-        let anna = try #require(fixture.box.accounts.first)
-        var parked = anna
-        parked.calDAV = nil
-        parked.calDAVUnconfirmed = "https://cal.provider.example/dav/"
-        try fixture.store.save(parked)
-        fixture.app.reloadAccounts()
-
-        try fixture.app.declineCalDAV(anna.id)
-
-        let account = try stored(fixture, anna.id)
-        #expect(account.calDAV == nil)
-        #expect(account.calDAVUnconfirmed == nil)
-        #expect(account.calDAVOff)
-        #expect(try fixture.store.calendars(anna.id).isEmpty, "an account without CalDAV keeps no calendars")
-    }
-
-    @Test func blankCalDAVTurnsCalendarsOffAndCountsUnsentChanges() throws {
-        let fixture = try CalendarFixture()
-        let anna = try #require(fixture.box.accounts.first)
-        let id = try fixture.timed("Planning", day: 10, 9)
-        try fixture.store.updateEvent(
-            id, EventDetails(title: "Moved", start: .utc(fixture.at(day: 10, 10)), end: .utc(fixture.at(day: 10, 11))),
-            rule: nil, scope: .event)
-        #expect(fixture.app.unsentEventChanges(of: anna.id) == 1)
-
-        try fixture.app.setCalDAV(" https://cal.example.org/ ", for: anna.id)
-        #expect(try stored(fixture, anna.id).calDAV == "https://cal.example.org/")
-        #expect(try !stored(fixture, anna.id).calDAVOff)
-        #expect(try !fixture.store.calendars(anna.id).isEmpty)
-
-        try fixture.app.setCalDAV("", for: anna.id)
-        #expect(try stored(fixture, anna.id).calDAV == nil)
-        #expect(try stored(fixture, anna.id).calDAVOff)
-        #expect(try fixture.store.calendars(anna.id).isEmpty)
-        #expect(fixture.app.unsentEventChanges(of: anna.id) == 0)
-    }
-
-    @Test func defaultCalendarIsSaved() throws {
-        let fixture = try CalendarFixture()
-        let family = try fixture.calendar("Family")
-        try fixture.app.setDefaultCalendar(family.id)
-        #expect(fixture.app.defaultCalendar?.id == family.id)
-        #expect(try fixture.store.defaultCalendar()?.id == family.id)
-    }
-
-    @Test func turningTheCalendarOffTakesItsRemindersAway() async throws {
-        let fixture = try CalendarFixture()
-        let anna = try #require(fixture.box.accounts.first)
-        let soon = Date().addingTimeInterval(86_400)
-        try fixture.add(
-            EventDetails(
-                title: "Soon", start: .utc(soon), end: .utc(soon.addingTimeInterval(3_600)), reminder: 15))
-        await fixture.app.sync.rescheduleReminders()
-        #expect(await !fixture.reminders.last.isEmpty)
-
-        try fixture.app.setCalDAV("", for: anna.id)
-        await fixture.app.refreshCalendars(anna.id)
-        #expect(await fixture.reminders.last.isEmpty, "the cleared calendar's reminders go")
-    }
-
-    @Test func removingAnAccountTakesItsRemindersAway() async throws {
-        let fixture = try CalendarFixture()
-        let anna = try #require(fixture.box.accounts.first)
-        let soon = Date().addingTimeInterval(86_400)
-        try fixture.add(
-            EventDetails(
-                title: "Soon", start: .utc(soon), end: .utc(soon.addingTimeInterval(3_600)), reminder: 15))
-        await fixture.app.sync.rescheduleReminders()
-        #expect(await !fixture.reminders.last.isEmpty)
-
-        try await fixture.app.removeAccount(anna.id)
-        #expect(await fixture.reminders.last.isEmpty)
-    }
-
-    @Test func removingAnAccountCountsItsUnsentEventChanges() throws {
-        let fixture = try CalendarFixture()
-        let anna = try #require(fixture.box.accounts.first)
-        let id = try fixture.timed("Planning", day: 10, 9)
-        try fixture.store.updateEvent(
-            id, EventDetails(title: "Moved", start: .utc(fixture.at(day: 10, 10)), end: .utc(fixture.at(day: 10, 11))),
-            rule: nil, scope: .event)
-        #expect(fixture.app.unsentWork(of: anna.id) == UnsentWork(changes: 1, messages: 0))
+    @Test func aRefreshOfOneSideIsThatSideOfThatAccount() async throws {
+        let (world, anna) = try await world { _ in }
+        await world.app.settings.refreshDAV(.contacts, of: anna)
+        let refresh = try #require(await world.commands("sync.refresh").last)
+        #expect(refresh.params == ["area": "contacts", "account": anna])
     }
 }

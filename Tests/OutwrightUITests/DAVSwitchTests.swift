@@ -2,153 +2,88 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightFakes
-import OutwrightModel
-import OutwrightNet
-import OutwrightStore
-import OutwrightSync
-import Synchronization
+import OutwrightClient
 import Testing
 
 @testable import OutwrightUI
 
-/// What the server's well-known lookup answers, changed while a test runs.
-private final class Answer: Sendable {
-    private let value: Mutex<String?>
-    init(_ url: String?) { value = Mutex(url) }
-    func set(_ url: String?) { value.withLock { $0 = url } }
-    var url: URL? { value.withLock { $0 }.flatMap { URL(string: $0) } }
-}
-
-/// The account settings' switches for its calendar and its contacts (#60).
+/// The account's Sync calendar and Sync contacts switches, and the answer to an address found
+/// outside the domain: what goes to the engine, and when the owner is asked first.
 @MainActor @Suite struct DAVSwitchTests {
-    private func lookup(_ answer: Answer) -> @Sendable (URL) async -> URL? {
-        { _ in answer.url }
+    private func world(
+        _ change: @escaping @Sendable (inout FakeAccounts.Account) -> Void = { _ in }
+    ) async throws -> (MailWorld, String) {
+        var anna = ""
+        let world = try await MailWorld.make { mail in
+            anna = await mail.addAccount("anna@example.org")
+            let id = anna
+            await mail.changeAccounts { $0.change(id, change) }
+        }
+        await world.app.reloadAccountDetails()
+        return (world, anna)
     }
 
-    private func stored(_ box: Mailbox, _ id: AccountID) throws -> Account {
-        try #require(try box.store.accounts().first { $0.id == id })
+    private func switched(_ world: MailWorld) async -> [String] {
+        await world.engine.settingsRequests
+            .filter { $0["operation"]?.string == "settings.set" && $0["key"]?.string != "default_signature" }
+            .compactMap { $0["key"]?.string }
     }
 
-    @Test func theCalendarTurnedOffIsGoneAndNotLookedFor() async throws {
-        var box = try Mailbox()
-        var anna = try box.addAccount("anna@example.org")
-        anna.calDAV = "https://example.org/dav/"
-        try box.store.save(anna)
-        let answers = Answer("https://example.org/dav/")
-        let sync = offlineSync(store: box.store, secrets: InMemorySecretStore(), probe: lookup(answers))
-        let app = AppModel(store: box.store, sync: sync)
-
-        try await app.setCalendarOn(false, for: anna.id)
-        await sync.refreshCalendars(of: anna.id)
-        // Kept for turning it on again, but not used while off.
-        #expect(try stored(box, anna.id).calDAV == "https://example.org/dav/")
-        #expect(try stored(box, anna.id).calDAVOff)
+    @Test func offWithNothingUnsentTurnsOffAtOnce() async throws {
+        let (world, anna) = try await world()
+        #expect(await world.app.settings.switchDAV(.calendars, on: false, for: anna) == .done)
+        #expect(await switched(world) == ["caldav.\(anna)"])
+        #expect(await world.commands("sync.refresh").isEmpty)
     }
 
-    @Test func theCalendarTurnedOnAgainIsLookedForAgain() async throws {
-        var box = try Mailbox()
-        let anna = try box.addAccount("anna@example.org")
-        let answers = Answer(nil)
-        let sync = offlineSync(store: box.store, secrets: InMemorySecretStore(), probe: lookup(answers))
-        let app = AppModel(store: box.store, sync: sync)
-        // Looked for once in this run, and nothing was there.
-        await sync.refreshCalendars(of: anna.id)
-        #expect(try stored(box, anna.id).calDAV == nil)
+    @Test func offWithUnsentChangesAsksAndChangesNothing() async throws {
+        let (world, anna) = try await world()
+        await world.mail.changeContacts { $0.pending[anna] = 2 }
+        #expect(await world.app.settings.switchDAV(.contacts, on: false, for: anna) == .asks(unsent: 2))
+        #expect(await switched(world).isEmpty)
 
-        try await app.setCalendarOn(false, for: anna.id)
-        answers.set("https://example.org/dav/")
-        try await app.setCalendarOn(true, for: anna.id)
-        #expect(try !stored(box, anna.id).calDAVOff)
-        await sync.refreshCalendars(of: anna.id)
-        #expect(try stored(box, anna.id).calDAV == "https://example.org/dav/")
+        #expect(await world.app.settings.switchDAV(.contacts, on: false, for: anna, confirmed: true) == .done)
+        #expect(await switched(world) == ["carddav.\(anna)"])
     }
 
-    @Test func theContactsTurnedOffAreGoneAndNotLookedFor() async throws {
-        var box = try Mailbox()
-        var anna = try box.addAccount("anna@example.org")
-        anna.cardDAV = "https://example.org/dav/"
-        try box.store.save(anna)
-        let answers = Answer("https://example.org/dav/")
-        let sync = offlineSync(store: box.store, secrets: InMemorySecretStore(), probe: lookup(answers))
-        let app = AppModel(store: box.store, sync: sync)
-
-        try await app.setContactsOn(false, for: anna.id)
-        await sync.refreshContacts(of: anna.id)
-        // Kept for turning it on again, but not used while off.
-        #expect(try stored(box, anna.id).cardDAV == "https://example.org/dav/")
-        #expect(try stored(box, anna.id).cardDAVOff)
+    /// Unsent changes that cannot be counted are not taken as none: nothing is turned off unasked.
+    @Test func offWhenTheUnsentChangesCannotBeCountedTurnsNothingOff() async throws {
+        let (world, anna) = try await world()
+        await world.mail.fail("calendar.pending")
+        #expect(await world.app.settings.switchDAV(.calendars, on: false, for: anna) == .notSaved)
+        #expect(await switched(world).isEmpty)
     }
 
-    @Test func theContactsTurnedOnAgainAreLookedForAgain() async throws {
-        var box = try Mailbox()
-        let anna = try box.addAccount("anna@example.org")
-        let answers = Answer(nil)
-        let sync = offlineSync(store: box.store, secrets: InMemorySecretStore(), probe: lookup(answers))
-        let app = AppModel(store: box.store, sync: sync)
-        await sync.refreshContacts(of: anna.id)
-        #expect(try stored(box, anna.id).cardDAV == nil)
-
-        try await app.setContactsOn(false, for: anna.id)
-        answers.set("https://example.org/dav/")
-        try await app.setContactsOn(true, for: anna.id)
-        #expect(try !stored(box, anna.id).cardDAVOff)
-        await sync.refreshContacts(of: anna.id)
-        #expect(try stored(box, anna.id).cardDAV == "https://example.org/dav/")
+    @Test func onSyncsThatSideAtOnce() async throws {
+        let (world, anna) = try await world()
+        #expect(await world.app.settings.switchDAV(.calendars, on: true, for: anna) == .done)
+        let refresh = try #require(await world.commands("sync.refresh").last)
+        #expect(refresh.params == ["area": "calendars", "account": anna])
     }
 
-    // An address typed by hand, which no lookup finds, survives off and on (review of #60).
-    @Test func aTypedCalendarAddressSurvivesOffAndOn() async throws {
-        let server = FakeCalDAVServer()
-        let port = try await server.start()
-        _ = await server.addCalendar("Work")
-        var box = try Mailbox()
-        var anna = try box.addAccount("anna@example.org")
-        anna.user = "jk@example.org"
-        anna.calDAV = "http://127.0.0.1:\(port)/"
-        try box.store.save(anna)
-        let secrets = InMemorySecretStore()
-        try secrets.setPassword(Secret("secret"), for: anna.id)
-        let sync = offlineSync(store: box.store, secrets: secrets, probe: lookup(Answer(nil)))
-        let app = AppModel(store: box.store, sync: sync)
-        await sync.refreshCalendars(of: anna.id)
-        #expect(try !box.store.calendars(anna.id).isEmpty)
-
-        try await app.setCalendarOn(false, for: anna.id)
-        await sync.refreshCalendars(of: anna.id)
-        #expect(try box.store.calendars(anna.id).isEmpty)
-
-        try await app.setCalendarOn(true, for: anna.id)
-        await sync.refreshCalendars(of: anna.id)
-        #expect(try stored(box, anna.id).calDAV == "http://127.0.0.1:\(port)/")
-        #expect(try !box.store.calendars(anna.id).isEmpty)
-        await server.stop()
+    @Test func aSwitchTheEngineRefusesIsNotSaved() async throws {
+        let (world, anna) = try await world()
+        await world.mail.changeAccounts { $0.refusedSettings["carddav.\(anna)"] = "accounts_failed" }
+        #expect(await world.app.settings.switchDAV(.contacts, on: true, for: anna) == .notSaved)
+        #expect(await world.commands("sync.refresh").isEmpty)
     }
 
-    @Test func aTypedContactsAddressSurvivesOffAndOn() async throws {
-        let server = FakeCardDAVServer()
-        let port = try await server.start()
-        _ = await server.addBook("Contacts")
-        var box = try Mailbox()
-        var anna = try box.addAccount("anna@example.org")
-        anna.user = "jk@example.org"
-        anna.cardDAV = "http://127.0.0.1:\(port)/"
-        try box.store.save(anna)
-        let secrets = InMemorySecretStore()
-        try secrets.setPassword(Secret("secret"), for: anna.id)
-        let sync = offlineSync(store: box.store, secrets: secrets, probe: lookup(Answer(nil)))
-        let app = AppModel(store: box.store, sync: sync)
-        await sync.refreshContacts(of: anna.id)
-        #expect(try !box.store.addressBooks(anna.id).isEmpty)
+    @Test func aYesToAFoundAddressSyncsAndANoDoesNot() async throws {
+        let (world, anna) = try await world {
+            $0.calDAVWaiting = "https://cal.elsewhere.example/"
+            $0.cardDAVWaiting = "https://dav.elsewhere.example/"
+        }
+        #expect(await world.app.settings.answerFoundDAVAddress(.calendars, yes: true, for: anna))
+        #expect(await world.commands("sync.refresh").map { $0.params["area"] } == ["calendars"])
+        #expect(await world.app.settings.answerFoundDAVAddress(.contacts, yes: false, for: anna))
+        #expect(await world.commands("sync.refresh").count == 1)
+        #expect(world.app.accountDetails[anna]?.calendars.address == "https://cal.elsewhere.example/")
+    }
 
-        try await app.setContactsOn(false, for: anna.id)
-        await sync.refreshContacts(of: anna.id)
-        #expect(try box.store.addressBooks(anna.id).isEmpty)
-
-        try await app.setContactsOn(true, for: anna.id)
-        await sync.refreshContacts(of: anna.id)
-        #expect(try stored(box, anna.id).cardDAV == "http://127.0.0.1:\(port)/")
-        #expect(try !box.store.addressBooks(anna.id).isEmpty)
-        await server.stop()
+    @Test func anAnswerTheEngineRefusesIsNotKept() async throws {
+        let (world, anna) = try await world { $0.calDAVWaiting = "https://cal.elsewhere.example/" }
+        await world.mail.fail("accounts.dav_confirm")
+        #expect(await !world.app.settings.answerFoundDAVAddress(.calendars, yes: true, for: anna))
+        #expect(await world.commands("sync.refresh").isEmpty)
     }
 }

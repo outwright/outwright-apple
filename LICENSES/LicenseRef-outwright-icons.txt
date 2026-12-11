@@ -1,0 +1,13 @@
+The Outwright icon
+
+Copyright © 2026 Agiletto AB. All rights reserved, except as granted below.
+
+This covers the Outwright icon and its artwork in any form: the files in App/AppIcon.icon/ in this repository, and every rendering of it, such as in a built app or on a web page. It covers any modified version or derivative of the icon in the same way. None of it is covered by the MIT or Apache-2.0 licence of the code.
+
+You may use the icon, free of charge, for your own private use: to build Outwright from this source code and to run that build yourself, on your own computers, phones and tablets.
+
+You may copy the unmodified icon files as part of a copy of this source repository, such as a fork or a mirror, as long as this notice stays with them.
+
+You may not otherwise redistribute the icon, a modified version of it, or a build of Outwright that carries either, to anyone else: not in an app store, not as a download, not inside another product, and not by any other means. A build you give to others must replace the icon with one of its own.
+
+Any other use needs the written permission of Agiletto AB.

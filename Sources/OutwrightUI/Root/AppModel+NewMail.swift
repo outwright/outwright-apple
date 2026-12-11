@@ -2,44 +2,124 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 public import Foundation
-import OutwrightModel
+public import OutwrightClient
+import UserNotifications
 
 extension AppModel {
-    /// After a background refresh: new Inbox mail of the accounts with local notices on is
-    /// announced; an account with push on is left to push. With Focused Inbox on, only Focused mail.
-    public func announceNewMail(defaults: UserDefaults = .standard) async {
-        var pushed: Set<AccountID> = []
-        if let push {
-            for account in accounts where await push.switcher.isEnabled(account.id) {
-                pushed.insert(account.id)
-            }
-        }
-        let focusedOnly = defaults.object(forKey: SettingsKeys.focusedInbox) as? Bool ?? true
-        let protectedBody = String(localized: "Encrypted message", bundle: .module)
-        await sync.announceNewMail(skipping: pushed, focusedOnly: focusedOnly, protectedBody: protectedBody) { count in
-            String(localized: "\(count) more new messages", bundle: .module)
-        }
-    }
-
-    /// The app icon shows the unread mail in every Inbox from now on, only Focused while Focused
-    /// Inbox is on; called again when that setting changes.
+    /// The app icon shows the unread mail in every Inbox from now on (`mail.unread_count`), only
+    /// Focused while Focused Inbox is on, which the engine is told first; called again when that
+    /// setting changes. Counted again after each mail broadcast.
     public func showBadge(defaults: UserDefaults = .standard) {
         let focusedOnly = defaults.object(forKey: SettingsKeys.focusedInbox) as? Bool ?? true
-        badgeWatch?.cancel()
-        let sync = sync
-        badgeWatch = Task { await sync.showBadge(focusedOnly: focusedOnly) }
+        badgeFocusedOnly = focusedOnly
+        badgeShown = true
+        countBadge(tellingFocus: true)
     }
 
-    /// A tapped new-mail notice, on the Mail tab: its message opens in the list's place; the
-    /// summary of many opens its account's Inbox. A sheet in front stays, with the mail behind it.
+    /// Counts the badge again, one count at a time: a count asked for while one runs follows it,
+    /// and those asked for while one waits are that one.
+    func countBadge(tellingFocus: Bool = false) {
+        guard badgeShown, tellingFocus || !badgeWaiting else { return }
+        badgeWaiting = true
+        let previous = badgeWatch
+        let setBadge = setBadge
+        badgeWatch = Task {
+            await previous?.value
+            badgeWaiting = false
+            let focusedOnly = badgeFocusedOnly
+            if tellingFocus {
+                await onEngine { client throws(ClientError) in try await client.setSetting("focused", to: focusedOnly) }
+            }
+            guard let count = await onEngine({ client throws(ClientError) in try await client.unreadCount() }) else {
+                return
+            }
+            await setBadge(count)
+        }
+    }
+
+    /// Where the app announces new mail (`PlatformCapabilities.announcesNewMail`, the phone), claims
+    /// the new Inbox mail while the engine runs (`NewMailClaims`: accounts with push on are
+    /// left to their pushes, only Focused mail while Focused Inbox is on) and posts its notices,
+    /// one claim at a time: one asked for while one runs follows it, and those asked for while one
+    /// waits are that one. In front iOS shows none of them (`willPresent`); claimed, none is
+    /// announced again by a background refresh or the notification extension.
+    func announceNewMail(defaults: UserDefaults = .standard) {
+        guard capabilities.announcesNewMail, !noticeWaiting else { return }
+        noticeWaiting = true
+        let previous = noticeWatch
+        let post = postNotices
+        noticeWatch = Task {
+            await previous?.value
+            noticeWaiting = false
+            let accounts = engineAccounts
+            let focusedOnly = defaults.object(forKey: SettingsKeys.focusedInbox) as? Bool ?? true
+            guard let batches = await onEngine({ client throws(ClientError) in
+                await NewMailClaims.claim(on: client, accounts: accounts, focusedOnly: focusedOnly)
+            }), !batches.isEmpty else { return }
+            await post(Self.plannedNotices(batches, doNotDisturb: push.doNotDisturbValue, at: now()))
+        }
+    }
+
+    /// The local notices of claimed new mail, in posting order, in the app's words; none while the
+    /// bell's Do Not Disturb is on (the mail is claimed all the same, so it is not announced later),
+    /// as main did.
+    public static func plannedNotices(
+        _ batches: [AccountNotices], doNotDisturb: DoNotDisturb = DoNotDisturbDefaults.load(), at now: Date = Date()
+    ) -> [PlannedNotice] {
+        guard !doNotDisturb.isActive(at: now) else { return [] }
+        let protectedBody = String(localized: "Encrypted message", bundle: .module)
+        return batches.flatMap { batch in
+            NoticePlan.plan(batch.notices, accountName: batch.name, protectedBody: protectedBody) { count in
+                String(localized: "\(count) more new messages", bundle: .module)
+            }
+        }
+    }
+
+    /// Sets the app icon's number; nothing outside an app bundle (a test run).
+    nonisolated static func setBadgeCount(_ count: Int) async {
+        guard ["app", "appex"].contains(Bundle.main.bundleURL.pathExtension) else { return }
+        try? await UNUserNotificationCenter.current().setBadgeCount(count)
+    }
+
+    /// A tapped new-mail notice, on the Mail tab: its message opens in the list's place (where there
+    /// are windows, the Mac, in a window of its own, as a double-click opens it); the summary of many
+    /// opens its account's Inbox. A sheet in front stays, with the mail behind it.
     public func showMessage(_ request: MessageRequest) {
+        if capabilities.windows, let message = request.message {
+            openMessageWindow(message)
+            return
+        }
         selectedTab = .mail
         isDrawerOpen = false
         if let message = request.message {
             messageToOpen = message
-        } else if let account = request.account {
-            let inbox = (try? store.folders(account))?.first { $0.kind == .inbox }
+        } else if let account = request.account,
+            let engine = engineAccounts.first(where: { $0.id.caseInsensitiveCompare(account) == .orderedSame }) {
+            let inbox = engineFolders.first { $0.account == engine.id && $0.kind == .inbox }
             if let inbox { scope = .folder(inbox.id) }
+        }
+    }
+}
+
+/// The app's new-mail notices as local notifications under the app's own name, shown at once, in
+/// the order given; under the bell's Do Not Disturb none are planned (`AppModel.plannedNotices`).
+/// The phone's: on the Mac the daemon posts them. Outside an app bundle (a test run) there is no
+/// notification centre, and nothing is posted.
+public enum NewMailPosting {
+    public static func post(_ notices: [PlannedNotice]) async {
+        guard Bundle.main.bundleURL.pathExtension == "app", !notices.isEmpty else { return }
+        let center = UNUserNotificationCenter.current()
+        for (index, notice) in notices.enumerated() {
+            let content = UNMutableNotificationContent()
+            content.title = notice.title
+            content.body = notice.body
+            content.threadIdentifier = notice.account
+            content.userInfo = NoticePlan.userInfo(account: notice.account, message: notice.message)
+            if index == notices.count - 1 {
+                // One sound for the lot: the last, newest notice's.
+                content.sound = .default
+            }
+            try? await center.add(UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil))
         }
     }
 }

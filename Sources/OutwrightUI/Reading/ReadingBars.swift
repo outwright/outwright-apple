@@ -51,27 +51,54 @@ struct JunkBar: View {
     }
 }
 
-/// "Pictures are not downloaded" with Download pictures.
+/// "Pictures are not downloaded" with Download pictures, and under it the ways to always download
+/// them from the sender or their domain, when the message may have that.
 struct PicturesBar: View {
+    let offer: PictureSenderOffer?
     let allow: () -> Void
+    /// Always download from the sender (false) or their domain (true).
+    let always: (Bool) -> Void
 
     var body: some View {
-        NoteLayout {
-            HStack {
-                Image(systemName: Icons.picturesBlocked)
-                    .foregroundStyle(Theme.secondaryText)
-                Text(ui: "Pictures are not downloaded.")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.secondaryText)
+        VStack(alignment: .leading, spacing: 8) {
+            NoteLayout {
+                HStack {
+                    Image(systemName: Icons.picturesBlocked)
+                        .foregroundStyle(Theme.secondaryText)
+                    Text(ui: "Pictures are not downloaded.")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.secondaryText)
+                }
+            } action: {
+                Button(action: allow) {
+                    Text(ui: "Download pictures").font(.subheadline.weight(.semibold))
+                }
+                .accessibilityIdentifier("reading.downloadPictures")
+                .foregroundStyle(Theme.accent)
             }
-        } action: {
-            Button(action: allow) {
-                Text(ui: "Download pictures").font(.subheadline.weight(.semibold))
+            if let offer {
+                VStack(alignment: .leading, spacing: 6) {
+                    Button { always(false) } label: {
+                        Text(ui: "Always download pictures from \(offer.shownAddress)")
+                            .font(.subheadline)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .accessibilityIdentifier("reading.alwaysPicturesSender")
+                    if let domain = offer.shownDomain {
+                        Button { always(true) } label: {
+                            Text(ui: "Always download pictures from \(domain)")
+                                .font(.subheadline)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .accessibilityIdentifier("reading.alwaysPicturesDomain")
+                    }
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(Theme.accent)
             }
-            .accessibilityIdentifier("reading.downloadPictures")
-            .foregroundStyle(Theme.accent)
         }
         .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: Theme.cardRadius).fill(Theme.separator.opacity(0.5)))
     }
 }

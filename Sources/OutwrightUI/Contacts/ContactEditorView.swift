@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// The contact editor sheet: ✕, the address book with its account, ✓; then the title, the photo, the
@@ -11,7 +11,8 @@ struct ContactEditorView: View {
     let request: ContactEditorRequest
     @State private var model: ContactEditorModel
     @State private var failure: ContactEditError?
-    @State private var savedID: ContactID?
+    @State private var savedID: String?
+    @State private var isBusy = false
     @State private var asksToDiscard = false
     @State private var asksToDelete = false
     @Environment(\.dismiss) private var dismiss
@@ -38,6 +39,17 @@ struct ContactEditorView: View {
                     }
                     if let failure {
                         ProblemBanner(text: Self.message(failure))
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+                    }
+                    if model.loadFailed {
+                        ProblemBanner(
+                            text: model.editing == nil
+                                ? L10n.string("Contacts couldn't be read. Try again.")
+                                : L10n.string("The contact couldn't be read. Try again."))
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+                    }
+                    if model.photoFailed {
+                        ProblemBanner(text: L10n.string("Can't be read"))
                             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
                     }
                     if model.isOverLimits {
@@ -67,12 +79,18 @@ struct ContactEditorView: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .background(Theme.drawerBackground)
+        .task { await model.load() }
+        // The Mac's Quit asks about what is typed here and not saved.
+        .onAppear { app.editorOpened(model) }
+        .onDisappear { app.editorClosed(model) }
         // Swiping the sheet away would lose what is typed without asking.
         .interactiveDismissDisabled(model.hasChanges)
+        .closesForQuit($asksToDiscard)
         .confirmationDialog(Text(ui: "Discard your changes?"), isPresented: $asksToDiscard, titleVisibility: .visible) {
             Button(role: .destructive) { close() } label: { Text(ui: "Discard changes") }
             Button(role: .cancel) {} label: { Text(ui: "Keep editing") }
         }
+        .closesForQuit($asksToDelete)
         .confirmationDialog(Text(ui: "Delete this contact?"), isPresented: $asksToDelete, titleVisibility: .visible) {
             Button(role: .destructive) { delete() } label: { Text(ui: "Delete contact") }
             Button(role: .cancel) {} label: { Text(ui: "Cancel") }
@@ -86,7 +104,7 @@ struct ContactEditorView: View {
     private var header: some View {
         EditorHeader(
             close: { if model.hasChanges { asksToDiscard = true } else { close() } }, confirm: { save() },
-            confirmEnabled: model.canSave, middle: { bookPicker }
+            confirmEnabled: model.canSave && !isBusy, middle: { bookPicker }
         )
     }
 
@@ -115,7 +133,7 @@ struct ContactEditorView: View {
 
     // swiftlint:disable:next function_parameter_count
     private func labeledCard(
-        _ title: LocalizedStringKey, _ rows: Binding<[Labeled]>, add: LocalizedStringKey, icon: String,
+        _ title: LocalizedStringKey, _ rows: Binding<[ContactEntry]>, add: LocalizedStringKey, icon: String,
         labels: @escaping (Int) -> [String], canAdd: Bool, keyboard: Entry
     ) -> some View {
         card {
@@ -158,7 +176,8 @@ struct ContactEditorView: View {
             if canAdd {
                 if !rows.wrappedValue.isEmpty { Divider() }
                 addButton(add, icon: icon) {
-                    rows.wrappedValue.append(Labeled(label: labels(rows.wrappedValue.count).first ?? "", value: ""))
+                    let label = labels(rows.wrappedValue.count).first ?? ""
+                    rows.wrappedValue.append(ContactEntry(label: label, value: ""))
                 }
             }
         }
@@ -202,14 +221,14 @@ struct ContactEditorView: View {
         if model.canAddAddress {
             card {
                 addButton("Add address", icon: Icons.place) {
-                    model.details.addresses.append(PostalAddress(label: model.newAddressLabel))
+                    model.details.addresses.append(ContactPlace(label: model.newAddressLabel))
                 }
             }
         }
     }
 
     private func place(
-        _ title: LocalizedStringKey, _ index: Int, _ path: WritableKeyPath<PostalAddress, String>
+        _ title: LocalizedStringKey, _ index: Int, _ path: WritableKeyPath<ContactPlace, String>
     ) -> some View {
         TextField(
             text: Binding(
@@ -257,7 +276,7 @@ struct ContactEditorView: View {
         .accessibilityLabel(Text(ui: "Delete"))
     }
 
-    private func remove(_ rows: Binding<[Labeled]>, _ index: Int) {
+    private func remove(_ rows: Binding<[ContactEntry]>, _ index: Int) {
         if rows.wrappedValue.indices.contains(index) { rows.wrappedValue.remove(at: index) }
     }
 }
@@ -270,7 +289,7 @@ extension ContactEditorView {
             if model.editing == nil && model.writableBooks.flatMap(\.books).count > 1 {
                 Menu {
                     ForEach(model.writableBooks, id: \.account.id) { group in
-                        Section(group.account.displayName) {
+                        Section(group.account.name) {
                             ForEach(group.books) { book in
                                 Button { model.book = book.id } label: {
                                     if book.id == model.book {
@@ -292,9 +311,9 @@ extension ContactEditorView {
         }
     }
 
-    private func bookLabel(_ account: Account, _ book: AddressBook, chevron: Bool) -> some View {
+    private func bookLabel(_ account: EngineAccount, _ book: AddressBookRow, chevron: Bool) -> some View {
         HStack(spacing: 8) {
-            Avatar(name: account.displayName, email: account.email, size: 28, colorIndex: account.colorIndex)
+            Avatar(account: account, size: 28)
             Text(verbatim: book.name).font(.headline).lineLimit(1).foregroundStyle(.primary)
             if chevron { Image(systemName: Icons.unfolded).font(.footnote).foregroundStyle(Theme.secondaryText) }
         }
@@ -314,12 +333,16 @@ extension ContactEditorView {
     }
 
     private func save() {
-        do {
-            savedID = try model.save()
-            returnToCard()
-            dismiss()
-        } catch {
-            failure = error
+        isBusy = true
+        Task {
+            defer { isBusy = false }
+            do throws(ContactEditError) {
+                savedID = try await model.save()
+                returnToCard()
+                dismiss()
+            } catch {
+                failure = error
+            }
         }
     }
 
@@ -330,11 +353,13 @@ extension ContactEditorView {
 
     /// The contact goes; no card comes back for it.
     private func delete() {
-        do {
-            try model.delete()
-            dismiss()
-        } catch {
-            failure = error
+        Task {
+            do throws(ContactEditError) {
+                try await model.delete()
+                dismiss()
+            } catch {
+                failure = error
+            }
         }
     }
 
@@ -347,27 +372,6 @@ extension ContactEditorView {
             app.pendingPerson = PersonRequest(contact: editing)
         } else if let address = request.prefill {
             app.pendingPerson = PersonRequest(address: address)
-        }
-    }
-
-    static func message(_ error: ContactEditError) -> String {
-        switch error {
-        case .noBook: L10n.string("There is no address book to save the contact in.")
-        case .empty: L10n.string("Add a name, organization, phone number or email address.")
-        case .store: L10n.string("The contact couldn't be saved. Try again.")
-        }
-    }
-
-    /// The label as shown: the usual ones in the app's language, any other as it was written, and
-    /// none as `none`, what the row is (Phone, Email, Address).
-    static func title(_ label: String, none: String = "") -> String {
-        switch label.lowercased() {
-        case "mobile", "cell": L10n.string("Mobile")
-        case "work": L10n.string("Work")
-        case "home": L10n.string("Home")
-        case "other": L10n.string("Other")
-        case "": none
-        default: label
         }
     }
 }

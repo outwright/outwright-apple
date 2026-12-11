@@ -2,84 +2,44 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
-import OutwrightNet
-import OutwrightSetup
-import OutwrightStore
-import OutwrightSync
+import OutwrightClient
+import OutwrightClientFakes
+import SwiftUI
 import Testing
 
 @testable import OutwrightUI
 
-/// What the device already has that differs from the file: after the button, each difference is
-/// asked in turn, and only then is anything added.
+/// What the device already has that differs from the file: after the button, the engine asks each
+/// difference in turn, and the screen shows each as its question until it is answered.
 @MainActor @Suite struct SetupDifferenceChoiceTests {
-    /// A device with one password account, through the real accounts part.
-    @MainActor struct Device {
-        let store: MailStore
-        let secrets = InMemorySecretStore()
-        let account: Account
-
-        init(password: String, signature: String = "") throws {
-            store = try MailStore(path: nil)
-            let endpoint = MailEndpoint(host: "mail.example.org", port: 993, security: "tls")
-            account = Account(
-                id: AccountID(raw: UUID()), displayName: "Pat", email: "pat@example.org", colorIndex: 0,
-                imap: endpoint, smtp: endpoint, user: "pat@example.org", signature: signature, sortOrder: 0)
-            try store.save(account)
-            try secrets.setPassword(Secret(password), for: account.id)
-        }
-
-        func exchange() -> SetupExchange {
-            let providers = ProviderSet([OwnServerProvider()])
-            let part = AccountsSetupPart(store: store, secrets: secrets, providers: providers)
-            let quick = Argon2Parameters(passes: 1, lanes: 1, memoryExponent: 10)
-            return SetupExchange(parts: [part], device: "Test phone", parameters: quick, secrets: secrets)
-        }
-
-        func model() -> SetupModel {
-            SetupModel(exchange: exchange(), unlock: SetupModelTests.FakeUnlock(answer: true))
-        }
-
-        var password: String? { try? secrets.password(for: account.id)?.reveal() }
-        var signature: String? { try? store.accounts().first?.signature }
+    /// A file opened to its preview, on an engine that finds the differences given.
+    func previewing(_ differences: [FakeSetup.Difference]) async throws -> Shown {
+        let fake = FakeSetup()
+        fake.change { $0.differences = differences }
+        let file = try SetupModelTests.file(fake)
+        let model = try await SetupModelTests.model(fake)
+        await model.open(file)
+        await model.enter(SetupModelTests.typed)
+        return Shown(model: model, fake: fake, file: file)
     }
 
-    /// A file opened to its preview, on the device it is restored to.
-    struct Previewing {
+    struct Shown {
         let model: SetupModel
-        let device: Device
+        let fake: FakeSetup
         let file: URL
-        let passphrase: Passphrase
     }
 
-    /// A file from a device with `there`, opened on one with `here`.
-    func previewing(
-        there: (password: String, signature: String) = ("hunter2", ""),
-        here: (password: String, signature: String) = ("chosen here", "")
-    ) async throws -> Previewing {
-        let passphrase = try Passphrase.generate()
-        let data = try await Device(password: there.password, signature: there.signature).exchange()
-            .makeFile(passphrase: passphrase)
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("setup.outwright-setup")
-        try data.write(to: url)
-        let device = try Device(password: here.password, signature: here.signature)
-        let model = device.model()
-        model.open(url)
-        await model.enter(passphrase.display)
-        return Previewing(model: model, device: device, file: url, passphrase: passphrase)
-    }
+    static let password = FakeSetup.Difference(kind: "accountSecret", account: "pat@example.org", id: "secret:pat")
+    static let signature = FakeSetup.Difference(kind: "signature", account: "pat@example.org", id: "signature:pat")
 
     /// Waits for the model to ask, and returns what it asks.
-    func asked(_ model: SetupModel) async -> SetupDifference? {
-        _ = await eventually { model.question != nil }
+    func asked(_ model: SetupModel) async throws -> SetupQuestion? {
+        try await waitUntil { model.question != nil }
         return model.question
     }
 
     @Test func buttonWithNoDifferenceRestoresAtOnce() async throws {
-        let shown = try await previewing(there: ("hunter2", ""), here: ("hunter2", ""))
+        let shown = try await previewing([])
         defer { SetupModelTests.remove(shown.file) }
 
         await shown.model.restore()
@@ -92,26 +52,26 @@ import Testing
     }
 
     @Test func differencesAreAskedOneAtATimeAfterTheButton() async throws {
-        let shown = try await previewing(there: ("hunter2", "Pat at work"), here: ("chosen here", "Pat on the phone"))
-        let (model, device) = (shown.model, shown.device)
+        let shown = try await previewing([Self.password, Self.signature])
+        let model = shown.model
         defer { SetupModelTests.remove(shown.file) }
         // Nothing is asked before the button.
         #expect(model.question == nil)
 
         let restoring = Task { await model.restore() }
-        let first = await asked(model)
+        let first = try await asked(model)
         #expect(first?.kind == .accountSecret)
-        #expect(device.password == "chosen here")
+        #expect(first?.text.english.contains("pat@example.org") == true)
+        #expect(first?.use.english == "Use it")
         model.answer(useOther: true)
 
-        _ = await eventually { model.question?.kind == .signature }
+        try await waitUntil { model.question?.kind == .signature }
         #expect(model.question?.kind == .signature)
         model.answer(useOther: false)
         await restoring.value
 
         #expect(model.question == nil)
-        #expect(device.password == "hunter2")
-        #expect(device.signature == "Pat on the phone")
+        #expect(shown.fake.state.answers.map(\.text) == ["use", "use", "keep"])
         guard case .report(let report) = model.state else {
             Issue.record("no report: \(model.state)")
             return
@@ -119,18 +79,22 @@ import Testing
         #expect(report.replaced == [SetupItem(kind: .account, label: "pat@example.org")])
     }
 
-    @Test func accountSwitchedOffIsLeftOffAndNotAsked() async throws {
-        let shown = try await previewing()
-        let (model, device) = (shown.model, shown.device)
+    /// An account switched off goes to the engine as left off; the switches change only while the
+    /// list waits for the button.
+    @Test func accountSwitchedOffIsLeftOff() async throws {
+        let shown = try await previewing([Self.password])
+        let model = shown.model
         defer { SetupModelTests.remove(shown.file) }
         #expect(model.isIncluded("pat@example.org"))
 
         model.setIncluded("Pat@example.org", false)
         #expect(!model.isIncluded("pat@example.org"))
         await model.restore()
+        model.setIncluded("pat@example.org", true)
+        #expect(!model.isIncluded("pat@example.org"))
 
         #expect(model.question == nil)
-        #expect(device.password == "chosen here")
+        #expect(shown.fake.state.answers == [EngineAnswer(text: "use", leaveOff: ["pat@example.org"])])
         guard case .report(let report) = model.state else {
             Issue.record("no report: \(model.state)")
             return
@@ -138,44 +102,59 @@ import Testing
         #expect(report.skipped.map(\.reason) == [.leftOff])
     }
 
-    @Test func aSecondRunAsksNothingAfterKeeping() async throws {
-        let shown = try await previewing()
-        defer { SetupModelTests.remove(shown.file) }
-        let restoring = Task { await shown.model.restore() }
-        _ = await asked(shown.model)
-        shown.model.answer(useOther: false)
-        await restoring.value
-
-        shown.model.open(shown.file)
-        await shown.model.enter(shown.passphrase.display)
-        await shown.model.restore()
-
-        #expect(shown.model.question == nil)
-        #expect(shown.device.password == "chosen here")
-    }
-
+    /// A new file opened while a question is up ends that question: the engine is told to stop.
     @Test func aNewPreviewForgetsAnUnfinishedQuestion() async throws {
-        let shown = try await previewing()
+        let shown = try await previewing([Self.password])
         let model = shown.model
         defer { SetupModelTests.remove(shown.file) }
         let restoring = Task { await model.restore() }
-        _ = await asked(model)
+        _ = try await asked(model)
 
-        model.open(shown.file)
+        await model.open(shown.file)
         await restoring.value
         #expect(model.question == nil)
-        #expect(shown.device.password == "chosen here")
+        #expect(model.state == .entry(problem: nil))
+        try await waitUntil { shown.fake.state.answers.last == EngineAnswer(text: "cancel") }
     }
+
+    #if canImport(AppKit)
+    /// Quit closes the question's alert too: the import stops, and nothing is added.
+    @Test func quittingEndsAnUnansweredQuestion() async throws {
+        let shown = try await previewing([Self.password])
+        let model = shown.model
+        defer { SetupModelTests.remove(shown.file) }
+        let restoring = Task { await model.restore() }
+        _ = try await asked(model)
+        let host = NSHostingView(rootView: Color.clear.setupQuestion(model))
+        host.frame = NSRect(x: 0, y: 0, width: 200, height: 200)
+        host.layoutSubtreeIfNeeded()
+
+        QuitSheets.close()
+
+        try await waitUntil { model.question == nil }
+        try await waitUntil { shown.fake.state.answers.last == EngineAnswer(text: "cancel") }
+        // A question left open (the fault) must not hang the test.
+        model.endQuestions()
+        await restoring.value
+        withExtendedLifetime(host) {}
+    }
+    #endif
 
     /// The question goes as soon as it is answered, so the alert never shows it again for a moment.
     @Test func answeringClearsTheQuestionAtOnce() async throws {
-        let shown = try await previewing()
+        let shown = try await previewing([Self.password])
         defer { SetupModelTests.remove(shown.file) }
         let restoring = Task { await shown.model.restore() }
-        _ = await asked(shown.model)
+        _ = try await asked(shown.model)
 
         shown.model.answer(useOther: false)
         #expect(shown.model.question == nil)
         await restoring.value
+    }
+
+    /// A question's words are the engine's, in the interface's language, shown as one line.
+    @Test func aQuestionsTextIsShownAsOneLine() {
+        #expect(SetupTextCleaning.line("Use it\u{202E} here\nnow") == "Use it here now")
+        #expect(SetupTextCleaning.line(String(repeating: "a", count: 2000)).count == SetupTextCleaning.longest)
     }
 }

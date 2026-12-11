@@ -1,37 +1,39 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
-/// The account's Notifications switch, and under it the build's alternative while push from the
-/// server is not on or the account uses it. Renders only: the account's form owns and loads the model.
+/// One account's Notifications switch in Settings › Notifications, headed by the account, and under
+/// it the build's alternative while push from the server is not on or the account uses it, and what
+/// went wrong. Renders only: the page owns and loads the model.
 struct NotificationsSection: View {
-    let account: Account
+    let account: EngineAccount
     let model: NotificationsToggleModel
     let alternative: (any PushAlternative)?
-    /// Where push is not included, what it says under the switch and links to.
-    let offering: (any Offering)?
 
     var body: some View {
         Section {
             Toggle(isOn: Binding(get: { model.isOn }, set: { isOn in Task { await model.set(isOn) } })) {
-                Text(ui: "Notifications")
+                HStack {
+                    Text(ui: "Notifications")
+                    // Switching waits for the servers (push off and on), the switch held meanwhile.
+                    if model.isWorking {
+                        Spacer()
+                        ProgressView()
+                    }
+                }
             }
             .disabled(model.isWorking)
-            .accessibilityIdentifier("settings.notifications")
+            .accessibilityIdentifier("settings.notifications.\(account.address)")
             if model.showsAlternative, let alternative {
                 alternative.row(for: account)
             }
+        } header: {
+            Text(verbatim: account.name.isEmpty || account.name == account.address
+                ? account.address : "\(account.name) (\(account.address))")
         } footer: {
-            VStack(alignment: .leading, spacing: 6) {
-                NotificationsStatus(model: model)
-                if let offering, !model.pushIncluded {
-                    offering.note(for: .push)
-                    NavigationLink(destination: offering.page()) { offering.linkTitle() }
-                        .accessibilityIdentifier("settings.notifications.offering")
-                }
-            }
+            NotificationsStatus(model: model)
         }
     }
 }

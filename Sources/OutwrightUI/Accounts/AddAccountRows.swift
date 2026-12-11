@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// A small heading between the groups of rows in the server settings.
@@ -18,8 +18,8 @@ struct ServerGroup: View {
 
 /// Host, port and encryption of one server.
 struct EndpointRows: View {
-    @Binding var endpoint: MailEndpoint?
-    let defaultPort: UInt16
+    @Binding var endpoint: EngineServer?
+    let defaultPort: Int
     /// The accessibility identifiers' middle part ("imap" or "smtp").
     let id: String
 
@@ -39,7 +39,7 @@ struct EndpointRows: View {
             }
             Picker(selection: security) {
                 Text(ui: "TLS").tag("tls")
-                Text(ui: "STARTTLS").tag("startTLS")
+                Text(ui: "STARTTLS").tag("starttls")
             } label: {
                 Text(ui: "Encryption")
             }
@@ -47,8 +47,8 @@ struct EndpointRows: View {
         }
     }
 
-    private var current: MailEndpoint {
-        endpoint ?? MailEndpoint(host: "", port: defaultPort, security: "tls")
+    private var current: EngineServer {
+        endpoint ?? EngineServer(host: "", port: defaultPort, security: "tls")
     }
 
     private var host: Binding<String> {
@@ -62,7 +62,8 @@ struct EndpointRows: View {
     private var port: Binding<String> {
         Binding { String(current.port) } set: { value in
             var next = current
-            next.port = UInt16(value.filter(\.isNumber).prefix(5)) ?? 0
+            // A port is at most 65535; anything else is no port.
+            next.port = Int(value.filter(\.isNumber).prefix(5)).flatMap { $0 <= 65_535 ? $0 : nil } ?? 0
             endpoint = next
         }
     }
@@ -78,11 +79,17 @@ struct EndpointRows: View {
 
 /// A row with its name before the field, so a filled-in field still says what it is (#59).
 struct LabeledField<Field: View>: View {
-    let label: LocalizedStringKey
+    let label: Text
     let field: Field
 
     init(_ label: LocalizedStringKey, @ViewBuilder field: () -> Field) {
-        self.label = label
+        self.label = Text(ui: label)
+        self.field = field()
+    }
+
+    /// A label already in the interface's language (a provider's).
+    init(verbatim label: String, @ViewBuilder field: () -> Field) {
+        self.label = Text(verbatim: label)
         self.field = field()
     }
 
@@ -90,9 +97,9 @@ struct LabeledField<Field: View>: View {
         LabeledContent {
             field
                 .multilineTextAlignment(.trailing)
-                .accessibilityLabel(Text(ui: label))
+                .accessibilityLabel(label)
         } label: {
-            Text(ui: label)
+            label
         }
     }
 }

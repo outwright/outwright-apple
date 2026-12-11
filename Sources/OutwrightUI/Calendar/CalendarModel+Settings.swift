@@ -5,6 +5,24 @@ import Foundation
 
 /// The view and the week stored while the calendar is open, as a restored setup writes them.
 extension CalendarModel {
+    /// The calendar of the Mac's Today pane: the agenda from today with the month above it, beside
+    /// the mail. The calendars shown are the Calendar section's; its view is its own and never kept,
+    /// so the Calendar section's stays the one chosen there.
+    static func todayPane(
+        app: AppModel, calendar: Calendar = .autoupdatingCurrent, now: (() -> Date)? = nil,
+        defaults: UserDefaults = .standard
+    ) -> CalendarModel {
+        let model = CalendarModel(app: app, calendar: calendar, now: now, defaults: defaults)
+        model.isTodayPane = true
+        model.applyingDefault = true
+        model.mode = .agenda
+        model.applyingDefault = false
+        model.resetAgenda(around: model.today)
+        model.showsMiniMonth = true
+        model.reload()
+        return model
+    }
+
     /// The view and the week last chosen, as the model starts; a launch argument's view goes before
     /// the stored one, and is not kept.
     func readStoredSettings() {

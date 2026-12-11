@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
 import SwiftUI
 
 /// The glass bar under a message: Reply (with Reply all and Forward behind its chevron), archive,
@@ -46,7 +45,7 @@ struct ActionBar: View {
             Spacer(minLength: 12)
             button("Delete", Icons.delete, action: delete)
             Spacer(minLength: 12)
-            if model.latest?.isFlagged == true {
+            if model.latest?.flagged == true {
                 button("Unflag", Icons.flag) { model.toggleFlag() }
                     .foregroundStyle(Theme.flag)
             } else {

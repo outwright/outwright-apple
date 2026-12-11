@@ -49,20 +49,29 @@ struct TabBar<Mail: View>: View {
         }
     }
 
+    /// A tab's screen.
+    @ViewBuilder private func section(_ tab: Tab) -> some View {
+        switch tab {
+        case .mail: tabContent(mail())
+        case .calendar: tabContent(calendarTab)
+        case .contacts: tabContent(ContactsView(app: app, model: contacts, calendar: calendar, wide: wide))
+        }
+    }
+
     private var tabs: some View {
         TabView(selection: $app.selectedTab) {
             SwiftUI.Tab(value: Tab.mail) {
-                tabContent(mail())
+                section(.mail)
             } label: {
                 ModuleLabel("Mail", systemImage: Icons.mail)
             }
             SwiftUI.Tab(value: Tab.calendar) {
-                tabContent(calendarTab)
+                section(.calendar)
             } label: {
                 ModuleLabel("Calendar", systemImage: Icons.calendar)
             }
             SwiftUI.Tab(value: Tab.contacts) {
-                tabContent(ContactsView(app: app, model: contacts, calendar: calendar, wide: wide))
+                section(.contacts)
             } label: {
                 ModuleLabel("Contacts", systemImage: Icons.contacts)
             }

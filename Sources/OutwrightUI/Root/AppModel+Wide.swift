@@ -1,19 +1,19 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-public import OutwrightModel
+import OutwrightClient
 
 /// The wide layouts' part of the app's state: search over the screen on a phone and in the list
 /// column on an iPad, and the iPad's sidebar.
 extension AppModel {
     /// The search button: in the columns search belongs to Mail's list, so another tab gives way.
-    func startSearch() {
+    public func startSearch() {
         if searchInColumns { selectedTab = .mail }
         isSearching = true
     }
 
     /// A message chosen among the results: beside search in the columns, else in place of the cover.
-    func openSearchResult(_ id: MessageID) {
+    func openSearchResult(_ id: String) {
         if searchInColumns {
             searchSelection = id
         } else {
@@ -43,7 +43,7 @@ extension AppModel {
     func searchChanged() {
         if isSearching {
             guard search == nil else { return }
-            let model = SearchModel(store: store, sync: sync, staged: pendingMail)
+            let model = SearchModel(app: self, staged: pendingMail)
             model.query = searchText
             search = model
         } else {
@@ -64,7 +64,7 @@ extension AppModel {
 
 /// Choosing what the list shows.
 extension AppModel {
-    public func open(_ folder: FolderID) {
+    public func open(_ folder: String) {
         scope = .folder(folder)
         openedFolder()
     }
@@ -72,6 +72,19 @@ extension AppModel {
     public func openAllInboxes() {
         scope = .allAccounts
         openedFolder()
+    }
+
+    /// An account was chosen in the iPad's rail: the list shows its Inbox (all inboxes for nil), and the
+    /// tab and the sidebar stay as they are.
+    public func showAccount(_ account: String?) {
+        if let account {
+            guard let inbox = engineFolders.first(where: { $0.account == account && $0.kind == .inbox }) else { return }
+            scope = .folder(inbox.id)
+        } else {
+            scope = .allAccounts
+        }
+        scopeBeforeDrafts = nil
+        if searchInColumns { isSearching = false }
     }
 
     /// A folder was chosen (the one shown, too): Mail shows it, in place of search in the columns, and

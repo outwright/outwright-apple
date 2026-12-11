@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// A repeat the custom screen edits: how often, on which days, and when it ends. It holds the rules
@@ -40,7 +40,7 @@ struct CustomRepeat: Equatable {
 
     /// The pattern a rule is for an event starting at `start`; nil when the rule says more than the
     /// screen shows.
-    init?(rule: RecurrenceRule, start: Date, phone: Calendar, zones: [String: ZoneRules] = [:]) {
+    init?(rule: RecurrenceRule, start: Date, phone: Calendar) {
         guard rule.rscale == nil, rule.skip == nil, rule.otherParts.isEmpty, rule.byYearDay.isEmpty,
             rule.byWeekNo.isEmpty, rule.byHour.isEmpty, rule.byMinute.isEmpty, rule.bySecond.isEmpty,
             rule.weekStart == 1
@@ -50,7 +50,7 @@ struct CustomRepeat: Equatable {
         guard take(rule, start: start, phone: phone) else { return nil }
         if let count = rule.count {
             end = .after(count)
-        } else if let until = rule.until, let last = until.instant(in: phone.timeZone, zones: zones) {
+        } else if let until = rule.until, let last = EventTime(until).instant(in: phone.timeZone) {
             end = .onDay(last)
         }
     }
@@ -125,7 +125,7 @@ struct CustomRepeat: Equatable {
         switch end {
         case .never: break
         case let .after(count): rule.count = min(max(count, Self.counts.lowerBound), Self.counts.upperBound)
-        case let .onDay(day): rule.until = Self.until(day, like: startTime, phone: phone)
+        case let .onDay(day): rule.until = Self.until(day, like: startTime, phone: phone).editTime
         }
         return rule
     }

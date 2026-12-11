@@ -12,11 +12,31 @@ settings:
     OUTWRIGHT_KEYCHAIN_GROUP: org.example.outwright
     OUTWRIGHT_RELAY: ""
     OUTWRIGHT_APP_GROUP: ""
+    OUTWRIGHT_ATTEST_SERVICE: ""
+    # No old app to hand over from.
+    OUTWRIGHT_OLD_KEYCHAIN_SERVICE: ""
+    OUTWRIGHT_OLD_PUSH_KEYCHAIN_SERVICE: ""
     OUTWRIGHT_APNS_ENVIRONMENT: production
+    # No installer of its own: Check for Updates links to the release instead of installing it.
+    OUTWRIGHT_INSTALLER_TEAM: ""
+# Each target links the open engine, bound by make engine-mobile (a build of one's own may link
+# another in its place through this template).
+targetTemplates:
+  Engine:
+    dependencies:
+      - framework: ../.build/engine-mobile/Engine.xcframework
+        embed: false
 targets:
   Outwright:
+    templates: [Engine]
     sources:
       - Compositions/Open
+      - PrivacyInfo.xcprivacy
   OutwrightNotificationService:
+    templates: [Engine]
     sources:
       - Compositions/OpenExtension
+  # The Mac app links no engine: it starts the daemon its bundle carries.
+  OutwrightMac:
+    sources:
+      - Compositions/MacOpen

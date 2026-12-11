@@ -1,17 +1,15 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
-import OutwrightStore
+import OutwrightClient
 import SwiftUI
 
 /// The mail list: the header, conversations by day, swipes, pull to refresh, and the
 /// floating Drafts / New mail capsule; a long press starts selection mode, with its own bar.
 struct InboxView: View {
-    @ScaledMetric(relativeTo: .body) private var loadingRow: CGFloat = 44
     @Bindable var app: AppModel
     @Bindable var model: InboxModel
-    @Binding var path: [MessageID]
+    @Binding var path: [String]
     /// Beside the open message on a wide screen: a tap selects the row instead of opening it.
     var selects = false
     @AppStorage(SettingsKeys.focusedInbox) private var focusedInbox = true
@@ -19,6 +17,8 @@ struct InboxView: View {
     @AppStorage(SettingsKeys.swipeLeading) private var swipeRight = SwipeAction.leadingDefault.rawValue
     @AppStorage(SettingsKeys.swipeTrailing) private var swipeLeft = SwipeAction.trailingDefault.rawValue
     @Environment(\.undoToastRoom) private var toastRoom
+    /// The size of the floating actions at the foot, so the status line stands beside them.
+    @State private var actionsSize = CGSize.zero
     /// The conversations to move, while the folder picker is open.
     @State private var moving: Chosen?
     /// The conversations to delete for good, while the question is asked.
@@ -28,7 +28,28 @@ struct InboxView: View {
         VStack(spacing: 0) {
             InboxHeader(app: app, inbox: model)
             if model.failed || app.pendingMail.failed {
-                ProblemBanner(text: L10n.string("Mail couldn't be read from this phone's storage."))
+                ProblemBanner(text: L10n.string(DeviceKind.naming("Mail couldn't be read from this phone's storage.")))
+            }
+            if app.engineStatus == .gone {
+                ProblemBanner(
+                    text: L10n.string(
+                        "Outwright stopped working in the background. It starts again when you return to the app."))
+            }
+            if app.engineStatus == .ready, !app.engineTakesAppForOwner {
+                ProblemBanner(
+                    text: L10n.string(
+                        """
+                        Outwright's daemon can't verify this build of the app, so it asks in a system alert before \
+                        each send and refuses some of the app's own actions. A build signed with your own Apple team \
+                        doesn't have this.
+                        """))
+            }
+            if app.messageNotSent {
+                Button { app.messageNotSent = false } label: {
+                    ProblemBanner(text: L10n.string("A message wasn't sent. It's in Drafts."))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text(ui: "Tap to dismiss"))
             }
             if app.draftNotKept != nil {
                 Button { app.draftNotKept = nil } label: {
@@ -37,10 +58,26 @@ struct InboxView: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(Text(ui: "Tap to dismiss"))
             }
+            if app.refreshFailed {
+                Button { app.refreshFailed = false } label: {
+                    ProblemBanner(text: L10n.string("Your mail server could not be asked. Try again."))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text(ui: "Tap to dismiss"))
+            }
+            NotSavedBanner(app: app)
+            if app.push.doNotDisturbNotTold {
+                Button { app.push.doNotDisturbNotTold = false } label: {
+                    ProblemBanner(text: L10n.string("Notifications couldn't be changed. Try again."))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text(ui: "Tap to dismiss"))
+            }
             AttentionBanners(app: app)
             list
         }
         .background(Theme.background)
+        .modifier(WorkStatusFoot(app: app, hidden: toastRoom > 0 || model.isSelecting, beside: actionsSize))
         .overlay(alignment: .bottomTrailing) {
             Group {
                 if model.isSelecting {
@@ -50,6 +87,7 @@ struct InboxView: View {
                     FloatingActions(app: app)
                 }
             }
+            .onGeometryChange(for: CGSize.self, of: \.size) { actionsSize = $0 }
             .padding(.trailing, 16)
             .padding(.bottom, 12 + toastRoom)
             .animation(.snappy, value: toastRoom)
@@ -57,11 +95,14 @@ struct InboxView: View {
         }
         .sheet(item: $moving, onDismiss: { app.openPending() }, content: { chosen in
             let targets = model.moveTargets(chosen.ids)
-            MovePicker(folders: targets, newFolder: app.newFolder(in: targets)) { folder in
+            let newFolder = targets.first.flatMap { app.newFolder(account: $0.folder.account) }
+            MovePicker(choices: targets.map(MoveChoice.init), newFolder: newFolder) { folder in
                 withAnimation { model.move(chosen.ids, to: folder) }
             }
+            .sheetSize(.card)
         })
         .closesForEvents(isOpen: moving != nil) { moving = nil }
+        .closesForQuit($deletingForGood)
         .confirmationDialog(
             Text(ui: "Delete for good?"), isPresented: Binding(
                 get: { deletingForGood != nil }, set: { if !$0 { deletingForGood = nil } }),
@@ -79,13 +120,12 @@ struct InboxView: View {
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
-        .task(id: model.observed) { await model.observe() }
         .onChange(of: app.scope) { _, scope in model.scope = scope }
         .onChange(of: focusedInbox, initial: true) { _, isOn in model.isFocusedInboxOn = isOn }
     }
 
     /// Delete: through the undo window, or for good once asked where it is for good.
-    private func delete(_ ids: Set<MessageID>) {
+    private func delete(_ ids: Set<String>) {
         if model.needsConfirmation(for: .delete) {
             deletingForGood = Chosen(ids)
         } else {
@@ -93,104 +133,49 @@ struct InboxView: View {
         }
     }
 
-    /// The list is empty because the mail is still on its way: the account in view, or any of them
-    /// when all are shown, has not looked at its Inbox yet.
-    private var waitsForFirstSync: Bool {
-        if let account = app.accountInView { return app.isFirstSync(account.id) }
-        if case .folder = model.scope { return false }
-        return app.accounts.contains { app.isFirstSync($0.id) }
-    }
-
-    private var showsAccountColors: Bool {
-        if case .allAccounts = model.scope { return app.accounts.count > 1 }
-        return false
-    }
-
     private var list: some View {
         List {
+            // The top of what is held, with pages let go of above it: while it is in sight, they are read again.
+            if model.hasMoreAbove {
+                MailListEdge(inbox: model, edge: .top, style: .regular)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Theme.background)
+            }
             ForEach(Array(model.sections.enumerated()), id: \.element.id) { index, section in
                 Section {
                     ForEach(section.rows) { row in
-                        rowView(row)
+                        rowView(row, label: section.labels[row.id] ?? "")
                     }
                 } header: {
-                    if index > 0 || !Calendar.autoupdatingCurrent.isDateInToday(section.id) {
-                        SectionHeader(verbatim: section.title)
-                    }
+                    MailDayHeader(section: section, isFirst: index == 0, style: .regular)
                 }
             }
             // The end of the list: while it is in sight, more is shown, and older mail fetched.
-            HStack {
-                Spacer()
-                if model.isLoadingOlder {
-                    ProgressView()
-                }
-                Spacer()
-            }
-            .frame(minHeight: loadingRow)
-            .listRowSeparator(.hidden)
-            .listRowBackground(Theme.background)
-            .accessibilityIdentifier("inbox.end")
-            .task(id: model.limit) { await model.loadMore() }
+            MailListEdge(inbox: model, edge: .end, style: .regular)
+                .listRowSeparator(.hidden)
+                .listRowBackground(Theme.background)
+                .accessibilityIdentifier("inbox.end")
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .contentMargins(.bottom, 90, for: .scrollContent)
         .refreshable { await model.refresh() }
-        .overlay {
-            if model.sections.isEmpty, model.filter != .all {
-                ContentUnavailableView {
-                    Label { Text(ui: "No mail matches the filter") } icon: { Image(systemName: Icons.filter) }
-                } actions: {
-                    Button { model.filter = .all } label: { Text(ui: "Clear filter") }
-                        .accessibilityIdentifier("inbox.clearFilter")
-                }
-            } else if model.sections.isEmpty, app.accounts.isEmpty {
-                NoAccountView(app: app, icon: Icons.mail, message: "Add an account to read your mail.")
-            } else if model.sections.isEmpty, waitsForFirstSync {
-                VStack(spacing: 14) {
-                    ProgressView()
-                    Text(ui: "Getting your mail…")
-                        .font(.headline)
-                        .foregroundStyle(Theme.secondaryText)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("inbox.gettingMail")
-                // Until the coordinator has looked: asked again every few seconds while this shows.
-                .task {
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(2))
-                        await app.updateFirstSync()
-                    }
-                }
-            } else if model.sections.isEmpty, model.showsFocusedOther, model.inboxClass == .focused {
-                ContentUnavailableView {
-                    Label { Text(ui: "Nothing in Focused") } icon: { Image(systemName: Icons.focused) }
-                } description: {
-                    Text(ui: "Newsletters and the like are in Other.")
-                } actions: {
-                    Button { model.inboxClass = .other } label: { Text(ui: "See Other") }
-                        .accessibilityIdentifier("inbox.seeOther")
-                }
-            } else if model.sections.isEmpty {
-                ContentUnavailableView {
-                    Label { Text(ui: "No mail") } icon: { Image(systemName: Icons.folder(model.folderKind ?? .inbox)) }
-                } description: {
-                    Text(ui: "Nothing here right now.")
-                }
-            }
-        }
+        .openSyncSpinner(model.syncsOnOpen)
+        .overlay { MailListEmpty(app: app, inbox: model, style: .regular) }
     }
 
-    private func rowView(_ row: MessageRow) -> some View {
+    private func rowView(_ row: MailRow, label: String) -> some View {
         let isChosen = model.selection.contains(row.id)
         let isOpenBeside = selects && model.selected == row.id
         return MessageRowView(
-            row: row, label: model.label(row),
-            accountColor: showsAccountColors ? accountColor(row.accountID) : nil,
+            row: row, label: label,
+            accountColor: model.accountColor(row.account).map(Theme.avatarColor),
             isSelected: model.isSelecting ? isChosen : nil)
             .contentShape(Rectangle())
             .onTapGesture { tap(row) }
+            // Where there are windows (the Mac), a double-click opens the conversation in one of its own.
+            .simultaneousGesture(
+                TapGesture(count: 2).onEnded { openInWindow(row) }, isEnabled: app.capabilities.windows)
             .onLongPressGesture(minimumDuration: 0.4) { withAnimation(.snappy) { model.beginSelecting(row.id) } }
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { tap(row) }
@@ -208,10 +193,11 @@ struct InboxView: View {
             }
     }
 
-    private func tap(_ row: MessageRow) {
+    private func tap(_ row: MailRow) {
         if model.isSelecting {
             withAnimation(.snappy) { model.toggleSelection(row.id) }
         } else if model.folderKind == .drafts {
+            // A draft opens in compose, to go on writing it.
             app.compose(.draft(row.id))
         } else if selects {
             model.selected = row.id
@@ -220,8 +206,14 @@ struct InboxView: View {
         }
     }
 
+    /// A double-click: a message opens in a window (a draft has opened in compose with the first click).
+    private func openInWindow(_ row: MailRow) {
+        guard !model.isSelecting, model.folderKind != .drafts else { return }
+        app.openMessageWindow(row.id)
+    }
+
     /// The button a swipe from `edge` shows, as Settings chose it; none for None.
-    @ViewBuilder private func swipeButton(_ edge: SwipeEdge, _ row: MessageRow) -> some View {
+    @ViewBuilder private func swipeButton(_ edge: SwipeEdge, _ row: MailRow) -> some View {
         let action = model.swipeAction(edge)
         switch action {
         case .none:
@@ -239,38 +231,37 @@ struct InboxView: View {
         case .move:
             Button { moving = Chosen([row.id]) } label: { ModuleLabel("Move", systemImage: Icons.move) }
                 .tint(Theme.move)
-        case .archive, .flag, .read:
+        case .archive, .flag, .read, .junk:
             Button {
                 withAnimation { model.swipe(edge, on: row.id) }
             } label: {
                 swipeLabel(action, row)
             }
-            .tint(action == .archive ? Theme.archive : action == .flag ? Theme.flag : Theme.read)
+            .tint(action.tint)
         }
     }
 
-    @ViewBuilder private func swipeLabel(_ action: SwipeAction, _ row: MessageRow) -> some View {
+    @ViewBuilder private func swipeLabel(_ action: SwipeAction, _ row: MailRow) -> some View {
         switch action {
         case .archive: ModuleLabel("Archive", systemImage: Icons.archive)
-        case .flag where row.isFlagged: ModuleLabel("Unflag", systemImage: Icons.unflag)
+        case .flag where row.flagged: ModuleLabel("Unflag", systemImage: Icons.unflag)
         case .flag: ModuleLabel("Flag", systemImage: Icons.flag)
-        case .read where row.isRead: ModuleLabel("Mark as unread", systemImage: Icons.unread)
+        case .read where !row.unread: ModuleLabel("Mark as unread", systemImage: Icons.unread)
         case .read: ModuleLabel("Mark as read", systemImage: Icons.markRead)
+        case .junk where model.folderKind == .junk:
+            ModuleLabel("Not junk", systemImage: Icons.folder(MailFolderKind.inbox))
+        case .junk: ModuleLabel("Junk", systemImage: Icons.junk)
         case .delete, .move, .none: EmptyView()
         }
-    }
-
-    private func accountColor(_ id: AccountID) -> Color? {
-        app.accounts.first { $0.id == id }.map { Theme.avatarColor($0.colorIndex) }
     }
 }
 
 /// Conversations an action waits on (the folder picker, a question), by their rows.
 struct Chosen: Identifiable {
     let id = UUID()
-    let ids: Set<MessageID>
+    let ids: Set<String>
 
-    init(_ ids: Set<MessageID>) {
+    init(_ ids: Set<String>) {
         self.ids = ids
     }
 }

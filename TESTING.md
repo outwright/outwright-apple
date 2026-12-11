@@ -2,31 +2,39 @@
 
 ## What is here
 
-- **Unit tests** in `Tests/`, one target per module, run with `make test`, in Debug and again
-  built optimized as the App Store build is, since some compiler faults show only there.
-- **Fake servers** in `Sources/OutwrightFakes`: IMAP, SMTP, CalDAV, CardDAV, JMAP and the push
-  relay, in process on loopback. The tests talk to them over real connections, with
-  synthetic mail on `example.org` addresses. No test ever touches a real mailbox.
-- **Property tests:** readers of outside data are fed arbitrary bytes and must never crash.
-- **Lint:** SwiftLint, strict, enforces the rules in [AGENTS.md](AGENTS.md),
+- **Unit tests** in `Tests/`, one target per module, run with `make test-swift` (part of `make test`) in Debug,
+  and with `make test-optimized` built optimized as the App Store build is, since some compiler
+  faults show only there (slow; the maintainer's CI runs it on every push, in `make ci`).
+- **A scripted engine** in `Sources/OutwrightClientFakes`: the app's tests talk to it over the
+  engine's protocol, as the app talks to the engine, with synthetic mail on `example.org`
+  addresses, and a fake HTTP server on loopback for what the app fetches itself. No test ever
+  touches a real mailbox.
+- **Lint:** SwiftLint, strict, enforces the project's rules,
   including no traps and no web view outside the reading pane.
 
-`make test` builds everything, the iOS app included, and runs all of it; run it before you open
-a pull request.
+**No clock decides a test.** A test takes its order from gates (a held channel, a fake's hold and release) or from waiting on the state itself, so it passes on a loaded machine exactly as on an idle one. The wait helpers, Go's `engine/fakes/wait` and Swift's `Sources/OutwrightClientFakes/Waiting.swift` (`waitUntil`), hold the only clock a test may touch: a one-minute hang guard that fails the test when it runs out. No sleep makes something happen, no short deadline decides an outcome, and an absence is proven by a barrier the system must pass after it. `make lint` (`.swiftlint-tests.yml`) and the engine's arch test refuse a sleep, a timer or a short timeout in test code outside the helpers. To prove a test still fails on its fault, break the behaviour and run it with `OUTWRIGHT_TEST_WAIT=5s`, which shortens the helpers' limit; nothing else sets it. A timer in product code (a timeout, a deadline, a poll or retry interval) is reached through a seam whose nil is the real clock, and the test fires it by hand; a test never gives the product a short duration and waits for it to pass.
+
+`make test` runs every unit test and builds nothing a test does not need; run it before you open a pull
+request. `make build` builds the apps, and `make ci` runs both and `make test-optimized`.
+
+## Fuzz tests
+
+Readers of outside data are fed arbitrary bytes and must never crash or panic. The fuzz tests are no unit tests and `make test` leaves them out: `make fuzz` runs them, the Go ones fuzzed for `FUZZTIME` each (default 10s) and the Swift suites named `FuzzTests`. A change to an interface runs that interface's fuzz tests (`make fuzz-go PKG=… RUN=…`, `make fuzz-swift FILTER=…`).
 
 ## The engine
 
-The engine in Go (`engine/`: the daemon `outwrightd` and the `outwright` command and MCP server)
-has tests of its own, which `make test` runs (`make engine-test`, then `make engine-cross`):
+The engine in Go (`engine/`: what the app links, and the daemon `outwrightd` with the
+`outwright` command and MCP server) has tests of its own, which `make test-go` runs
+(part of `make test`):
 
 - **Unit tests** beside each package, with `go test`.
 - **Fake servers** in `engine/fakes`: IMAP, SMTP, CalDAV and CardDAV, Graph and OAuth, in process
-  on loopback, with synthetic mail on `example.org` addresses, as for the app.
-- **Fuzz tests:** every reader of outside data is fed arbitrary bytes and must never panic.
+  on loopback, with synthetic mail on `example.org` addresses.
 - **The layering:** `engine/arch_test.go` fails on a package that imports one it may not.
 - **The MCP server:** a golden file over every tool's schema, and the MCP specification's cases.
 - **The clients end to end:** the CLI and the MCP server against a daemon run on the fakes.
-- **gofmt**, and a vet of every portable package for Linux and Windows.
+- **gofmt** and **go vet**, here and for every portable package on Linux and Windows. The
+  packages the phone links are bound for iOS with gomobile by `make build`.
 
 ## What runs on a pull request
 

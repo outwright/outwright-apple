@@ -3,74 +3,135 @@
 
 public import Foundation
 public import Observation
-public import OutwrightModel
-public import OutwrightStore
+public import OutwrightClient
 
-/// The mail list of a folder, or of every account's Inbox: Focused or Other, a filter, by day.
+/// The mail list of a folder, or of every account's Inbox: Focused or Other, a filter, by day, as
+/// the engine lists it, kept current by its broadcasts.
 @Observable @MainActor
 public final class InboxModel {
-    @ObservationIgnored let store: MailStore
+    @ObservationIgnored let app: AppModel
     @ObservationIgnored let refresher: @MainActor () async -> Void
-    /// Brings older mail of a list from the servers.
-    @ObservationIgnored let olderFetcher: @MainActor (InboxScope) async -> OlderMail
     @ObservationIgnored let now: () -> Date
     @ObservationIgnored let calendar: Calendar
+    /// The labels of the messages listed under an open conversation's row, worked out once a day.
+    @ObservationIgnored private var rowLabels = RowLabels()
     @ObservationIgnored let defaults: UserDefaults
     /// The move or delete waiting out its undo window: its rows are left out.
     @ObservationIgnored public let pending: PendingMail
 
-    public var scope: InboxScope {
+    public var scope: MailScope {
         didSet {
             guard scope != oldValue else { return }
             selected = nil
             selection = []
-            startOver()
+            let old = ListKey(scope: oldValue, focus: focus(scope: oldValue), filter: filter)
+            folderKindMayHaveChanged()
+            openSyncMayHaveChanged()
+            switchList(from: old)
         }
     }
     /// The message beside the list on a wide screen. When it leaves the list, the next one takes its place.
-    public var selected: MessageID?
+    public var selected: String?
     /// The rows chosen in selection mode (a long press starts it); empty: not selecting.
-    public var selection: Set<MessageID> = []
+    public var selection: Set<String> = []
 
     /// Whether the message is a row of the list.
-    public func shows(_ message: MessageID) -> Bool {
-        sections.contains { $0.rows.contains { $0.id == message } }
+    public func shows(_ message: String) -> Bool {
+        grouping.contains(message)
     }
     /// Settings › Focused Inbox: when off, an Inbox shows both classes and no Focused/Other control.
     public var isFocusedInboxOn: Bool {
-        didSet { if isFocusedInboxOn != oldValue { reload() } }
+        didSet {
+            guard isFocusedInboxOn != oldValue else { return }
+            let old = focus(scope: scope, focusedInboxOn: oldValue)
+            switchList(from: ListKey(scope: scope, focus: old, filter: filter))
+        }
     }
-    public var inboxClass: InboxClass = .focused {
-        didSet { if inboxClass != oldValue { listChosen() } }
+    public var inboxClass: MailFocus = .focused {
+        didSet {
+            guard inboxClass != oldValue else { return }
+            listChosen(from: ListKey(scope: scope, focus: focus(scope: scope, inboxClass: oldValue), filter: filter))
+        }
     }
-    public var filter: InboxFilter = .all {
-        didSet { if filter != oldValue { listChosen() } }
+    public var filter: MailListFilter = .all {
+        didSet {
+            guard filter != oldValue else { return }
+            listChosen(from: ListKey(scope: scope, focus: focus, filter: oldValue))
+        }
     }
     /// The owner chose another list (a filter, Focused or Other): the open message goes when it is not in it.
-    @ObservationIgnored private var dropsHidden = false
-    /// Rows shown at most: a page more each time the end of the list is reached.
-    public private(set) var limit = InboxModel.page
+    @ObservationIgnored var dropsHidden = false
+    /// Rows shown at least: a page more each time the end of the list is reached.
+    public internal(set) var limit = InboxModel.page
     public static let page = 200
+    /// The most pages the list holds at once: scrolled far, it lets go of the pages furthest from
+    /// what is shown and reads them again by their cursors when they come back into view, so what is
+    /// drawn never grows with how far the owner scrolled.
+    public static let pagesHeld = 3
+    /// The pages held, top first (`HeldPage`).
+    @ObservationIgnored var heldPages: [HeldPage] = []
+    /// The pages let go of above the held ones, the nearest last.
+    @ObservationIgnored var pagesAbove: [HeldPage] = []
+    /// The rows let go of because they were scrolled far away: they have not left the list, so a
+    /// selection keeps them and an action on it acts on them.
+    @ObservationIgnored public internal(set) var scrolledAway: Set<String> = []
+    /// Those rows as they were let go of, by id.
+    @ObservationIgnored var awayRows: [String: MailRow] = [:]
+    /// Pages were let go of above: the top of what is shown reads them again.
+    public internal(set) var hasMoreAbove = false
+    /// Counts the pages read again above (what the top of the list follows).
+    public internal(set) var aboveReads = 0
     /// Older mail is being fetched from the servers for the end of the list.
-    public private(set) var isLoadingOlder = false
-    @ObservationIgnored private var serverMayHaveMore = true
-    @ObservationIgnored private var shownCount = 0
-    public private(set) var sections: [DaySection] = []
-    /// The kind of folder in view; nil for every account's Inbox.
-    public private(set) var folderKind: FolderKind?
-    /// The store failed the last time it was asked.
+    public internal(set) var isLoadingOlder = false
+    @ObservationIgnored var serverMayHaveMore = true
+    /// The rows the engine has given, newest first, where its next page starts and where the last
+    /// page read started.
+    @ObservationIgnored var list = RowList()
+    @ObservationIgnored var next: String?
+    @ObservationIgnored var lastPage: String?
+    /// The lists shown before, kept to show at once when shown again.
+    @ObservationIgnored let cache = ListCache()
+    /// What is shown, by day, kept as rows change.
+    @ObservationIgnored var grouping = DayGrouping()
+    /// What was shown before a switch to a list with nothing kept: its read follows the open message from it.
+    @ObservationIgnored var followFrom: DayGrouping?
+    /// The open conversation's row kept in a filtered list it left only because it was read.
+    @ObservationIgnored var keptOpen: MailRow?
+    /// The rows left out because a staged move or delete is about them, as last shown.
+    @ObservationIgnored var shownHidden: Set<String> = []
+    public internal(set) var sections: [DaySection] = []
+    /// The kind of folder in view; nil for every account's Inbox. Worked out when the list or the
+    /// folders change, never on every read.
+    public private(set) var folderKind: MailFolderKind?
+    /// Each account's colour where the rows mix accounts (All inboxes with more than one); empty else.
+    public internal(set) var accountColors: [String: Int] = [:]
+    /// The engine failed the last time it was asked.
     public internal(set) var failed = false
-    public private(set) var isRefreshing = false
+    public private(set) var isRefreshing = false { didSet { openSyncMayHaveChanged() } }
+    /// What the list does now (a change, a refetch), one after another.
+    @ObservationIgnored var work: Task<Void, Never>?
+    /// The load of the list in view: a switch cancels it, and runs its own ahead of `work`.
+    @ObservationIgnored var loading: Task<Void, Never>?
+    /// Counts the list's loads: a merge begun before a later load is dropped.
+    @ObservationIgnored var loads = 0
+    /// Counts the switches to another list: what was queued for the one before does nothing.
+    @ObservationIgnored var switches = 0
+    /// The threads waiting to be fetched again together, and whether their read is queued.
+    @ObservationIgnored var refetching = Refetching()
+
+    struct Refetching {
+        var threads: Set<String> = []
+        var removed: Set<String> = []
+        var queued = false
+    }
 
     public init(
-        store: MailStore, scope: InboxScope, calendar: Calendar = .autoupdatingCurrent,
+        app: AppModel, scope: MailScope, calendar: Calendar = .autoupdatingCurrent,
         now: @escaping () -> Date = Date.init, refresher: @escaping @MainActor () async -> Void = {},
-        olderFetcher: @escaping @MainActor (InboxScope) async -> OlderMail = { _ in .noneLeft },
         defaults: UserDefaults = .standard, pending: PendingMail? = nil
     ) {
-        self.olderFetcher = olderFetcher
-        self.store = store
-        self.pending = pending ?? PendingMail(store: store)
+        self.app = app
+        self.pending = pending ?? app.pendingMail
         self.defaults = defaults
         isFocusedInboxOn = defaults.object(forKey: SettingsKeys.focusedInbox) as? Bool ?? true
         self.scope = scope
@@ -78,7 +139,41 @@ public final class InboxModel {
         self.now = now
         self.refresher = refresher
         self.pending.watch(self)
+        app.listenToMail(self)
+        folderKind = Self.kind(of: scope, in: app.engineFolders)
+        openSyncMayHaveChanged()
+        followAccountColors()
+        followClock()
         reload()
+    }
+
+    /// The list is empty because the mail is still on its way: the engine has not yet said which
+    /// accounts there are (a launch, until it answers), or the account in view, or any of them when
+    /// all are shown, has not ended its first sync yet.
+    public var waitsForMail: Bool {
+        guard sections.isEmpty else { return false }
+        guard app.engineAccountsRead else { return true }
+        if let account = app.engineAccountInView { return app.isFirstSync(account.id) }
+        if case .folder = scope { return false }
+        return app.engineAccounts.contains { app.isFirstSync($0.id) }
+    }
+
+    /// The engine syncs the folder on screen because the owner opened it: the list shows the
+    /// spinner a pull shows, unless a pull is on (its own spinner shows). The engine's other syncs
+    /// of the folder stay on the status line. Worked out when the engine's work, the list or a pull
+    /// changes, and set only when it flips, so the engine's progress never redraws the list.
+    public private(set) var syncsOnOpen = false
+
+    func openSyncMayHaveChanged() {
+        let now: Bool
+        if !isRefreshing, case .folder(let folder) = scope {
+            now = app.engineActivity.values.contains { activity in
+                activity.work.contains { $0.opened && $0.kind == .sync && $0.folder == folder }
+            }
+        } else {
+            now = false
+        }
+        if now != syncsOnOpen { syncsOnOpen = now }
     }
 
     /// Focused and Other sort an Inbox only, and only while the setting is on.
@@ -86,110 +181,55 @@ public final class InboxModel {
         isFocusedInboxOn && (folderKind == nil || folderKind == .inbox)
     }
 
-    public var query: InboxQuery {
-        InboxQuery(scope: scope, inboxClass: showsFocusedOther ? inboxClass : nil, filter: filter)
+    /// Which of the Inbox's mail the engine is asked for.
+    var focus: MailListFocus {
+        focus(scope: scope)
     }
 
-    public func reload() {
-        switch scope {
-        case .allAccounts: folderKind = nil
-        case .folder(let id): folderKind = store.findFolder(id)?.kind ?? .other
-        }
-        do {
-            show(try store.messages(query, limit: limit))
-        } catch {
-            failed = true
-        }
+    /// Which of the Inbox's mail the engine is asked for in `scope`, with `inboxClass` chosen and
+    /// Focused Inbox on or off.
+    func focus(scope: MailScope, inboxClass: MailFocus? = nil, focusedInboxOn: Bool? = nil) -> MailListFocus {
+        let kind = scope == self.scope ? folderKind : Self.kind(of: scope, in: app.engineFolders)
+        guard focusedInboxOn ?? isFocusedInboxOn, kind == nil || kind == .inbox else { return .all }
+        return (inboxClass ?? self.inboxClass) == .focused ? .focused : .other
     }
 
-    /// What `observe` follows: a change of it restarts the observation.
-    public var observed: ObservedList {
-        ObservedList(query: query, limit: limit)
+    /// The list in view.
+    var key: ListKey { ListKey(scope: scope, focus: focus, filter: filter) }
+
+    /// The kind of the scope's folder; nil for every account's Inbox.
+    static func kind(of scope: MailScope, in folders: [MailFolder]) -> MailFolderKind? {
+        scope.folder.map { id in folders.first { $0.id == id }?.kind ?? .other }
     }
 
-    public struct ObservedList: Hashable {
-        let query: InboxQuery
-        let limit: Int
-    }
-
-    /// Follows the store until the task is cancelled (the view goes, or the query changes).
-    public func observe() async {
-        let watched = observed
-        for await rows in store.observe(watched.query, limit: watched.limit) {
-            guard watched == observed else { return }
-            show(rows)
+    /// Runs `body` after what the list does now.
+    func enqueue(_ body: @escaping @MainActor () async -> Void) {
+        let previous = work
+        work = Task {
+            await previous?.value
+            await body()
         }
     }
 
-    /// The end of the list was reached: a page more of what the phone holds, else older mail
-    /// from the servers while they have any. A fetch that failed adds no page, so the end of the
-    /// list asks again only when it is reached again, not over and over while it is in view.
-    public func loadMore() async {
-        guard !isLoadingOlder else { return }
-        if shownCount < limit {
-            guard serverMayHaveMore else { return }
-            let asked = scope
-            isLoadingOlder = true
-            let older = await olderFetcher(asked)
-            isLoadingOlder = false
-            guard asked == scope, older != .failed else { return }
-            serverMayHaveMore = older == .more
+    /// Waits until what the list was asked to do is done, its load too (for tests, and a pull).
+    public func settled() async {
+        while true {
+            let (changes, load) = (work, loading)
+            await changes?.value
+            await load?.value
+            if work == changes, loading == load { return }
         }
-        limit += Self.page
-        reload()
     }
 
-    private func listChosen() {
+    private func listChosen(from old: ListKey) {
         dropsHidden = true
-        startOver()
-        dropsHidden = false
+        switchList(from: old)
     }
 
-    private func startOver() {
-        limit = Self.page
-        serverMayHaveMore = true
-        reload()
-    }
-
-    private func show(_ rows: [MessageRow]) {
-        shownCount = rows.count
-        failed = false
-        let before = sections.flatMap(\.rows)
-        let rows = keepingTheOpenConversation(staged(rows), before: before)
-        sections = DaySections.group(rows, now: now(), calendar: calendar)
-        selected = PaneSelection.following(selected, old: before.map(\.id), new: rows.map(\.id))
-        if !selection.isEmpty { selection.formIntersection(rows.map(\.id)) }
-    }
-
-    /// The rows without those a staged move or delete is about.
-    private func staged(_ rows: [MessageRow]) -> [MessageRow] {
-        let hidden = pending.hidden
-        return hidden.isEmpty ? rows : rows.filter { !hidden.contains($0.id) }
-    }
-
-    /// The open conversation stays in view while it is read: a reply to it moves the selection to its
-    /// new newest row, and a message that leaves a filtered list only because it was read or flagged
-    /// meanwhile (opening it marks it read) stays until another is opened. Moving it to another folder,
-    /// or to Other or Focused, still takes it out.
-    private func keepingTheOpenConversation(_ rows: [MessageRow], before: [MessageRow]) -> [MessageRow] {
-        guard let open = selected, !rows.contains(where: { $0.id == open }), !pending.hidden.contains(open),
-            let old = before.first(where: { $0.id == open }) else { return rows }
-        if let newest = rows.first(where: { $0.threadID == old.threadID && $0.accountID == old.accountID }) {
-            selected = newest.id
-            return rows
-        }
-        guard filter != .all, !dropsHidden, var kept = (try? store.message(open)) ?? nil,
-            kept.folderID == old.folderID, !showsFocusedOther || kept.inboxClass == old.inboxClass
-        else { return rows }
-        kept.threadCount = old.threadCount
-        var shown = rows
-        shown.insert(kept, at: shown.firstIndex { $0.date < kept.date } ?? shown.endIndex)
-        return shown
-    }
-
-    /// The time or day a row shows.
-    public func label(_ row: MessageRow) -> String {
-        DaySections.rowLabel(row.date, now: now(), calendar: calendar)
+    /// The time or day a message of an open conversation shows under its row (a row of the list
+    /// carries its own, `DaySection.labels`).
+    public func label(_ row: MailRow) -> String {
+        rowLabels.label(row.date, now: now(), calendar: calendar)
     }
 
     /// What a swipe from `edge` does: Settings' choice, or the default when none is made or the stored
@@ -208,16 +248,17 @@ public final class InboxModel {
         action == .delete && folderKind == .trash
     }
 
-    /// What a swipe from `edge` on the row does, as Settings chose it. Delete, Archive and Move wait
-    /// out the undo window; Flag and Mark as read are made at once. Move and a delete that asks first
-    /// are the view's (a picker, a question), and do nothing here.
-    public func swipe(_ edge: SwipeEdge, on message: MessageID) {
+    /// What a swipe from `edge` on the row does, as Settings chose it. Delete, Archive, Junk (Not
+    /// junk in Junk) and Move wait out the undo window; Flag and Mark as read are made at once. Move
+    /// and a delete that asks first are the view's (a picker, a question), and do nothing here.
+    public func swipe(_ edge: SwipeEdge, on message: String) {
         guard let row = row(message) else { return }
         switch swipeAction(edge) {
         case .delete where !needsConfirmation(for: .delete): delete([message])
         case .archive: archive([message])
-        case .flag: now([.setFlagged(row.id, !row.isFlagged)])
-        case .read: now(conversation(row).map { .setRead($0.id, !row.isRead) })
+        case .junk: report([message], folderKind == .junk ? .notJunk : .junk)
+        case .flag: now([row]) { _ in .flagged([row.id], !row.flagged) }
+        case .read: nowOnConversations([row]) { .read($0, row.unread) }
         case .delete, .move, .none: break
         }
     }
@@ -227,11 +268,67 @@ public final class InboxModel {
         await refresher()
         isRefreshing = false
         reload()
+        await settled()
     }
 }
 
-extension InboxModel: PendingMailWatcher {
+extension InboxModel: PendingMailWatcher, MailListener {
     func pendingMailChanged() {
+        enqueue { [weak self] in self?.showHidden() }
+    }
+
+    /// Moved or deleted by the engine: out of this list, before its broadcast says so.
+    func pendingMailCommitted(_ messages: Set<String>) {
+        enqueue { [weak self] in self?.drop(messages) }
+    }
+
+    func mailChanged(_ change: MailBroadcast) {
+        guard listsFolder(change.folder) else { return }
+        guard !change.threads.isEmpty else {
+            if !change.messages.isEmpty { reload() }
+            return
+        }
+        refetch(threads: change.threads, removed: Set(change.removed))
+    }
+
+    func engineStarted() {
+        folderKindMayHaveChanged()
         reload()
+    }
+
+    func firstSyncEnded(account: String) { reload() }
+
+    func foldersChanged(account: String) {
+        folderKindMayHaveChanged()
+        // The folder in view may have gone, or become another kind: it is listed again.
+        if case .folder(let id) = scope, let folder = app.engineFolders.first(where: { $0.id == id }),
+            folder.account != account {
+            return
+        }
+        reload()
+    }
+
+    /// Broadcasts were lost: the list in view is read again (every page it holds); a kept list is
+    /// read again whenever it is shown.
+    func activityChanged() {
+        openSyncMayHaveChanged()
+    }
+
+    func broadcastsLost() {
+        reload()
+    }
+
+    /// Whether a broadcast's folder is one this list shows.
+    private func listsFolder(_ folder: String) -> Bool {
+        switch scope {
+        case .folder(let id): folder == id
+        case .allAccounts: app.engineFolders.first { $0.id == folder }?.kind == .inbox
+        }
+    }
+
+    /// The folders were read again, or the scope changed: the kind in view is set only when it is another.
+    func folderKindMayHaveChanged() {
+        let kind = Self.kind(of: scope, in: app.engineFolders)
+        if kind != folderKind { folderKind = kind }
     }
 }

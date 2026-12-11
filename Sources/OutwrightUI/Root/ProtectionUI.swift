@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-public import OutwrightMIME
-public import OutwrightModel
+public import OutwrightClient
 public import SwiftUI
 
 /// Whether a recipient can receive protected mail.
@@ -39,6 +38,9 @@ public struct ComposeProtection: Sendable, Equatable {
     /// A line of the protection's own about the account, in the interface's language (such as its
     /// certificate running out soon), shown under the subject; nil: none.
     public var notice: String?
+    /// A recipient without a key can't read a signed message: it shows as an attachment (OpenPGP's
+    /// signature; S/MIME's is read by everyone).
+    public var signatureNeedsKey = false
 
     public init(
         lockOn: Bool, mustAsk: Bool, recipients: [String: RecipientKey], canProtect: Bool = true,
@@ -68,43 +70,57 @@ public enum ProtectionNote: Sendable, Equatable {
     case notEveryone
     /// Send will stop, because the account can't protect anything yet: the owner is asked there.
     case cannotProtect
+    /// Signed, to someone without a key who can't read it signed: it may show as an attachment.
+    case signedToKeyless
 }
 
+/// What a protection's screen calls once it has changed what compose asks about (a key added for a
+/// recipient, a person's key, the account set up), so the open message asks the protection again.
+public typealias ProtectionChanged = @MainActor () async -> Void
+
 /// The screens of a protection, joined to the shared code at app start. The shared code shows what
-/// it gives and never names the protection.
+/// it gives and never names the protection. Everything it is handed is the engine's: its accounts,
+/// the addresses and what opening a message found.
 @MainActor public protocol ProtectionUI: AnyObject {
-    var protection: ProtectionID { get }
+    /// The engine's name of the protection (`openpgp`, `smime`), as `mail.read`'s protection names it.
+    var protection: String { get }
     /// How well this protection suits writing from the account: nil when it is not set up for it.
     /// Compose writes with the highest rank, and with none ranked, with the first protection.
-    func composeRank(for account: Account) -> Int?
-    /// Asked again whenever the recipients change; `original` is what the message answered,
-    /// `ownerLock` and `ownerSign` the owner's own choices for the message (nil: not chosen).
+    func composeRank(for account: EngineAccount) -> Int?
+    /// Asked again whenever the recipients change; `original` is how the message it answers came
+    /// (opened here, or encrypted and not opened; nil: not protected), `ownerLock` and `ownerSign`
+    /// the owner's own choices for the message (nil: not chosen).
     func compose(
-        recipients: [Address], account: Account, original: ProtectionFacts?, ownerLock: Bool?, ownerSign: Bool?
+        recipients: [MailAddress], account: EngineAccount, original: OriginalProtection?, ownerLock: Bool?,
+        ownerSign: Bool?
     ) async -> ComposeProtection
-    /// Where a key for the address is added, for `account` (the one compose writes from; nil: none).
-    func keyImporter(for address: String, account: Account?) -> AnyView
-    /// Marks under the sender of a message that was opened with these facts; `reverify` opens the
+    /// Where a key for the address is added, for `account` (the one compose writes from; nil: none);
+    /// `changed` is called once a key was added.
+    func keyImporter(for address: String, account: EngineAccount?, changed: @escaping ProtectionChanged) -> AnyView
+    /// Marks under the sender of a message whose opening found `found`; `reverify` opens the
     /// message again (a key it needs came in), and the marks follow what that finds.
     func readingMarks(
-        _ facts: ProtectionFacts, sender: Address, reverify: @escaping @MainActor () async -> Void
+        _ found: MessageProtection, sender: MailAddress, reverify: @escaping @MainActor () async -> Void
     ) -> AnyView
-    func personSection(for address: String) -> AnyView
+    /// The person's key as their card shows it; `changed` is called once the owner changed it.
+    func personSection(for address: String, changed: @escaping ProtectionChanged) -> AnyView
     /// Where the account is set up to protect mail (its key), shown in a sheet of its own; nil when
-    /// the protection has nothing to set up.
-    func accountSetup(for account: Account) -> AnyView?
+    /// the protection has nothing to set up; `changed` is called once the owner changed the setup.
+    func accountSetup(for account: EngineAccount, changed: @escaping ProtectionChanged) -> AnyView?
 }
 
 extension ProtectionUI {
     /// Ranked by nothing: as good as any other not-set-up protection, so the first screen is used.
-    public func composeRank(for account: Account) -> Int? { nil }
+    public func composeRank(for account: EngineAccount) -> Int? { nil }
 }
 
 /// Which protection compose writes with.
 public enum ProtectionScreens {
     /// The screens of the highest-ranked protection for the account (the first of equals); with none
     /// ranked, the first screen; nil without screens.
-    @MainActor public static func forCompose(_ screens: [any ProtectionUI], account: Account) -> (any ProtectionUI)? {
+    @MainActor public static func forCompose(
+        _ screens: [any ProtectionUI], account: EngineAccount
+    ) -> (any ProtectionUI)? {
         var best: (screen: any ProtectionUI, rank: Int)?
         for screen in screens {
             guard let rank = screen.composeRank(for: account) else { continue }

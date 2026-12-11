@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// Mail on a wide screen, in the system's split view: on an iPad the sidebar with the folders, the
@@ -51,9 +51,7 @@ struct MailSplit: View {
     @ViewBuilder private var searchReading: some View {
         if let id = app.searchSelection {
             MessageView(
-                app: app,
-                model: ThreadModel(store: app.store, message: id, pending: app.pendingMail) { await app.fetchBody($0) },
-                isListHidden: $state.isExpanded,
+                app: app, model: ThreadModel(app: app, message: id), isListHidden: $state.isExpanded,
                 onGone: { if app.searchSelection == id { app.searchSelection = nil } }, follows: id)
                 .id(id)
         } else {
@@ -70,8 +68,7 @@ struct MailSplit: View {
     @ViewBuilder private var reading: some View {
         if let id = inbox.selected {
             MessageView(
-                app: app,
-                model: ThreadModel(store: app.store, message: id, pending: app.pendingMail) { await app.fetchBody($0) },
+                app: app, model: ThreadModel(app: app, message: id, seed: inbox.row(id)),
                 isListHidden: $state.isExpanded,
                 onGone: { if inbox.selected == id, !inbox.shows(id) { inbox.selected = nil } }, follows: id)
                 .id(conversation(id))
@@ -81,9 +78,9 @@ struct MailSplit: View {
     }
 
     /// What keeps the pane the same view: the conversation, so a reply joins it instead of replacing it.
-    private func conversation(_ id: MessageID) -> AnyHashable {
-        guard let row = inbox.sections.lazy.flatMap(\.rows).first(where: { $0.id == id }) else { return id }
-        return [AnyHashable(row.accountID), AnyHashable(row.threadID)]
+    private func conversation(_ id: String) -> AnyHashable {
+        guard let row = inbox.row(id) else { return id }
+        return [AnyHashable(row.account), AnyHashable(row.thread)]
     }
 }
 

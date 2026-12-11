@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightSetup
-import OutwrightSync
+import OutwrightClient
 import SwiftUI
 
 /// Bring my setup from another device: a code for the other device to scan, then what it sends, with a
@@ -19,7 +18,11 @@ struct ReceiveSetupView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// Whether the app went to the background while the code showed: iOS may have ended its listening meanwhile.
     @State private var wentToBackground = false
+    /// The code last copied: "Copied" shows while it is the code on screen, a new code shows Copy again.
+    @State private var copiedCode: String?
     @Environment(\.dismiss) private var dismiss
+    /// Whether this device can scan a sending device's code.
+    private var canScan: Bool { app.capabilities.codeScanner }
 
     var body: some View {
         Group {
@@ -33,11 +36,12 @@ struct ReceiveSetupView: View {
         .inlineNavigationTitle()
         .navigationBarBackButtonHidden(isRestoring)
         .interactiveDismissDisabled(isRestoring)
+        .holdsPageSheet(isRestoring)
         .toolbar { toolbar }
         .keepsDeviceAwake()
+        .setupQuestion(model?.setup)
         .onAppear {
-            guard model == nil else { return }
-            let model = app.receiveSetupModel()
+            guard model == nil, let model = app.setup.receiveSetupModel() else { return }
             self.model = model
             Task { await model.start() }
         }
@@ -55,9 +59,9 @@ struct ReceiveSetupView: View {
         // The session ends with the screen; coming back makes a new model and a new code. A restore under way
         // keeps its model (it can't be left, and only Done closes it).
         // On the first run, a restore under way or its report holds the first run open for a setup file.
-        .onChange(of: isRestoring) { _, now in if closesFirstRun { app.firstRunHeld = now } }
+        .onChange(of: isRestoring) { _, now in if closesFirstRun { app.setup.firstRunHeld = now } }
         .onDisappear {
-            if closesFirstRun { app.firstRunHeld = false }
+            if closesFirstRun { app.setup.firstRunHeld = false }
             guard model?.state != .restoring else { return }
             model?.cancel()
             model = nil
@@ -87,7 +91,7 @@ struct ReceiveSetupView: View {
         }
     }
 
-    private func done(_ report: SetupImportReport) {
+    private func done(_ report: SetupReport) {
         if closesFirstRun, report.added.contains(where: { $0.kind == .account }) {
             app.isAddingAccount = false
         } else {
@@ -99,6 +103,10 @@ struct ReceiveSetupView: View {
         switch model.state {
         case .starting:
             SetupWorking(text: Text(ui: "Making a code…"))
+        case .scanningCode:
+            scanner(model)
+        case .connecting(let device):
+            SetupWorking(text: Text(ui: "Connecting to \(SetupDevice.name(device))…"))
         case .showing(let code, let expires):
             showing(model, code: code, expires: expires)
         case .waiting:
@@ -116,12 +124,34 @@ struct ReceiveSetupView: View {
 
     // MARK: The code
 
-    private func showing(_ model: ReceiveSetupModel, code: PairingCode, expires: Date) -> some View {
+    /// The code as text, for a device that takes it typed or pasted (the Mac's `outwright setup
+    /// send --code`): selectable, and copied until the code expires, Universal Clipboard taking it
+    /// to the Mac.
+    @ViewBuilder
+    private func codeText(_ code: String, expires: Date) -> some View {
+        Text(verbatim: code)
+            .font(.footnote.monospaced())
+            .textSelection(.enabled)
+            .accessibilityIdentifier("receive.codeText")
+        Button {
+            SetupClipboard().copyExpiring(code, until: expires)
+            copiedCode = code
+        } label: {
+            if copiedCode == code {
+                ModuleLabel("Copied", systemImage: Icons.confirm)
+            } else {
+                ModuleLabel("Copy code", systemImage: Icons.copy)
+            }
+        }
+        .accessibilityIdentifier("receive.copyCode")
+    }
+
+    private func showing(_ model: ReceiveSetupModel, code: String, expires: Date) -> some View {
         Form {
             Section {
                 Group {
                     if scenePhase == .active {
-                        QRCode(text: code.text)
+                        QRCode(text: code)
                     } else {
                         Image(systemName: Icons.codeHidden)
                             .font(.largeTitle)
@@ -135,6 +165,9 @@ struct ReceiveSetupView: View {
                 .accessibilityElement()
                 .accessibilityLabel(Text(ui: "The code to scan"))
                 .accessibilityIdentifier("receive.code")
+                if scenePhase == .active {
+                    codeText(code, expires: expires)
+                }
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     remaining(until: expires, now: context.date)
                 }
@@ -147,6 +180,14 @@ struct ReceiveSetupView: View {
                     .textCase(nil)
             } footer: {
                 Text(ui: "Keep both devices near each other. Nothing is sent until you confirm on the other device.")
+            }
+            if canScan {
+                Section {
+                    Button { model.beginScanning() } label: {
+                        ModuleLabel("Scan your Mac's code instead", systemImage: Icons.camera)
+                    }
+                    .accessibilityIdentifier("receive.scanInstead")
+                }
             }
         }
     }
@@ -185,7 +226,7 @@ struct ReceiveSetupView: View {
     /// each thing that differs here is asked in turn.
     private func choosing(_ model: ReceiveSetupModel, _ preview: SetupPreview) -> some View {
         Form {
-            SetupItemSections(items: preview.items.flatMap(\.items), choosing: model.setup)
+            SetupItemSections(items: preview.items, choosing: model.setup)
             Section {
                 Button {
                     Task { await model.restoreChosen() }
@@ -202,7 +243,6 @@ struct ReceiveSetupView: View {
                         """)
             }
         }
-        .setupQuestion(model.setup, source: .device(model.origin))
     }
 
     // MARK: The end
@@ -241,6 +281,8 @@ struct ReceiveSetupView: View {
                     Outwright can't reach the local network. If you are asked, allow it (Settings › Privacy & \
                     Security › Local Network).
                     """)
+        case .notACode, .receivesToo, .newerCode, .notFound:
+            scanFailure(failure)
         }
     }
 }

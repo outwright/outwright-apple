@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
+import OutwrightClient
 
 /// The web links in an event's place or notes (a meeting link), shown as buttons that open only on
 /// the owner's tap. Nothing is fetched to find them.
@@ -34,14 +34,14 @@ enum EventLinks {
     ]
 
     /// The first https link that joins a meeting: one to a meeting service's host (or a host under it,
-    /// on a dot boundary), or with `/join` in its path. Nil when there is none.
+    /// on a dot boundary). Nil when there is none: anyone's link with `/join` in it is one of the
+    /// other links, shown with its host, never behind Join.
     static func meeting(in links: [URL]) -> URL? {
         links.first { url in
             guard url.scheme?.lowercased() == "https", isWebLink(url), let host = url.host()?.lowercased() else {
                 return false
             }
-            let known = meetingHosts.contains { host == $0 || host.hasSuffix("." + $0) }
-            return known || url.path().lowercased().split(separator: "/").contains("join")
+            return meetingHosts.contains { host == $0 || host.hasSuffix("." + $0) }
         }
     }
 
@@ -49,9 +49,9 @@ enum EventLinks {
     static let joinLead: TimeInterval = 15 * 60
 
     /// The occurrence's meeting link while it can be joined: from `joinLead` before its start until its end.
-    static func joinable(_ occurrence: Occurrence, now: Date) -> URL? {
+    static func joinable(_ occurrence: CalendarEventRow, now: Date) -> URL? {
         guard now >= occurrence.start.addingTimeInterval(-joinLead), now < occurrence.end else { return nil }
-        return meeting(in: find(in: occurrence.details.place + "\n" + occurrence.details.notes))
+        return meeting(in: find(in: occurrence.place + "\n" + occurrence.notes))
     }
 
     /// Characters a query value keeps as they are (RFC 3986's unreserved).

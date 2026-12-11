@@ -3,58 +3,112 @@
 
 public import Foundation
 public import Observation
-public import OutwrightMIME
-public import OutwrightModel
-public import OutwrightStore
-public import OutwrightSync
+public import OutwrightClient
+import OutwrightHandover
 
-public enum Tab: Hashable, Sendable {
-    case mail, calendar, contacts
-}
-
-/// A request to open the compose sheet.
-public struct ComposeRequest: Identifiable, Sendable, Equatable {
-    public enum Kind: Sendable, Equatable {
-        case new
-        case reply(MessageID)
-        case replyAll(MessageID)
-        case forward(MessageID)
-        case draft(MessageID)
-        /// A new message to one address (from a person card).
-        case to(Address)
-        /// A new message to an event's people, about it (Email attendees).
-        case people([Address], subject: String)
-    }
-
-    public let id: UUID
-    public let kind: Kind
-
-    public init(id: UUID = UUID(), kind: Kind) {
-        self.id = id
-        self.kind = kind
-    }
-}
-
-/// What the whole app shares: the store, sync, the tab, the mail scope, the drawer and compose.
+/// What the whole app shares: the engine, the tab, the mail scope, the drawer and compose.
 @Observable @MainActor
 public final class AppModel {
-    public let store: MailStore
-    public let sync: SyncCoordinator
+    /// The engine's protocol over the owner's own connection, which the screens moved onto the
+    /// engine read and act through; a new one after the engine was gone (`engineToFront`).
+    @ObservationIgnored public internal(set) var client: EngineClient
+    public var helpTopic: String?  // the id the Mac's help window opens; cleared once shown
+    /// The engine's lifecycle: its owner pipe, suspension and resumption.
+    @ObservationIgnored let host: any EngineHosting
+    /// The daemon this app starts on demand, where it is one (the Mac).
+    public var daemon: DaemonLifecycle? { host as? DaemonLifecycle }
+    /// Whether the engine answers: a screen shows `gone` as its error state, never a spinner.
+    public internal(set) var engineStatus = EngineStatus.starting { didSet { keepCalendarReads() } }
+    /// The accounts as the engine has them, in the owner's order.
+    public internal(set) var engineAccounts: [EngineAccount] = [] { didSet { keepCalendarReads() } }
+    /// The engine has answered which accounts there are at least once: none before is not taken for no account.
+    public internal(set) var engineAccountsRead = false
+    /// Each account's settings as the engine last gave them (`accounts.get`), by its id.
+    public internal(set) var accountDetails: [String: EngineAccountDetails] = [:]
+    /// What Settings changes on the engine: accounts' settings, subscriptions, the default signature.
+    public let settings = SettingsModel()
+    /// Every account's folders as the engine has them, kept current by its broadcasts.
+    public internal(set) var engineFolders: [MailFolder] = [] { didSet { specialHolders = nil } }
+    /// Each account's folders that hold a special folder somewhere under them, worked out once
+    /// from `engineFolders` and dropped whenever they change (`foldersHoldingSpecial(of:)`).
+    @ObservationIgnored var specialHolders: [String: Set<String>]?
+    /// The engine's folder changes waiting for the server and refused, kept current by `folders` broadcasts.
+    public internal(set) var folderChanges = MailFolderChanges()
+    /// Counts the engine's `calendar` broadcasts: what shows the calendar's events (the meeting card)
+    /// reads them again when it moves.
+    public internal(set) var calendarChanges = 0 { didSet { keepCalendarReads() } }
+    /// Counts the engine's starts and resumes: a screen reads again what it asked in vain.
+    public internal(set) var engineAnswers = 0 { didSet { keepCalendarReads() } }
+    /// What the calendar's screens read on, set only when it is another (`keepCalendarReads`).
+    public internal(set) var calendarReads = CalendarReads(ready: false, answers: 0, accounts: [], changes: 0)
+    /// Counts the engine's `contacts` broadcasts and the owner's own contact edits: the contact list
+    /// and the person card read them again when it moves.
+    public internal(set) var contactChanges = 0
+    /// Counts each contact's changes by its engine id: its picture is read again when it moves.
+    public internal(set) var contactStamps: [String: Int] = [:]
+    /// The person cards that follow the contacts, mail and events they show, and the contact lists
+    /// that follow the contacts.
+    @ObservationIgnored var cardListeners: [UUID: CardListener] = [:]
+    @ObservationIgnored var contactListeners: [UUID: AsyncStream<Void>.Continuation] = [:]
+    /// The contacts' pictures read from the engine, by contact id (empty: none), until it changes.
+    @ObservationIgnored var contactPhotos: [String: Data] = [:]
+    /// The ids in `contactPhotos`, the one read longest ago first.
+    @ObservationIgnored var contactPhotoOrder: [String] = []
+    /// The phone's copy of the accounts' contacts, where this build can write the iPhone's
+    /// Contacts; nil where it can't (the Save contacts to iPhone switch is not offered).
+    @ObservationIgnored public var phoneExport: PhoneExport?
+    /// The lists that follow the engine's mail and folder broadcasts.
+    @ObservationIgnored var mailListeners: [WeakMailListener] = []
+    /// In the background with the engine suspended: nothing is asked of it until the return.
+    @ObservationIgnored var engineSuspended = false { didSet { keepCalendarReads() } }
+    /// How often the engine was suspended, and whether a suspension cut `engineAnswered` short.
+    @ObservationIgnored var engineSuspensions = 0
+    /// The last suspension still held a file: work outliving its grace keeps a store connection
+    /// until it ends, so the background task is kept for it.
+    @ObservationIgnored public internal(set) var engineHeldFiles = false
+    @ObservationIgnored var engineStartCutShort = false
+    @ObservationIgnored var metered = MeteredWord()
+    /// Reads the engine's broadcasts while its connection lasts.
+    @ObservationIgnored var engineWatch: Task<Void, Never>?
     /// The last move or delete, waiting out its undo window.
     public let pendingMail: PendingMail
-    /// Synced accounts whose Inbox the sync coordinator has not looked at yet; see `isFirstSync`.
-    public internal(set) var awaitingFirstInbox: Set<AccountID> = []
-    public var selectedTab: Tab = .mail
-    public var scope: InboxScope = .allAccounts
+    /// The accounts whose sync has ended at least once since the engine started; see `isFirstSync`.
+    public internal(set) var syncedOnce: Set<String> = []
+    /// The engine's work per account now (its activity broadcast); an account not in it is at rest.
+    public internal(set) var engineActivity: [String: AccountActivity] = [:] {
+        didSet { engineActivityChanged() }
+    }
+    /// The engine's work, every account's, summed up for the status line; nil at rest.
+    public var workSummary: WorkSummary? { WorkSummary(engineActivity.values) }
+    /// The status line, shown while the engine works.
+    let workStatus = WorkStatus()
+    public var selectedTab: Tab = .mail { didSet { if selectedTab != oldValue { usage.tabChanged() } } }
+    /// The window's sections in the order the tabs show them, mail first: the same on every platform.
+    public var sections: [Tab] { [.mail, .calendar, .contacts] }
+    /// Usage statistics and What's new.
+    public let usage = UsageModel()
+    public var scope: MailScope = .allAccounts
     public var isDrawerOpen = false
     /// Counts the avatar's showing or hiding the iPad's sidebar (`toggleSidebar`), and the folders chosen.
     public internal(set) var sidebarToggles = 0
     public internal(set) var foldersChosen = 0
     public var composeRequest: ComposeRequest?
+    /// The messages being written in windows of their own (the Mac), in the order they opened.
+    public internal(set) var composeWindows: [ComposeRequest] = []
+    /// The messages open in windows of their own (the Mac), in the order they opened.
+    public internal(set) var messageWindows: [MessageRequest] = []
+    /// The windows handed out to open (`windowsToOpen`).
+    @ObservationIgnored var openedWindows: Set<UUID> = []
     /// A compose sheet went away without ✕ or send and its draft could not be kept: a banner over
     /// the mail says so until the owner taps it away. Not a sheet or an alert, so it never contends
     /// with what opens next.
     public var draftNotKept: ComposeError?
+    /// A compose sheet was left while its message was being sent, and the send failed: the message
+    /// was kept in Drafts, and a banner over the mail says so until the owner taps it away.
+    public var messageNotSent = false
+    /// The last Sync or pull the owner started failed: a banner over the mail says so until one
+    /// works or the owner taps it away.
+    public var refreshFailed = false
     /// A message just sent, while the toast says it is being sent. A refusal shows as the account's
     /// attention (`SyncProblem.notSent`, leading to Drafts), from this sync or any later one.
     public internal(set) var sending: SendingMail?
@@ -63,14 +117,15 @@ public final class AppModel {
     /// Something to open once the sheet in front of it has gone (a second sheet can't be presented
     /// during a dismissal); the sheet's `onDismiss` calls `openPending()`.
     public var pendingCompose: ComposeRequest?
+    /// The messages open in compose: a trip to the background keeps each before the suspension.
+    @ObservationIgnored var openCompose: [WeakCompose] = []
     public var pendingPerson: PersonRequest?
     /// The event whose details to show: from the calendar, or a tapped reminder.
     public var eventToShow: EventRequest?
     /// An event waiting for the sheet in front of it to close.
     public var pendingEvent: EventRequest?
-    /// Asks the open screen-level sheets to close (each one counts), so a tapped reminder's event can
-    /// show.
-    public private(set) var localSheetCloses = 0
+    /// Asks the open screen-level sheets to close (each one counts), so a tapped reminder's event can show.
+    public internal(set) var localSheetCloses = 0
     @ObservationIgnored var openLocalSheets: Set<UUID> = []
     /// The local sheets that stand in the drawer, which go when it does.
     @ObservationIgnored var drawerLocalSheets: Set<UUID> = []
@@ -78,8 +133,25 @@ public final class AppModel {
     public internal(set) var clockChanges = 0
     /// The app's clock, which the calendar reads now and today from (a test may move it).
     @ObservationIgnored public var now: () -> Date = Date.init
-    /// Keeps the app icon's number up to date (`showBadge`).
+    /// The last count of the app icon's number (`showBadge`), which the next one waits for.
     @ObservationIgnored var badgeWatch: Task<Void, Never>?
+    /// The badge is shown (`showBadge` was called), counting only Focused mail or not.
+    @ObservationIgnored var badgeShown = false
+    @ObservationIgnored var badgeFocusedOnly = true
+    /// A count of the badge waits for the one before it.
+    @ObservationIgnored var badgeWaiting = false
+    /// Sets the app icon's number.
+    @ObservationIgnored public var setBadge: @Sendable (Int) async -> Void = { await AppModel.setBadgeCount($0) }
+    /// Whether the engine takes this app for the owner (`Handshake.owner`), which it says when not.
+    public internal(set) var engineTakesAppForOwner = true
+    /// The daemon's confirms the Mac app answers (`OwnerConfirms`); none on the phone.
+    @ObservationIgnored public var ownerConfirms: OwnerConfirms?
+    /// Posts new-mail notices (the app gives iOS's notification centre); none by default.
+    @ObservationIgnored public var postNotices: @Sendable ([PlannedNotice]) async -> Void = { _ in }
+    /// The last claim of new mail (`announceNewMail`), which the next one waits for.
+    @ObservationIgnored var noticeWatch: Task<Void, Never>?
+    /// A claim of new mail waits for the one before it.
+    @ObservationIgnored var noticeWaiting = false
     /// The view the Calendar tab opens in when a launch argument chooses one; otherwise the calendar
     /// opens in the view last chosen (`SettingsKeys.calendarMode`).
     @ObservationIgnored public var initialCalendarMode: CalendarMode?
@@ -89,30 +161,24 @@ public final class AppModel {
     /// The event editor to show, and the one waiting for the event's details to close.
     var eventEditor: EventEditorRequest?
     var pendingEventEditor: EventEditorRequest?
+    /// The Mac's quick event, open beside the slot clicked.
+    var quickEvent: QuickEventRequest?
     /// Add account is open (Settings pushes its own page instead).
     public var isAddingAccount = false {
-        didSet { if isAddingAccount, !oldValue { addingFirstAccount = accounts.isEmpty } }
+        didSet { if isAddingAccount, !oldValue { addingFirstAccount = engineAccounts.isEmpty } }
     }
     /// Add account opened with no account yet: a screen that cannot be left until one is added.
     public private(set) var addingFirstAccount = false
     public var isShowingSettings = false
-    /// The account whose settings open over the list when settings opens; nil opens the list.
-    public internal(set) var settingsAccount: AccountID?
+    /// Counts the asks for the Mac's Settings window, which stands in for the Settings sheet there.
+    public internal(set) var settingsWindowRequests = 0
+    /// Counts the asks for the Mac's main window to open or come to the front, for a sheet on it.
+    public internal(set) var mainWindowRequests = 0
+    /// Where settings opens over the list when settings opens; nil opens the list.
+    public internal(set) var settingsPlace: SettingsPlace?
     public var isShowingHelp = false
-    /// A setup file opened from elsewhere: the one shown, and the one waiting for a sheet to close.
-    var setupFileToOpen: SetupFileRequest?
-    /// Bring my setup from another device, opened from an empty screen. Shown from the root, so it stays
-    /// while the empty screen goes as the accounts arrive.
-    var isBringingSetup = false
-    /// The first run's Bring my setup is restoring or showing its report: a setup file opened meanwhile
-    /// waits instead of closing the first run over it, and opens once the owner leaves it.
-    var firstRunHeld = false {
-        didSet {
-            guard oldValue, !firstRunHeld, isAddingAccount, addingFirstAccount, pendingSetupFile != nil else { return }
-            isAddingAccount = false
-        }
-    }
-    var pendingSetupFile: SetupFileRequest?
+    /// Setting accounts up: the setup file, the direct move, signing in with a provider.
+    public let setup = AccountSetupModel()
     /// The search button in the header opens search.
     public var isSearching = false { didSet { searchChanged() } }
     /// The open search, kept while the window moves it between the cover and the columns.
@@ -124,13 +190,7 @@ public final class AppModel {
         didSet { searchColumnsChanged(from: oldValue) }
     }
     /// The search result open in the reading pane beside search in the columns.
-    public var searchSelection: MessageID?
-    /// Do Not Disturb as the bell shows it; the value itself is kept in the app group's defaults.
-    public internal(set) var doNotDisturbValue = DoNotDisturb()
-    @ObservationIgnored var doNotDisturbEnd: Task<Void, Never>?
-    /// The reminders planned again after the bell changed.
-    @ObservationIgnored var doNotDisturbReplan: Task<Void, Never>?
-    public private(set) var accounts: [Account] = []
+    public var searchSelection: String?
     /// Accounts whose last synchronisation failed, and why.
     public internal(set) var syncProblems: [AccountProblem] = []
     /// What the last look found wrong with the accounts (sync problems, then the modules' items);
@@ -139,93 +199,78 @@ public final class AppModel {
     /// Sign in again from a banner failed: what to tell the owner.
     public var signInFailure: String?
     /// The accounts whose sign-in a banner started and that is still under way.
-    var signingIn: Set<AccountID> = []
-    /// Counts looks for attention, so a look that ends after a later one began is dropped.
-    @ObservationIgnored var attentionLooks = 0
+    var signingIn: Set<String> = []
+    /// The look for attention under way, and whether another is wanted after it.
+    @ObservationIgnored var attentionLooks = AttentionLooks()
     /// A message to show on top of the list (from outside the list, such as a launch argument).
-    public var messageToOpen: MessageID? { didSet { if messageToOpen != nil { messageOpening() } } }
+    public var messageToOpen: String? { didSet { if messageToOpen != nil { messageOpening() } } }
+    /// What the platform has; the phone's unless the shell sets another (the Mac's, after init).
+    public var capabilities: PlatformCapabilities = .phone
     /// What this build is made of beyond the open core (its composition).
     @ObservationIgnored public var modules = Modules()
-    /// Where a diagnostics report reads its MetricKit payloads and log lines; empty in the sample.
-    @ObservationIgnored public var diagnostics = DiagnosticsSource.empty
-    /// New-mail notifications; nil where push cannot work (no app group, or the sample).
-    @ObservationIgnored public var push: PushSupport?
-    /// The last change of an account handed to push, for whoever must wait for it.
-    @ObservationIgnored var pushRefresh: Task<Void, Never>?
+    /// Push and notifications: push itself, asking to notify, the Notifications switches, Do Not Disturb.
+    public let push = NotificationsModel()
+    /// The handover from the Swift engine on a phone upgraded from it.
+    public let handover = HandoverModel()
+    /// The app came to the front at least once, so an engine that answers no accounts shows Add account.
+    @ObservationIgnored var hasAppeared = false
     /// The last change of scene phase, which the next one waits for.
-    @ObservationIgnored private var phaseChange: Task<Void, Never>?
-    /// What the last return to the front does once the watching has started: the Inbox bodies
-    /// prefetch and the look at what needs attention.
+    @ObservationIgnored var phaseChange: Task<Void, Never>?
+    /// The time a trip to the background's grace is counted in (a test gives a clock it moves).
+    @ObservationIgnored var graceClock: () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /// Reaching a daemon that went again, and what Quit asks about and waits for (`MacWork`).
+    @ObservationIgnored var macWork = MacWork()
+    /// What the last return to the front does once the watching has started: the look at what
+    /// needs attention.
     @ObservationIgnored var frontFollowUps: Task<Void, Never>?
-    /// The Wi-Fi check the last return to the front brought, asked again for an account added since.
-    @ObservationIgnored var onWiFi: @Sendable () async -> Bool = { false }
     /// Where Drafts was opened from with the Drafts button, to go back to when it is closed.
-    @ObservationIgnored var scopeBeforeDrafts: InboxScope?
-    /// The folder refusal each account's banner shows, so dismissing it clears that one only.
-    @ObservationIgnored var shownFolderRefusals: [AccountID: String] = [:]
-    /// The whole refresh a pull starts behind it; one at a time.
-    @ObservationIgnored private var fullRefresh: Task<Void, Never>?
+    @ObservationIgnored var scopeBeforeDrafts: MailScope?
+    /// The engine's folder refusal each account's banner shows, so dismissing it clears that one only.
+    @ObservationIgnored var shownFolderRefusals: [String: String] = [:]
 
-    /// The words of the mails about meetings, in the app's language, for `SyncCoordinator`.
-    public static var meetingWording: MeetingWording {
-        MeetingWording(
-            accepted: L10n.string("Accepted:"), tentative: L10n.string("Tentative:"),
-            declined: L10n.string("Declined:"), line: L10n.string("%@ has replied to the invitation."),
-            invited: L10n.string("%@ has invited you to this meeting."), cancelled: L10n.string("Cancelled:"),
-            cancelledLine: L10n.string("%@ has cancelled this meeting."))
-    }
-
-    public init(store: MailStore, sync: SyncCoordinator) {
-        self.store = store
-        self.sync = sync
-        pendingMail = PendingMail(store: store)
-        reloadAccounts()
-        reloadDoNotDisturb()
-    }
-
-    public func reloadAccounts() {
-        accounts = (try? store.accounts()) ?? []
+    /// `pendingMail` holds staged changes through their undo window (a test gives one whose window
+    /// ends when the test says).
+    public init(client: EngineClient, host: any EngineHosting, pendingMail: PendingMail = PendingMail()) {
+        self.client = client
+        self.host = host
+        self.pendingMail = pendingMail
+        pendingMail.commitChanges = { [weak self] changes in await self?.commitMail(changes) }
+        setup.app = self
+        handover.app = self
+        push.app = self
+        usage.app = self
+        settings.app = self
+        push.reloadDoNotDisturb()
     }
 
     /// The app is on screen: with no account yet, adding one is the first thing it shows (#58).
-    /// Accounts that could not be read are not taken for none. A setup file opened at launch goes first.
+    /// Accounts the engine has not answered yet are not taken for none: Add account shows once it
+    /// answers none. A setup file opened at launch goes first.
     public func appeared() {
-        reloadAccounts()
-        guard setupFileToOpen == nil, pendingSetupFile == nil else { return }
-        if let stored = try? store.accounts(), stored.isEmpty { isAddingAccount = true }
+        hasAppeared = true
+        showFirstRunIfNoAccount()
     }
 
-    /// The folder in view, when it is one folder.
-    public var folderInView: Folder? {
-        guard case .folder(let id) = scope else { return nil }
-        return store.findFolder(id)
+    /// With the app on screen and the engine's answer of no account, Add account opens, unless a
+    /// setup file is to open.
+    func showFirstRunIfNoAccount() {
+        guard hasAppeared, engineAccountsRead, engineAccounts.isEmpty, !handover.pending, !handover.outstanding,
+            handover.screen == nil
+        else {
+            return
+        }
+        guard setup.setupFileToOpen == nil, setup.pendingSetupFile == nil else { return }
+        isAddingAccount = true
     }
 
-    /// The account whose folder is in view; nil for every account's Inbox.
-    public var accountInView: Account? {
-        guard let folder = folderInView else { return nil }
-        return accounts.first { $0.id == folder.accountID }
+    /// The engine has said there is no account (not merely not answered yet).
+    public var hasNoAccount: Bool {
+        engineAccountsRead && engineAccounts.isEmpty
     }
 
     public var title: String {
         guard let folder = folderInView else { return L10n.string("Inbox") }
         return FolderNames.name(folder)
-    }
-
-    /// Opens the editor for a new contact.
-    public func showNewContact() {
-        contactEditor = ContactEditorRequest()
-    }
-
-    /// Opens the editor for a new event on the day (today when none), or at the time tapped.
-    public func showNewEvent(day: Date? = nil, start: Date? = nil) {
-        eventEditor = EventEditorRequest(day: day, start: start)
-    }
-
-    /// Opens the editor for the event shown, once its details have closed.
-    func edit(_ request: EventRequest, scope: EditScope) {
-        pendingEventEditor = EventEditorRequest(editing: request, scope: scope)
-        eventToShow = nil
     }
 
     /// Opens what waited for a sheet to close.
@@ -242,7 +287,7 @@ public final class AppModel {
             afterCardClosed = nil
             open()
         }
-        if let request = pendingEventEditor {
+        if let request = pendingEventEditor, quickEvent == nil {
             pendingEventEditor = nil
             eventEditor = request
         }
@@ -250,135 +295,26 @@ public final class AppModel {
             pendingEvent = nil
             eventToShow = request
         }
-        if let request = pendingSetupFile, !isPresenting, eventToShow == nil {
-            pendingSetupFile = nil
-            setupFileToOpen = request
+        if let request = setup.pendingSetupFile, !isPresenting, eventToShow == nil {
+            setup.pendingSetupFile = nil
+            setup.setupFileToOpen = request
         }
     }
 
     /// The compose sheet went without ✕ or send, so it can't ask: its draft is kept, or the inbox's
     /// banner says it could not be.
-    func composeGone(_ model: ComposeModel) {
-        do throws(ComposeError) {
-            try model.close()
-        } catch {
-            draftNotKept = error
-        }
-    }
-
-    /// A message open in compose is never swapped away: another waits until it is closed.
-    public func compose(_ kind: ComposeRequest.Kind) {
-        let request = ComposeRequest(kind: kind)
-        if composeRequest != nil {
-            pendingCompose = request
-        } else {
-            composeRequest = request
-        }
-    }
-
-    public func refresh() async {
-        await sync.refreshAll()
-        reloadAccounts()
-        await updateFirstSync()
-        await updateAttention()
-    }
-
-    /// A pull on the list: what it shows is brought in before the pull ends, and the rest
-    /// (other folders, contacts, calendars) follows behind it unless it is already under way.
-    public func pullRefresh() async {
-        await sync.refreshShown(scope)
-        await updateFirstSync()
-        await updateAttention()
-        guard fullRefresh == nil else { return }
-        fullRefresh = Task {
-            await refresh()
-            fullRefresh = nil
-        }
-    }
-
-    /// The app came to the front (its Inboxes are watched, bodies prefetched on Wi-Fi) or went to
-    /// the background (the watching stops). Each change waits for the one before it, so a quick
-    /// trip to the background can't stop the watchers the return to the front started.
     @discardableResult
-    public func sceneChanged(toActive active: Bool, onWiFi: @escaping @Sendable () async -> Bool = { false })
-        -> Task<Void, Never> {
-        if !active {
-            // What is in the store now was there to be seen: it is never announced. At once, before
-            // the app can be suspended, as is the move or delete waiting out its undo window.
-            pendingMail.commitNow()
-            try? store.moveNewMailMarks(now: now())
-        }
-        let sync = sync
-        let previous = phaseChange
-        let change = Task {
-            await previous?.value
-            if active {
-                await sync.startForeground()
-            } else {
-                await sync.stopForeground()
+    func composeGone(_ model: ComposeModel) -> Task<Void, Never> {
+        let wasSending = model.isSending
+        return Task {
+            do throws(ComposeError) {
+                try await model.close()
+                if wasSending, !model.isSent { messageNotSent = true }
+            } catch {
+                // A send or a new draft not confirmed is neither called not sent nor kept again.
+                // #240 text: not confirmed
+                draftNotKept = error
             }
         }
-        phaseChange = change
-        if active {
-            self.onWiFi = onWiFi
-            let prefetch = Task {
-                await change.value
-                await sync.prefetchInboxBodies(onWiFi: await onWiFi())
-            }
-            // What went wrong while away, and what the modules see now.
-            let attention = Task {
-                await change.value
-                await updateAttention()
-            }
-            frontFollowUps = Task {
-                await prefetch.value
-                await attention.value
-            }
-        }
-        return change
-    }
-
-    /// The phone moved to another network: the watching starts again on new connections, after
-    /// any change of phase under way (in the background it does nothing).
-    @discardableResult
-    public func networkChanged() -> Task<Void, Never> {
-        let sync = sync
-        let previous = phaseChange
-        let change = Task {
-            await previous?.value
-            await sync.networkChanged()
-        }
-        phaseChange = change
-        return change
-    }
-
-    /// A reminder was tapped: its event's details open over the Calendar tab. A sheet with nothing
-    /// unsaved in it (a person card, help, a screen's filter or picker) closes first; over compose, the
-    /// contact editor, the event editor, search, settings or add account (work under way) the event
-    /// waits until that sheet is closed.
-    public func showEvent(_ request: EventRequest) {
-        selectedTab = .calendar
-        isDrawerOpen = false
-        if holdsWork {
-            pendingEvent = request
-        } else if personToShow != nil || isShowingHelp || !openLocalSheets.isEmpty {
-            pendingEvent = request
-            personToShow = nil
-            isShowingHelp = false
-            if !openLocalSheets.isEmpty { localSheetCloses &+= 1 }
-        } else {
-            eventToShow = request
-        }
-    }
-
-    /// A sheet where the owner may have work under way is in front.
-    var holdsWork: Bool {
-        composeRequest != nil || contactEditor != nil || eventEditor != nil || (isSearching && !searchInColumns)
-            || isShowingSettings || isAddingAccount || setupFileToOpen != nil || isBringingSetup
-    }
-
-    /// A sheet other than an event's details is in front.
-    var isPresenting: Bool {
-        holdsWork || personToShow != nil || isShowingHelp || !openLocalSheets.isEmpty
     }
 }

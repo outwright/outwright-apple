@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// The account's contacts: on or off, an address found outside the domain to say yes or no to, and the
@@ -9,61 +9,57 @@ import SwiftUI
 extension AccountSettingsView {
     /// A Graph account's contacts come through Graph: no CardDAV address, only the phone copy.
     @ViewBuilder var contactsSection: some View {
-        if account.contactsVia == .cardDAV || app.sync.canSaveToPhone {
+        if viaCardDAV || app.phoneExport != nil {
             contactsForm
         }
     }
 
+    /// The account's contacts come over CardDAV (not Graph).
+    private var viaCardDAV: Bool { stored?.contacts.via == "cardDAV" }
+
     @ViewBuilder private var contactsForm: some View {
         Section {
-            if account.contactsVia == .cardDAV {
+            if viaCardDAV {
                 Toggle(isOn: contactsOn) { Text(ui: "Sync contacts") }
                     .accessibilityIdentifier("account.contactsOn")
             }
-            if account.contactsVia == .cardDAV, !stored.cardDAVOff, let parked = stored.cardDAVUnconfirmed {
+            if viaCardDAV, stored?.contacts.isOff == false, let parked = stored?.contacts.waiting {
                 Text(ui: "The contacts are at \(Self.host(of: parked)), not at \(ownDomain).")
                 Button {
-                    do {
-                        try app.confirmCardDAV(account.id)
-                        Task { await app.refreshContacts(account.id) }
-                    } catch {
-                        contactsResult = .notSaved
-                    }
+                    answerContactsAddress(yes: true)
                 } label: {
                     Text(ui: "Allow")
                 }
                 .accessibilityIdentifier("account.confirmCardDAV")
                 Button(role: .destructive) {
-                    do {
-                        try app.declineCardDAV(account.id)
-                    } catch {
-                        contactsResult = .notSaved
-                    }
+                    answerContactsAddress(yes: false)
                 } label: {
                     Text(ui: "Don't use")
                 }
                 .accessibilityIdentifier("account.declineCardDAV")
             }
-            if app.sync.canSaveToPhone {
-                Toggle(isOn: savesToPhone) { Text(ui: "Save contacts to iPhone") }
+            if app.phoneExport != nil {
+                Toggle(isOn: savesToPhone) { Text(uiNamingDevice: "Save contacts to iPhone") }
                     .disabled(isChangingPhoneCopy)
+                    .onAppear { savesToPhoneShown = app.savesContactsToPhone(account.address) }
                     .accessibilityIdentifier("account.savesContactsToPhone")
             }
         } header: {
             Text(ui: "Contacts")
         } footer: {
             Text(
-                ui: """
+                uiNamingDevice: """
                     Saving to iPhone puts a copy of this account's contacts in the Contacts app, so calls \
                     show who is calling. Turning it off removes that copy.
                     """)
         }
+        .closesForQuit($isConfirmingCardDAVOff)
         .confirmationDialog(
             Text(ui: "\(unsentContacts) contact changes that haven't reached the server will be lost."),
             isPresented: $isConfirmingCardDAVOff, titleVisibility: .visible
         ) {
             Button(role: .destructive) {
-                turnContacts(on: false)
+                switchContacts(on: false, confirmed: true)
             } label: {
                 Text(ui: "Turn off contacts")
             }
@@ -72,24 +68,26 @@ extension AccountSettingsView {
             }
         }
         // On the section: a second alert on the form beside the others would never show.
+        .closesForQuit($contactsResult)
         .alert(item: $contactsResult) { result in
             switch result {
             case .denied:
                 Alert(
                     title: Text(ui: "Outwright has no access to Contacts."),
                     message: Text(ui: "You can give it in the Settings app, under Outwright."))
-            case .phoneFailed: Alert(title: Text(ui: "The iPhone's Contacts didn't take the change."))
-            case .notSaved: Alert(title: Text(ui: "The change couldn't be saved on this phone."))
+            case .phoneFailed: Alert(title: Text(uiNamingDevice: "The iPhone's Contacts didn't take the change."))
+            case .notSaved: Alert(title: Text(uiNamingDevice: "The change couldn't be saved on this phone."))
             }
         }
     }
 
     private var savesToPhone: Binding<Bool> {
-        Binding { stored.savesContactsToPhone } set: { isOn in
+        Binding { savesToPhoneShown } set: { isOn in
             isChangingPhoneCopy = true
             Task {
+                savesToPhoneShown = isOn
                 do throws(AccountSettingsError) {
-                    try await app.setSavesContactsToPhone(isOn, for: account.id)
+                    try await app.settings.setSavesContactsToPhone(isOn, for: account.id)
                 } catch {
                     switch error {
                     case .contactsDenied: contactsResult = .denied
@@ -97,34 +95,37 @@ extension AccountSettingsView {
                     default: contactsResult = .notSaved
                     }
                 }
+                savesToPhoneShown = app.savesContactsToPhone(account.address)
                 isChangingPhoneCopy = false
             }
         }
     }
 
-    /// The contacts switch: off with unsent contact changes asks first.
-    private var contactsOn: Binding<Bool> {
-        Binding { !stored.cardDAVOff } set: { isOn in
-            let count = isOn ? 0 : app.unsentContactChanges(of: account.id)
-            guard count == 0 else {
-                unsentContacts = count
-                isConfirmingCardDAVOff = true
-                return
-            }
-            turnContacts(on: isOn)
+    /// The owner's yes (used from the next sync, which follows at once) or no to the address found
+    /// outside the domain.
+    private func answerContactsAddress(yes: Bool) {
+        Task {
+            let kept = await app.settings.answerFoundDAVAddress(.contacts, yes: yes, for: account.id)
+            if !kept { contactsResult = .notSaved }
         }
     }
 
-    /// Turns the contacts on (synced at once, their address looked for when they have none) or off.
-    private func turnContacts(on isOn: Bool) {
+    /// The contacts switch: off with unsent contact changes asks first.
+    private var contactsOn: Binding<Bool> {
+        Binding { stored?.contacts.isOff == false } set: { isOn in switchContacts(on: isOn) }
+    }
+
+    /// Turns the contacts on (synced at once, their address looked for when they have none) or off;
+    /// `confirmed` is the owner's yes to losing unsent changes.
+    private func switchContacts(on isOn: Bool, confirmed: Bool = false) {
         Task {
-            do throws(AccountSettingsError) {
-                try await app.setContactsOn(isOn, for: account.id)
-            } catch {
-                contactsResult = .notSaved
-                return
+            switch await app.settings.switchDAV(.contacts, on: isOn, for: account.id, confirmed: confirmed) {
+            case .done: break
+            case .asks(let unsent):
+                unsentContacts = unsent
+                isConfirmingCardDAVOff = true
+            case .notSaved: contactsResult = .notSaved
             }
-            if isOn { await app.refreshContacts(account.id) }
         }
     }
 }

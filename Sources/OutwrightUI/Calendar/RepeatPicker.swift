@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// What the repeat picker offers. `custom` is any other rule: choosing it opens the custom repeat

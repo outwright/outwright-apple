@@ -2,20 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-public import OutwrightModel
-public import OutwrightStore
-public import OutwrightSync
+public import OutwrightClient
 
 /// What the owner can do to a folder from the drawer.
 public enum FolderEdit: String, Identifiable, Sendable {
     case newSubfolder, rename, move, delete
     public var id: String { rawValue }
-}
-
-/// How a folder edit went: done (with the folder, for a new one), or a problem to show.
-public enum FolderEditOutcome: Equatable, Sendable {
-    case done(FolderID)
-    case problem(String)
 }
 
 /// What deleting a folder takes with it on the server, as far as it can be asked.
@@ -25,33 +17,27 @@ public enum DeleteWarning: Equatable, Sendable {
     case unknown
 }
 
-/// Making, renaming, moving and deleting the owner's folders. Each change is made in the store
-/// at once and queued for the server.
+/// How asking to delete a folder went: the engine's question, to show as the owner's choice; a
+/// problem to show; or deleted already (the engine asked nothing).
+public enum FolderDeleteAsk: Equatable, Sendable {
+    case ask(DeleteWarning)
+    case problem(String)
+    case done
+}
+
+/// Making, renaming, moving and deleting the owner's folders, on the engine: each change is made
+/// there at once and reaches the server through the account's queue, one folder change of an
+/// account at a time.
 @MainActor public struct FolderEdits {
-    let store: MailStore
-    let sync: SyncCoordinator?
-    /// The move or delete waiting out its undo window: committed before a folder changes, so what
-    /// it moves out of the folder is out before the folder goes.
-    let pending: PendingMail?
+    let app: AppModel
 
-    public init(store: MailStore, sync: SyncCoordinator?, pending: PendingMail? = nil) {
-        self.store = store
-        self.sync = sync
-        self.pending = pending
-    }
-
-    /// What the folder offers: the folders the app relies on are only given subfolders, and none
-    /// is made under the Inbox (the drawer never shows one there) or where the server keeps no
-    /// hierarchy (no delimiter).
-    /// `among`: the account's folders when the caller holds them (the drawer), else read here.
+    /// What the folder offers: the folders the app relies on, and a folder holding one, are only
+    /// given subfolders, and none is made under the Inbox (the drawer never shows one there).
     /// Nothing while another folder change of the account waits for the server.
-    /// `waiting`: whether the account's folder change waits, when the caller knows (the drawer).
-    public func actions(for folder: Folder, among known: [Folder]? = nil, waiting: Bool? = nil) -> [FolderEdit] {
-        guard !(waiting ?? isWaiting(folder.accountID)) else { return [] }
-        let takesSubfolders = Self.takesSubfolders(folder)
-        // A folder the app relies on, or one holding such a folder, stays where it is.
-        let all = known ?? (try? store.folders(folder.accountID)) ?? []
-        let holdsSpecial = all.contains { $0.kind != .other && Self.isUnder($0.path, folder) }
+    public func actions(for folder: MailFolder) -> [FolderEdit] {
+        guard !app.isFolderChangeWaiting(folder.account) else { return [] }
+        let takesSubfolders = folder.kind != .inbox
+        let holdsSpecial = app.foldersHoldingSpecial(of: folder.account).contains(folder.id)
         guard folder.kind == .other, !holdsSpecial else {
             return takesSubfolders ? [.newSubfolder] : []
         }
@@ -59,114 +45,146 @@ public enum DeleteWarning: Equatable, Sendable {
     }
 
     /// Where the folder can move: its account's folders that take subfolders, but not itself or
-    /// what is under it. Empty where the server keeps no hierarchy.
-    public func moveDestinations(for folder: Folder) -> [FolderNode] {
-        guard folder.delimiter?.isEmpty == false else { return [] }
-        let all = (try? store.folders(folder.accountID)) ?? []
+    /// what is under it.
+    public func moveDestinations(for folder: MailFolder) -> [MailFolderNode] {
+        let all = folders(of: folder.account)
         return DrawerModel.tree(all).filter { node in
-            node.folder.id != folder.id && !Self.isUnder(node.folder.path, folder) && Self.takesSubfolders(node.folder)
+            node.folder.id != folder.id && node.folder.kind != .inbox && !Self.isUnder(node.folder, folder, among: all)
         }
     }
 
-    /// True while a folder change of the account waits for the server: one at a time.
-    public func isWaiting(_ account: AccountID) -> Bool {
-        (try? store.isFolderChangeWaiting(account)) ?? false
-    }
-
-    private static func takesSubfolders(_ folder: Folder) -> Bool {
-        folder.kind != .inbox && folder.delimiter?.isEmpty == false
-    }
-
-    public func create(named name: String, in parent: Folder?, account: AccountID) async -> FolderEditOutcome {
-        let prefix = parent == nil ? await sync?.folderPrefix(for: account) ?? "" : ""
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        pending?.commitNow()
-        do {
-            let made = try store.createFolder(
-                named: name, wire: FolderNaming.wire(name), in: parent?.id, account: account, prefix: prefix)
-            return .done(made)
-        } catch {
-            return .problem(Self.problem(error))
+    /// Makes a folder under `parent`, or at the top of the account.
+    public func create(named name: String, in parent: MailFolder?, account: String) async -> MailFolderOutcome {
+        let name = Self.trimmed(name)
+        await settlePending()
+        let made = await app.onEngineResult { client throws(ClientError) in
+            try await client.createFolder(account: account, name: name, parent: parent?.id)
+        }
+        switch made {
+        case .success(let folder):
+            await app.reloadEngineFolders()
+            return .done(folder.id)
+        case .failure(let error):
+            await app.reloadEngineFolders()
+            return .problem(AppModel.folderProblem(error))
         }
     }
 
     /// Renames the folder where it stands. Returns the problem to show, or nil.
-    public func rename(_ folder: Folder, to name: String) async -> String? {
-        let base = Self.base(of: folder)
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        pending?.commitNow()
-        return change { () throws(StoreError) in
-            try store.renameFolder(folder.id, to: name, wire: FolderNaming.wire(name), under: nil, prefix: base)
-        }
+    public func rename(_ folder: MailFolder, to name: String) async -> String? {
+        let name = Self.trimmed(name)
+        return await change { client throws(ClientError) in try await client.renameFolder(folder.id, name: name) }
     }
 
     /// Moves the folder under `parent`, or to the top when nil. Returns the problem to show, or nil.
-    public func move(_ folder: Folder, under parent: Folder?) async -> String? {
-        let prefix = parent == nil ? await sync?.folderPrefix(for: folder.accountID) ?? "" : ""
-        let wire = String(folder.path.dropFirst(Self.base(of: folder).count))
-        pending?.commitNow()
-        return change { () throws(StoreError) in
-            try store.renameFolder(folder.id, to: folder.name, wire: wire, under: parent?.id, prefix: prefix)
+    public func move(_ folder: MailFolder, under parent: MailFolder?) async -> String? {
+        await change { client throws(ClientError) in try await client.moveFolder(folder.id, parent: parent?.id) }
+    }
+
+    /// Asks the engine to delete the folder: what it would ask the owner, how many messages go
+    /// with it on the server. Nothing is deleted.
+    public func askDelete(_ folder: MailFolder) async -> FolderDeleteAsk {
+        let asked = await app.onEngineResult { client throws(ClientError) in try await client.deleteFolder(folder.id) }
+        switch asked {
+        case .success:
+            await app.reloadEngineFolders()
+            return .done
+        case .failure(let error):
+            guard let deletion = MailFolderDeletion(error) else { return .problem(AppModel.folderProblem(error)) }
+            return .ask(deletion.messages.map(DeleteWarning.count) ?? .unknown)
         }
     }
 
-    /// Deletes the folder, its subfolders and their mail. Returns the problem to show, or nil.
-    @discardableResult
-    public func delete(_ folder: Folder) -> String? {
-        pending?.commitNow()
-        return change { () throws(StoreError) in try store.deleteFolder(folder.id) }
-    }
-
-    public func deleteWarning(for folder: Folder) async -> DeleteWarning {
-        guard let count = await sync?.serverMessageCount(inTreeOf: folder.id) else {
-            return .unknown
-        }
-        return .count(count)
+    /// Deletes the folder, its subfolders and their mail, the owner having said yes. Returns the
+    /// problem to show, or nil.
+    public func delete(_ folder: MailFolder) async -> String? {
+        await change { client throws(ClientError) in try await client.deleteFolder(folder.id, chosen: true) }
     }
 
     // MARK: - Helpers
 
-    private func change(_ body: () throws(StoreError) -> Void) -> String? {
-        do {
-            try body()
-            return nil
-        } catch {
-            return Self.problem(error)
+    /// The move or delete waiting out its undo window goes to the engine first, so what it moves
+    /// out of a folder is out before the folder changes.
+    private func settlePending() async {
+        await app.pendingMail.commitNow().value
+    }
+
+    private func change(_ body: @Sendable (EngineClient) async throws(ClientError) -> some Sendable) async -> String? {
+        await settlePending()
+        let done = await app.onEngineResult(body)
+        await app.reloadEngineFolders()
+        switch done {
+        case .success: return nil
+        case .failure(let error): return AppModel.folderProblem(error)
         }
     }
 
-    private static func problem(_ error: StoreError) -> String {
-        switch error {
-        case .folderNameTaken: L10n.string("There's already a folder with that name here.")
-        case .folderNameInvalid: L10n.string("A folder's name can't be empty or contain that character.")
-        case .folderProtected: L10n.string("This folder can't be changed.")
-        case .folderChangeWaiting: L10n.string("Your last folder change is still on its way to the server.")
-        default: L10n.string("The folder couldn't be changed.")
+    private func folders(of account: String) -> [MailFolder] {
+        app.engineFolders.filter { $0.account == account }
+    }
+
+    private static func trimmed(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Whether `folder` is somewhere under `top`, by the parents the engine names.
+    static func isUnder(_ folder: MailFolder, _ top: MailFolder, among all: [MailFolder]) -> Bool {
+        let byID = Dictionary(all.map { ($0.id, $0) }) { first, _ in first }
+        var above = folder.parent
+        var steps = 0
+        while let parent = above, steps <= all.count {
+            if parent == top.id { return true }
+            above = byID[parent]?.parent
+            steps += 1
         }
+        return false
     }
 
-    /// The folder's path up to and with its last delimiter; `""` at the top.
-    static func base(of folder: Folder) -> String {
-        guard let delimiter = folder.delimiter, !delimiter.isEmpty,
-              let cut = folder.path.range(of: delimiter, options: .backwards)
-        else { return "" }
-        return String(folder.path[..<cut.upperBound])
-    }
-
-    private static func isUnder(_ path: String, _ folder: Folder) -> Bool {
-        guard let delimiter = folder.delimiter, !delimiter.isEmpty else { return false }
-        return path.hasPrefix(folder.path + delimiter)
+    /// Each account's folders with a special folder somewhere under them, by the parents the engine
+    /// names: every special folder's parents marked once, walking up as `isUnder` does.
+    static func holdingSpecial(_ folders: [MailFolder]) -> [String: Set<String>] {
+        var held: [String: Set<String>] = [:]
+        for (account, all) in Dictionary(grouping: folders, by: \.account) {
+            let byID = Dictionary(all.map { ($0.id, $0) }) { first, _ in first }
+            var holders: Set<String> = []
+            for special in all where special.kind != .other {
+                var above = special.parent
+                var steps = 0
+                while let parent = above, steps <= all.count {
+                    holders.insert(parent)
+                    above = byID[parent]?.parent
+                    steps += 1
+                }
+            }
+            held[account] = holders
+        }
+        return held
     }
 }
 
 extension AppModel {
-    var folderEdits: FolderEdits { FolderEdits(store: store, sync: sync, pending: pendingMail) }
+    var folderEdits: FolderEdits { FolderEdits(app: self) }
 
-    /// Deletes the folder; when it, or a folder under it, was in view, All inboxes opens instead.
-    /// Returns the problem to show, or nil.
+    /// The account's folders that hold a special folder, worked out once per change of the folders:
+    /// each folder's menu asks, so it must not walk every folder of the account for each.
+    func foldersHoldingSpecial(of account: String) -> Set<String> {
+        let folders = engineFolders
+        if let held = specialHolders { return held[account] ?? [] }
+        let held = FolderEdits.holdingSpecial(folders)
+        specialHolders = held
+        return held[account] ?? []
+    }
+
+    /// True while a folder change of the engine's account waits for the server: one at a time.
+    func isFolderChangeWaiting(_ account: String) -> Bool {
+        folderChanges.waiting.contains(account)
+    }
+
+    /// Deletes the folder, the owner having said yes; when it, or a folder under it, was in view,
+    /// All inboxes opens instead. Returns the problem to show, or nil.
     @discardableResult
-    func deleteFolder(_ folder: Folder) -> String? {
-        let problem = folderEdits.delete(folder)
+    func deleteFolder(_ folder: MailFolder) async -> String? {
+        let problem = await folderEdits.delete(folder)
         leaveVanishedFolder()
         return problem
     }
@@ -174,18 +192,21 @@ extension AppModel {
     /// The folder in view is gone (deleted here, or a folder made here that the server refused):
     /// All inboxes opens instead.
     func leaveVanishedFolder() {
-        if case .folder(let folder) = scope, store.findFolder(folder) == nil {
+        if case .folder(let folder) = scope, !engineFolders.contains(where: { $0.id == folder }) {
             openAllInboxes()
         }
     }
 
-    /// Makes a top-level folder in the account of `targets` (the move picker's folders), for mail
-    /// to be moved into; nil when there is no one account.
-    func newFolder(in targets: [FolderNode]) -> ((String) async -> FolderEditOutcome)? {
-        guard let account = targets.first?.folder.accountID else { return nil }
-        let edits = folderEdits
-        // One folder change at a time: none is offered while the last one waits.
-        guard !edits.isWaiting(account) else { return nil }
-        return { name in await edits.create(named: name, in: nil, account: account) }
+    /// Reads the folder changes waiting and refused again; a refusal come or gone is looked at
+    /// again for the banners.
+    func reloadFolderChanges() async {
+        guard let changes = await onEngine({ client throws(ClientError) in try await client.folderChanges() }) else {
+            return
+        }
+        let refusedBefore = folderChanges.refused
+        folderChanges = changes
+        if changes.refused != refusedBefore {
+            await updateAttention()
+        }
     }
 }

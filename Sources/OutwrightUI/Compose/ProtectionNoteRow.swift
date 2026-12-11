@@ -43,13 +43,14 @@ struct ProtectionNoteRow: View {
         case .checking: "Looking up the recipients' keys…"
         case .notEveryone: "Some recipients can't receive encrypted mail. You'll be asked before it's sent."
         case .cannotProtect: "This account can't encrypt yet. You'll be asked before it's sent."
+        case .signedToKeyless: "Some recipients don't use OpenPGP. Your mail may show as an .eml-attachment."
         }
     }
 
     private var icon: String {
         switch note {
         case .encrypted: Icons.locked
-        case .keyChanged, .notEveryone, .cannotProtect: Icons.warning
+        case .keyChanged, .notEveryone, .cannotProtect, .signedToKeyless: Icons.warning
         case .checking: Icons.search
         }
     }
@@ -57,7 +58,7 @@ struct ProtectionNoteRow: View {
     private var color: Color {
         switch note {
         case .encrypted: Theme.accent
-        case .keyChanged, .notEveryone, .cannotProtect: Theme.warning
+        case .keyChanged, .notEveryone, .cannotProtect, .signedToKeyless: Theme.warning
         case .checking: Theme.secondaryText
         }
     }

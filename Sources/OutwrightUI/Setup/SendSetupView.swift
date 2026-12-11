@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightSync
+import OutwrightClient
 import SwiftUI
 
 /// Move to another device: scan the code the other device shows, confirm, unlock and send; or send the
@@ -23,8 +23,7 @@ struct SendSetupView: View {
         .inlineNavigationTitle()
         .keepsDeviceAwake()
         .onAppear {
-            guard model == nil else { return }
-            let model = app.sendSetupModel()
+            guard model == nil, let model = app.setup.sendSetupModel() else { return }
             self.model = model
             Task { await model.loadItems() }
         }
@@ -36,7 +35,15 @@ struct SendSetupView: View {
         switch model.state {
         // One branch for both, so the scanner (and its camera) stays the same view when a wrong code shows.
         case .scanning, .wrongCode:
-            scanner(model, problem: Self.problem(of: model.state))
+            switch Self.way(for: app.capabilities) {
+            case .scan:
+                scanner(model, problem: Self.problem(of: model.state))
+            case .showCode:
+                SetupWorking(text: Text(ui: "Making a code…"))
+                    .task { await model.showCode() }
+            }
+        case .showing(let code, let expires):
+            showing(model, code: code, expires: expires)
         case .connecting(let device):
             SetupWorking(text: Text(ui: "Connecting to \(SetupDevice.name(device))…"))
         case .confirm(let device, let items):
@@ -49,6 +56,59 @@ struct SendSetupView: View {
             sent(device)
         case .failed(let failure):
             failed(model, failure)
+        }
+    }
+
+    // MARK: The code shown
+
+    /// How this device finds the other: it scans the code the other shows, or (a Mac has no scanner) it
+    /// shows a code for the other device to scan.
+    enum Way { case scan, showCode }
+
+    static func way(for capabilities: PlatformCapabilities) -> Way {
+        capabilities.codeScanner ? .scan : .showCode
+    }
+
+    private func showing(_ model: SendSetupModel, code: String, expires: Date) -> some View {
+        Form {
+            Section {
+                QRCode(text: code)
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: 320)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityElement()
+                    .accessibilityLabel(Text(ui: "The code to scan"))
+                    .accessibilityIdentifier("setup.code")
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let left = Int(expires.timeIntervalSince(context.date).rounded(.up))
+                    if left > 0 {
+                        Text(ui: "Valid for \(ReceiveSetupView.minutes(left))")
+                            .foregroundStyle(Theme.secondaryText)
+                            .monospacedDigit()
+                    } else {
+                        Button { model.scanAgain() } label: { Text(ui: "Show a new code") }
+                            .accessibilityIdentifier("setup.newCode")
+                    }
+                }
+            } header: {
+                Text(
+                    ui: """
+                        On your other device, open Outwright, choose Bring my setup from another device and scan \
+                        this code.
+                        """)
+                    .textCase(nil)
+            } footer: {
+                Text(ui: "Keep both devices near each other. Nothing is sent until you confirm here.")
+            }
+            SetupItemSections(items: model.items)
+            Section {
+                NavigationLink {
+                    ExportSetupView(app: app, purpose: .move)
+                } label: {
+                    ModuleLabel("Send as a file instead", systemImage: Icons.sendAsFile)
+                }
+                .accessibilityIdentifier("setup.sendAsFile")
+            }
         }
     }
 
@@ -70,9 +130,19 @@ struct SendSetupView: View {
                         """)
                     .textCase(nil)
             } footer: {
+                // A scanned code and a pasted one are told wrong here, under the scanner.
                 if let problem {
                     Self.problem(problem).foregroundStyle(Theme.delete)
                 }
+            }
+            Section {
+                Button {
+                    let text = SetupClipboard().pasted()
+                    Task { await model.pasted(text) }
+                } label: {
+                    ModuleLabel("Paste a code", systemImage: Icons.paste)
+                }
+                .accessibilityIdentifier("setup.pasteCode")
             }
             SetupItemSections(items: model.items)
             Section {
@@ -154,7 +224,13 @@ struct SendSetupView: View {
             Self.failure(failure)
         } actions: {
             if failure != .cannotBeMade {
-                Button { model.scanAgain() } label: { Text(ui: "Scan again") }
+                Button { model.scanAgain() } label: {
+                    if Self.way(for: app.capabilities) == .showCode {
+                        Text(ui: "Show a new code")
+                    } else {
+                        Text(ui: "Scan again")
+                    }
+                }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("setup.scanAgain")
             }
@@ -180,6 +256,14 @@ struct SendSetupView: View {
             Text(ui: "Your setup can't be sent: something in it is too large, or damaged.")
         case .unavailable:
             Text(ui: "Your setup couldn't be read on this device just now. Try again.")
+        case .expired:
+            Text(ui: "No device scanned the code in time.")
+        case .cannotListen:
+            Text(
+                ui: """
+                    Outwright can't reach the local network. If you are asked, allow it (Settings › Privacy & \
+                    Security › Local Network).
+                    """)
         }
     }
 }

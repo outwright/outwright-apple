@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// The Contacts tab: the header with search and plus, the list in letter sections with the alphabet on
@@ -50,9 +50,9 @@ struct ContactsView: View {
                             model.isTabReturning = false
                         }
                         .onDisappear { model.isListInView = false }
-                        .navigationDestination(for: ContactID.self) { id in
+                        .navigationDestination(for: String.self) { id in
                             PersonCardView(
-                                app: app, request: PersonRequest(contact: id, account: stored(id)?.accountID),
+                                app: app, request: PersonRequest(contact: id, account: model.contact(id)?.account),
                                 presentation: .pushed)
                         }
                 }
@@ -60,6 +60,8 @@ struct ContactsView: View {
             }
         }
         .task { await model.observe() }
+        // The engine back after it was gone: the list is read again.
+        .onChange(of: app.engineStatus) { _, status in if status == .ready { model.reload() } }
         // A turn between one column and two keeps the open card open.
         .onChange(of: isWide) { _, wide in carry(wide: wide) }
     }
@@ -72,9 +74,9 @@ struct ContactsView: View {
     }
 
     @ViewBuilder private var card: some View {
-        if let id = model.selected, let contact = stored(id) {
+        if let id = model.selected {
             PersonCardView(
-                app: app, request: PersonRequest(contact: id, account: contact.accountID), presentation: .pane)
+                app: app, request: PersonRequest(contact: id, account: model.contact(id)?.account), presentation: .pane)
                 .id(id)
         } else {
             ContentUnavailableView {
@@ -92,11 +94,6 @@ struct ContactsView: View {
         model.selected = carried.selected
     }
 
-    /// The contact, from the list or else the store (a search may hide it from the list).
-    private func stored(_ id: ContactID) -> Contact? {
-        model.sections.lazy.flatMap(\.contacts).first { $0.id == id } ?? (try? app.store.contact(id)) ?? nil
-    }
-
     private var listColumn: some View {
         VStack(spacing: 0) {
             header
@@ -104,7 +101,7 @@ struct ContactsView: View {
             if model.failed {
                 ProblemBanner(text: L10n.string("Contacts couldn't be read. Try again."))
             }
-            if model.sections.isEmpty, app.accounts.isEmpty {
+            if model.sections.isEmpty, app.hasNoAccount {
                 NoAccountView(app: app, icon: Icons.contacts, message: "Add an account to see your contacts.")
                     .frame(maxHeight: .infinity)
             } else if model.sections.isEmpty {
@@ -171,7 +168,7 @@ struct ContactsView: View {
             if isSearching || !model.searchText.isEmpty {
                 searchField
             }
-            if let addBlocked, !app.accounts.isEmpty, !model.sections.isEmpty {
+            if let addBlocked, !app.engineAccounts.isEmpty, !model.sections.isEmpty {
                 Text(ui: addBlocked)
                     .font(.footnote)
                     .foregroundStyle(Theme.secondaryText)
@@ -218,7 +215,7 @@ struct ContactsView: View {
         }
     }
 
-    private func row(_ contact: Contact) -> some View {
+    private func row(_ contact: ContactRow) -> some View {
         Button {
             if isWide {
                 model.selected = contact.id
@@ -227,14 +224,14 @@ struct ContactsView: View {
             }
         } label: {
             HStack(spacing: 12) {
-                ContactAvatar(contact: contact, size: 40)
+                ContactAvatar(app: app, contact: contact, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: contact.details.name.isEmpty ? L10n.string("(No name)") : contact.details.name)
+                    Text(verbatim: contact.name.isEmpty ? L10n.string("(No name)") : contact.name)
                         .font(.title3)
                         .lineLimit(1)
                     let detail = contact.details.organization.isEmpty
                         ? (contact.details.emails.first?.value ?? "") : contact.details.organization
-                    if !detail.isEmpty && detail != contact.details.name {
+                    if !detail.isEmpty && detail != contact.name {
                         Text(verbatim: detail).font(.subheadline).foregroundStyle(Theme.secondaryText).lineLimit(1)
                     }
                 }
@@ -275,26 +272,33 @@ struct ContactsView: View {
     }
 }
 
-/// A contact's picture when it has one, else the initials.
+/// A contact's picture when it has one (read from the engine, again when the contact changes),
+/// else the initials. `photo`: the picture already read (the card's).
 struct ContactAvatar: View {
-    let contact: Contact
+    let app: AppModel
+    let contact: ContactRow
     var size: CGFloat = 40
+    var photo: Data?
+    @State private var read: Data?
 
     var body: some View {
-        if let image = ContactPhotos.image(for: contact, pixels: Int(size * 3)) {
-            Image(decorative: image, scale: 3)
-                .resizable()
-                .scaledToFill()
-                .frame(width: size, height: size)
-                .clipShape(Circle())
-        } else {
-            initials
+        Group {
+            if let image = ContactPhotos.image(for: contact.id, data: photo ?? read, pixels: Int(size * 3)) {
+                Image(decorative: image, scale: 3)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            } else {
+                initials
+            }
+        }
+        .task(id: "\(contact.id)#\(contact.hasPhoto)#\(app.contactStamp(contact.id))") {
+            read = contact.hasPhoto && photo == nil ? await ContactPhotos.photo(contact.id, app: app) : nil
         }
     }
 
     private var initials: some View {
-        Avatar(
-            name: contact.details.name, email: contact.details.emails.first?.value ?? contact.details.name,
-            size: size)
+        Avatar(name: contact.name, email: contact.details.emails.first?.value ?? contact.name, size: size)
     }
 }

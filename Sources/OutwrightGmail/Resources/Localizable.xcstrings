@@ -1,0 +1,246 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "A work or school account has app passwords only if its admin allows them. An account with Advanced Protection can't use them.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A work or school account has app passwords only if its admin allows them. An account with Advanced Protection can't use them."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ett jobb- eller skolkonto har applösenord bara om administratören tillåter dem. Ett konto med Avancerat skydd kan inte använda dem."
+          }
+        }
+      }
+    },
+    "App password": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App password"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applösenord"
+          }
+        }
+      }
+    },
+    "Come back here and paste it into App password.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Come back here and paste it into App password."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kom tillbaka hit och klistra in det i Applösenord."
+          }
+        }
+      }
+    },
+    "Copy the 16-character password Google shows. You won't see it again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy the 16-character password Google shows. You won't see it again."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kopiera lösenordet på 16 tecken som Google visar. Du får inte se det igen."
+          }
+        }
+      }
+    },
+    "Gmail or Google Workspace": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gmail or Google Workspace"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gmail eller Google Workspace"
+          }
+        }
+      }
+    },
+    "Google refused the app password. Make a new one and paste it here; your Google password won't work.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google refused the app password. Make a new one and paste it here; your Google password won't work."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google godtog inte applösenordet. Skapa ett nytt och klistra in det här; ditt Google-lösenord fungerar inte."
+          }
+        }
+      }
+    },
+    "How do I get an app password?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "How do I get an app password?"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hur får jag ett applösenord?"
+          }
+        }
+      }
+    },
+    "Make an app password": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make an app password"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skapa ett applösenord"
+          }
+        }
+      }
+    },
+    "Make one on Google's App passwords page; it needs 2-Step Verification.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make one on Google's App passwords page; it needs 2-Step Verification."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skapa ett på Googles sida för applösenord; det kräver tvåstegsverifiering."
+          }
+        }
+      }
+    },
+    "Open 2-Step Verification": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open 2-Step Verification"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öppna tvåstegsverifiering"
+          }
+        }
+      }
+    },
+    "Open App passwords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open App passwords"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öppna applösenord"
+          }
+        }
+      }
+    },
+    "Open Google's App passwords page and sign in.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Google's App passwords page and sign in."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öppna Googles sida för applösenord och logga in."
+          }
+        }
+      }
+    },
+    "Signs in with an app password made at Google.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signs in with an app password made at Google."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loggar in med ett applösenord som du skapar hos Google."
+          }
+        }
+      }
+    },
+    "Turn on 2-Step Verification for your Google account, if it isn't on already.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on 2-Step Verification for your Google account, if it isn't on already."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slå på tvåstegsverifiering för ditt Google-konto, om den inte redan är på."
+          }
+        }
+      }
+    },
+    "Type a name, such as Outwright, and tap Create.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type a name, such as Outwright, and tap Create."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skriv ett namn, till exempel Outwright, och tryck på Skapa."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

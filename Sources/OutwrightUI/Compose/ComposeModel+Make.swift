@@ -2,76 +2,78 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 public import Foundation
-import OutwrightMIME
-public import OutwrightModel
-public import OutwrightStore
+public import OutwrightClient
 
 extension ComposeModel {
-    /// A model for the request, with the message it starts from read (and opened, which may
-    /// decrypt) away from the main actor.
-    public static func make(
-        request: ComposeRequest, store: MailStore, accounts: [Account], accountInView: AccountID? = nil,
-        defaultAccount: AccountID? = nil, locale: Locale = .current, now: @escaping () -> Date = { Date() },
-        protectionUI: (any ProtectionUI)? = nil, protectionScreens: [any ProtectionUI] = [],
-        attachmentLimit: Int = ComposeModel.maxAttachmentBytes
-    ) async -> ComposeModel {
-        let opened = await startingMessage(request, store: store)
-        return ComposeModel(
-            request: request, store: store, accounts: accounts, accountInView: accountInView,
-            defaultAccount: defaultAccount, locale: locale,
-            now: now, protectionUI: protectionUI, protectionScreens: protectionScreens, opened: opened,
-            attachmentLimit: attachmentLimit)
-    }
-
-    /// As `make`, for the compose sheet: a reply, forward or draft whose message has no body on the
-    /// phone gets it with `fetchBody` first. When it still can't be read (not fetched, or a body that
-    /// won't parse) a reply opens without the quote; a forward or draft is nil: compose never opens
-    /// from the stored preview, which would forward, or save over the draft, a cut copy.
+    /// The model for the request, as the engine starts the message (`mail.compose`: a reply's
+    /// recipients and quote, a forward's files, a draft as it was kept, the account's signature).
+    /// `accountInView` is the account whose folder is on screen (nil in All accounts, where
+    /// `defaultAccount` from Settings is who a new message is from); every id is the engine's.
+    /// A forward or draft whose message can't be had (not fetched, or its files not read) is nil:
+    /// compose never opens a cut copy; a reply whose original can't be had opens without the quote.
     public static func start(
-        request: ComposeRequest, store: MailStore, accounts: [Account], accountInView: AccountID? = nil,
-        defaultAccount: AccountID? = nil, locale: Locale = .current, now: @escaping () -> Date = { Date() },
-        protectionUI: (any ProtectionUI)? = nil, protectionScreens: [any ProtectionUI] = [],
-        fetchBody: @MainActor (MessageID) async -> Void
+        request: ComposeRequest, client: EngineClient, accounts: [ComposeAccount], accountInView: String? = nil,
+        defaultAccount: String? = nil, locale: Locale = .current, protectionUI: (any ProtectionUI)? = nil,
+        protectionScreens: [any ProtectionUI] = [],
+        protectionAccount: @escaping @MainActor (String) -> EngineAccount? = { _ in nil },
+        attachmentLimit: Int = ComposeModel.maxAttachmentBytes
     ) async -> ComposeModel? {
-        var opened = await startingMessage(request, store: store)
-        if let id = request.startsFrom, opened == nil {
-            guard (try? store.message(id)) != nil else { return nil }
-            if ((try? store.body(id)) ?? nil) == nil { await fetchBody(id) }
-            opened = await startingMessage(request, store: store)
-            guard opened != nil || request.isReply else { return nil }
+        let fallback = accounts.first { $0.id == accountInView }?.id ?? accounts.first { $0.id == defaultAccount }?.id
+            ?? accounts.first?.id ?? ""
+        let (kind, id) = request.engineKind
+        let start: ComposeStart
+        do throws(ClientError) {
+            start = try await client.compose(kind, id: id, account: kind == .new && !fallback.isEmpty ? fallback : nil)
+        } catch {
+            return nil
         }
-        return ComposeModel(
-            request: request, store: store, accounts: accounts, accountInView: accountInView,
-            defaultAccount: defaultAccount, locale: locale,
-            now: now, protectionUI: protectionUI, protectionScreens: protectionScreens, opened: opened,
-            quotesOriginal: opened != nil || request.startsFrom == nil)
+        var files: [MailAttachmentData] = []
+        if let id {
+            for file in start.files {
+                guard var data = try? await client.attachment(id, index: file.index) else { return nil }
+                data.contentID = file.contentID
+                files.append(data)
+            }
+        }
+        let from = accounts.contains { $0.id == start.account } ? start.account : fallback
+        let model = ComposeModel(
+            start: start, kind: kind, startID: id, from: from, client: client, accounts: accounts, locale: locale,
+            protectionUI: protectionUI, protectionScreens: protectionScreens, protectionAccount: protectionAccount,
+            files: files, attachmentLimit: attachmentLimit)
+        switch request.kind {
+        case .to(let address):
+            model.to = [address]
+        case let .people(addresses, title):
+            (model.to, model.subject) = (addresses, title)
+        case .new, .reply, .replyAll, .forward, .draft:
+            break
+        }
+        model.snapshot = model.current
+        model.readPeople()
+        return model
     }
+}
 
-    static func startingMessage(_ request: ComposeRequest, store: MailStore) async -> OpenedMessage? {
-        guard let id = request.startsFrom else { return nil }
-        return await Task.detached(priority: .userInitiated) { (try? store.opened(id)) ?? nil }.value
-    }
-
-    /// Whether the From shown is only the outer one of a decrypted mail, which anyone could write.
-    static func fromIsForgeable(_ opened: OpenedMessage?) -> Bool {
-        opened?.facts.map { $0.decryption == .decrypted && !$0.fromIsProtected } ?? false
+extension ComposeModel {
+    /// Reads the people the owner knows for the suggestions, while the sheet already shows.
+    func readPeople() {
+        let client = client
+        peopleRead = Task { [weak self] in
+            let people = (try? await client.people()) ?? []
+            self?.people = people
+        }
     }
 }
 
 extension ComposeRequest {
-    /// The stored message a reply, forward or draft starts from.
-    var startsFrom: MessageID? {
+    /// What the engine writes for the request, and the message it starts from.
+    var engineKind: (ComposeKind, String?) {
         switch kind {
-        case .reply(let message), .replyAll(let message), .forward(let message), .draft(let message): message
-        case .new, .to, .people: nil
-        }
-    }
-
-    /// A reply or reply all.
-    var isReply: Bool {
-        switch kind {
-        case .reply, .replyAll: true
-        case .new, .to, .people, .forward, .draft: false
+        case .new, .to, .people: (.new, nil)
+        case .reply(let id): (.reply, id)
+        case .replyAll(let id): (.replyAll, id)
+        case .forward(let id): (.forward, id)
+        case .draft(let id): (.draft, id)
         }
     }
 }

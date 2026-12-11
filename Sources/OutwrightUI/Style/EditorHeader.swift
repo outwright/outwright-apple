@@ -9,25 +9,31 @@ struct EditorHeader<Middle: View>: View {
     let close: () -> Void
     let confirm: (() -> Void)?
     let confirmEnabled: Bool
+    /// ✕ can be used (not while what it closes is being sent).
+    let closeEnabled: Bool
     let confirmSymbol: String
     let confirmLabel: LocalizedStringKey
     let closeIdentifier: String?
     let confirmIdentifier: String?
+    /// Less room above and below, for a phone on its side.
+    let compact: Bool
     let middle: Middle
 
     init(
-        close: @escaping () -> Void, confirm: (() -> Void)?, confirmEnabled: Bool,
+        close: @escaping () -> Void, confirm: (() -> Void)?, confirmEnabled: Bool, closeEnabled: Bool = true,
         confirmSymbol: String = Icons.confirm, confirmLabel: LocalizedStringKey = "Save",
-        closeIdentifier: String? = nil, confirmIdentifier: String? = nil,
+        closeIdentifier: String? = nil, confirmIdentifier: String? = nil, compact: Bool = false,
         @ViewBuilder middle: () -> Middle
     ) {
         self.confirmSymbol = confirmSymbol
         self.confirmLabel = confirmLabel
         self.closeIdentifier = closeIdentifier
         self.confirmIdentifier = confirmIdentifier
+        self.compact = compact
         self.close = close
         self.confirm = confirm
         self.confirmEnabled = confirmEnabled
+        self.closeEnabled = closeEnabled
         self.middle = middle()
     }
 
@@ -56,12 +62,13 @@ struct EditorHeader<Middle: View>: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 16)
-        .padding(.bottom, 10)
+        .padding(.top, compact ? 6 : 16)
+        .padding(.bottom, compact ? 6 : 10)
     }
 
     private var closeButton: some View {
         GlassIconButton(Icons.close, label: "Close", action: close)
+            .disabled(!closeEnabled)
             .identified(closeIdentifier)
     }
 

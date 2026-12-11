@@ -3,90 +3,7 @@
 
 import Foundation
 public import Observation
-public import OutwrightMIME
-public import OutwrightModel
-public import OutwrightStore
-
-/// What a message shows once its body is here.
-public struct MessageContent: Sendable {
-    public var to: [Address]
-    public var cc: [Address]
-    public var text: String?
-    public var html: String?
-    public var attachments: [Attachment]
-    /// The bytes of the message's calendar part (an invitation's), which the meeting card stands for.
-    var calendar: Data?
-    /// What opening the message found about its protection; nil: nothing.
-    var facts: ProtectionFacts?
-    /// The plain text was longer than `textLimit` and is shown cut short.
-    public var isShortened = false
-    /// It was opened from its protection, but what was inside could not be read as a message.
-    public var isUnreadable: Bool { facts?.decryption == .unreadable }
-
-    /// The most plain text shown, in characters.
-    public static let textLimit = 200_000
-
-    init(_ message: MIMEMessage) {
-        to = message.to
-        cc = message.cc
-        html = message.htmlBody
-        attachments = message.attachments
-        calendar = message.calendar?.data
-        if let full = message.textBody, full.count > Self.textLimit {
-            text = String(full.prefix(Self.textLimit))
-            isShortened = true
-        } else {
-            text = message.textBody
-            isShortened = message.isTextShortened
-        }
-    }
-
-    /// Reads a stored message away from the main actor.
-    static func read(_ data: Data, store: MailStore, account: AccountID? = nil) async -> MessageContent? {
-        await Task.detached(priority: .userInitiated) {
-            // The text is cut while it is read, not after: four bytes at most for a character.
-            let limits = MIMELimits(textBytes: textLimit * 4)
-            return store.open(data, limits: limits, account: account).map {
-                var content = MessageContent($0.message)
-                content.facts = $0.facts
-                return content
-            }
-        }.value
-    }
-
-    /// The attachments listed under the message: what isn't a picture shown inside it.
-    /// A picture the HTML shows by `cid:` is not listed, however it was marked.
-    public var files: [Attachment] { files(besideCard: false) }
-
-    /// The attachments listed, without the calendar part when the meeting card shows it.
-    public func files(besideCard: Bool) -> [Attachment] {
-        let shown = html.map(Self.contentIDsUsed) ?? []
-        return attachments.filter { attachment in
-            if besideCard, let calendar, attachment.mimeType.lowercased() == "text/calendar",
-                attachment.data == calendar {
-                return false
-            }
-            guard attachment.mimeType.lowercased().hasPrefix("image/"), let cid = attachment.contentID else {
-                return true
-            }
-            return !shown.contains(CIDSchemeHandler.normalize(cid))
-        }
-    }
-
-    static func contentIDsUsed(_ html: String) -> Set<String> {
-        var found = Set<String>()
-        var rest = html[...]
-        var count = 0
-        while count < 1_000, let range = rest.range(of: "cid:", options: .caseInsensitive) {
-            count += 1
-            let tail = rest[range.upperBound...]
-            let end = tail.firstIndex { "\"' >)".contains($0) } ?? tail.endIndex
-            found.insert(CIDSchemeHandler.normalize(String(tail[..<end])))
-            rest = tail[end...]
-        }
-        return found
-    }
-}
+public import OutwrightClient
 
 /// Who a message went to, as its header line says it.
 public enum RecipientLine: Equatable, Sendable {
@@ -96,9 +13,24 @@ public enum RecipientLine: Equatable, Sendable {
     case others([String])
 }
 
+/// Who a message went to, as its opened header lists them: To, Cc and (on the owner's own copy of a
+/// sent message) Bcc, each as many as a header shows.
+public struct RecipientGroups: Equatable, Sendable {
+    public static let limit = 100
+    public var to: [MailAddress]
+    public var cc: [MailAddress]
+    public var bcc: [MailAddress]
+
+    public init(to: [MailAddress], cc: [MailAddress], bcc: [MailAddress] = []) {
+        self.to = Array(to.prefix(Self.limit))
+        self.cc = Array(cc.prefix(Self.limit))
+        self.bcc = Array(bcc.prefix(Self.limit))
+    }
+}
+
 /// One message of the conversation on screen.
 public struct ThreadItem: Identifiable, Sendable {
-    public var row: MessageRow
+    public var row: MailRow
     public var isExpanded: Bool
     public var content: MessageContent?
     public var isLoading = false
@@ -106,7 +38,9 @@ public struct ThreadItem: Identifiable, Sendable {
     public var failed = false
     /// The owner chose Download pictures for this message.
     public var allowsRemote = false
-    public var id: MessageID { row.id }
+    /// The header is opened to its recipients.
+    public var showsDetails = false
+    public var id: String { row.id }
 }
 
 /// What the reading view does after an action.
@@ -117,283 +51,320 @@ public enum ReadingStep: Equatable, Sendable {
     case stay
 }
 
-/// A conversation as the reading view shows it: oldest first, the latest open; opening it marks
-/// it read; actions apply to the messages of the folder it was opened from.
+/// A conversation as the reading view shows it, from the engine: oldest first, the latest open;
+/// opening it marks it read; actions apply to the messages of the folder it was opened from.
 @Observable @MainActor
 public final class ThreadModel {
-    @ObservationIgnored let store: MailStore
-    @ObservationIgnored let fetchBody: @MainActor (MessageID) async -> Void
-    public private(set) var opened: MessageID
-    public private(set) var items: [ThreadItem] = []
+    @ObservationIgnored let app: AppModel
+    public private(set) var opened: String
+    public internal(set) var items: [ThreadItem] = []
     public private(set) var subject = ""
     /// Everything in view was deleted or moved away: the view closes.
     public private(set) var isGone = false
-    public private(set) var failed = false
+    public internal(set) var failed = false
     /// Opened from Junk: its links and pictures stay shut, and Not junk is offered.
     public private(set) var isInJunk = false
+    /// Links and pictures shut: opened from Junk, or from a folder not known yet (Junk's rules, no bar).
+    public private(set) var shutsContent = false
     /// Opened from Trash: Delete is for good, and asks first.
     public private(set) var deleteNeedsConfirmation = false
     /// The address of the account the conversation is in.
-    @ObservationIgnored private var ownerAddress = ""
+    /// The account's own and extra addresses, lowercased: mail from or to them is the owner's.
+    @ObservationIgnored private var ownerAddresses: Set<String> = []
+    /// What the model does now, one thing after another.
+    @ObservationIgnored private var work: Task<Void, Never>?
 
-    /// Reads a body into what is shown, off the main actor.
-    @ObservationIgnored let read: @Sendable (Data) async -> MessageContent?
-    /// The move or delete waiting out its undo window: its messages are left out; nil leaves out none.
-    @ObservationIgnored public let pending: PendingMail?
-
-    public convenience init(
-        store: MailStore, message: MessageID, pending: PendingMail? = nil,
-        fetchBody: @escaping @MainActor (MessageID) async -> Void
-    ) {
-        let account = (try? store.message(message))??.accountID
-        self.init(store: store, message: message, pending: pending, fetchBody: fetchBody) { [store] in
-            await MessageContent.read($0, store: store, account: account)
+    /// `seed` is the message's row as the list shows it: its header shows at once, open, while the
+    /// conversation and the text are read.
+    public init(app: AppModel, message: String, seed: MailRow? = nil) {
+        self.app = app
+        opened = message
+        if let seed, seed.id == message {
+            items = [ThreadItem(row: seed, isExpanded: true)]
+            subject = seed.subject
         }
+        app.pendingMail.watch(self)
+        app.listenToMail(self)
     }
 
-    init(
-        store: MailStore, message: MessageID, pending: PendingMail? = nil,
-        fetchBody: @escaping @MainActor (MessageID) async -> Void,
-        read: @escaping @Sendable (Data) async -> MessageContent?
-    ) {
-        self.store = store
-        self.opened = message
-        self.fetchBody = fetchBody
-        self.read = read
-        self.pending = pending
-        pending?.watch(self)
-    }
+    /// The undo window: its messages are left out.
+    public var pending: PendingMail { app.pendingMail }
 
     /// The newest message of the conversation, which the action bar acts on.
-    public var latest: MessageRow? { items.last?.row }
+    public var latest: MailRow? { items.last?.row }
+
+    /// Runs `body` after what the model does now.
+    func enqueue(_ body: @escaping @MainActor () async -> Void) {
+        let previous = work
+        work = Task {
+            await previous?.value
+            await body()
+        }
+    }
+
+    /// Waits until what the model was asked to do is done (for tests).
+    public func settled() async {
+        while let current = work {
+            await current.value
+            if work == current { break }
+        }
+    }
+
+    /// Asked to open and not open yet (the engine did not answer, or the body is not read): the next
+    /// read of the rows opens it, until the owner folds a message.
+    @ObservationIgnored private var openWaits = false
 
     public func open() async {
-        guard let first = loadRows() else { return }
-        subject = first.subject
-        for index in items.indices where !items[index].row.isRead {
-            apply(.setRead(items[index].id, true))
-            items[index].row.isRead = true
-        }
+        openWaits = true
+        guard await loadRows() != nil else { return }
+        markRead()
         if let last = items.indices.last {
             items[last].isExpanded = true
             await load(at: last)
         }
+        openWaits = items.last?.content == nil
     }
+
+    /// The message last gone to (chosen under its conversation's row on the Mac), which the view
+    /// scrolls to.
+    public internal(set) var shownMessage: String?
+    /// Counts the goings to a message, so going to the same one again scrolls there again.
+    public internal(set) var showings = 0
 
     /// A newer message of the same conversation became its row in the list (a reply came in): it joins
     /// the view, and what the owner opened, expanded or allowed stays as it was.
-    public func follow(_ message: MessageID) async {
+    public func follow(_ message: String) async {
         guard message != opened else { return }
         opened = message
         await open()
     }
 
     /// The messages of the thread, from the folders that belong with the one it was opened in.
-    private func loadRows() -> MessageRow? {
-        do {
-            let hidden = pending?.hidden ?? []
-            guard let row = try store.message(opened), !hidden.contains(row.id) else {
-                isGone = true
-                items = []
-                return nil
-            }
-            ownerAddress = try store.accounts().first { $0.id == row.accountID }?.email.lowercased() ?? ""
-            let kinds = Dictionary(
-                try store.folders(row.accountID).map { ($0.id, $0.kind) }, uniquingKeysWith: { first, _ in first })
-            let apart: Set<FolderKind> = [.trash, .junk]
-            let openedKind = kinds[row.folderID] ?? .other
-            isInJunk = openedKind == .junk
-            deleteNeedsConfirmation = openedKind == .trash
-            let rows = try store.thread(row.threadID, account: row.accountID).filter { other in
-                guard !hidden.contains(other.id) else { return false }
-                let otherKind = kinds[other.folderID] ?? .other
-                return other.id == row.id || apart.contains(openedKind) || !apart.contains(otherKind)
-            }
-            let previous = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            items = rows.map { row in
-                var item = previous[row.id] ?? ThreadItem(row: row, isExpanded: false)
-                item.row = row
-                return item
-            }
-            return row
-        } catch {
-            failed = true
+    @discardableResult
+    func loadRows() async -> MailRow? {
+        let hidden = pending.hidden
+        let opened = opened
+        let read = await app.onEngineResult { client throws(ClientError) in try await client.rows([opened]) }
+        let found: [MailRow]
+        switch read {
+        case .success(let rows):
+            found = rows
+        case .failure(let error):
+            // Asked before the engine answers or while it is suspended: it reads again when it does.
+            // Cancelled (the conversation left), the engine's error is no failure.
+            if !app.engineAnswersLater(error), !Task.isCancelled { failed = true }
             return nil
         }
+        guard let row = found.first, !hidden.contains(row.id) else {
+            isGone = true
+            items = []
+            return nil
+        }
+        ownerAddresses = app.engineAccounts.first { $0.id == row.account }?.ownAddresses ?? []
+        let kinds = Dictionary(
+            app.engineFolders.filter { $0.account == row.account }.map { ($0.id, $0.kind) },
+            uniquingKeysWith: { first, _ in first })
+        isInJunk = kinds[row.folder] == .junk
+        shutsContent = kinds[row.folder].map { $0 == .junk } ?? true
+        deleteNeedsConfirmation = kinds[row.folder] == .trash
+        // Which of the thread's messages show with the one opened is the engine's to say.
+        let (thread, openedID) = (row.thread, row.id)
+        let shown = await app.onEngine { client throws(ClientError) in
+            try await client.thread(thread, opened: openedID)
+        } ?? [row]
+        let rows = shown.filter { !hidden.contains($0.id) }
+        let previous = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        items = (rows.isEmpty ? [row] : rows).map { row in
+            var item = previous[row.id] ?? ThreadItem(row: row, isExpanded: false)
+            item.row = row
+            return item
+        }
+        if let shown = items.first(where: { $0.id == row.id }) { subject = shown.row.subject }
+        failed = false
+        return row
     }
 
-    public func toggle(_ id: MessageID) async {
+    public func toggle(_ id: String) async {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        openWaits = false
         items[index].isExpanded.toggle()
+        if !items[index].isExpanded { items[index].showsDetails = false }
         if items[index].isExpanded { await load(at: index) }
     }
 
     /// Reads the message's body again (a key it was signed with came in): what it says now is shown
     /// without the owner opening it again.
-    public func reverify(_ id: MessageID) async {
-        guard let index = items.firstIndex(where: { $0.id == id }), !items[index].isLoading,
-              let data = (try? store.body(id)) ?? nil else { return }
-        guard let content = await read(data), let index = items.firstIndex(where: { $0.id == id }) else { return }
-        items[index].content = content
+    public func reverify(_ id: String) async {
+        guard let index = items.firstIndex(where: { $0.id == id }), !items[index].isLoading else { return }
+        guard let read = await read(id), let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items[index].content = read.content
         items[index].failed = false
+        if read.message.picturesAllowed { allowListedPictures(id) }
+        await addPictures(read.pictures, to: id, for: read.content.source)
+    }
+
+    /// Opens the message's header to its recipients, or closes it again.
+    public func toggleDetails(_ id: String) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items[index].showsDetails.toggle()
+    }
+
+    public func recipientGroups(of item: ThreadItem) -> RecipientGroups {
+        RecipientGroups(to: item.content?.to ?? item.row.to, cc: item.content?.cc ?? [], bcc: item.content?.bcc ?? [])
     }
 
     public func recipients(of item: ThreadItem) -> RecipientLine {
-        let all = (item.content?.to ?? item.row.to) + (item.content?.cc ?? item.row.cc)
-        if !ownerAddress.isEmpty, all.contains(where: { $0.email.lowercased() == ownerAddress }) {
+        let all = (item.content?.to ?? item.row.to) + (item.content?.cc ?? [])
+        if all.contains(where: { ownerAddresses.contains($0.email.lowercased()) }) {
             return .you
         }
         return .others(all.prefix(20).map { $0.name.flatMap { $0.isEmpty ? nil : $0 } ?? $0.email })
     }
 
-    /// Downloads the message's pictures, unless its content may not fetch any.
-    public func allowPictures(_ id: MessageID) {
-        guard let index = items.firstIndex(where: { $0.id == id }),
-              items[index].content?.facts?.allowsRemoteContent ?? true
-        else { return }
-        items[index].allowsRemote = true
-    }
-
     /// Fetches the body when it isn't here, then reads it.
-    private func load(at index: Int) async {
+    func load(at index: Int) async {
         // Not again while it is being read (closed and opened meanwhile).
         guard items.indices.contains(index), items[index].content == nil, !items[index].isLoading else { return }
         let id = items[index].id
         items[index].isLoading = true
-        var data = (try? store.body(id)) ?? nil
-        if data == nil {
-            await fetchBody(id)
-            data = (try? store.body(id)) ?? nil
-        }
-        let content: MessageContent? = if let data { await read(data) } else { nil }
+        let read = await read(id)
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-        // Storing the body may have rewritten the row (an encrypted mail's subject, decrypted).
-        if let row = try? store.message(id) {
-            items[index].row = row
-            if id == opened { subject = row.subject }
-        }
         // Loading until the text is read, so it never shows blank in between.
         items[index].isLoading = false
-        guard let content else {
-            items[index].failed = true
+        guard let read else {
+            // Cancelled (the conversation left), the engine's error is no failure: read when opened again.
+            if !Task.isCancelled { items[index].failed = true }
             return
         }
-        items[index].content = content
+        // Reading the body may have given the message its own subject (an encrypted mail's, opened).
+        items[index].row.subject = read.message.subject
+        if id == opened { subject = read.message.subject }
+        items[index].content = read.content
         items[index].failed = false
+        if read.message.picturesAllowed { allowListedPictures(id) }
+        await addPictures(read.pictures, to: id, for: read.content.source)
     }
 
     // MARK: Actions
 
     /// The messages acted on: those of the conversation in the folder it was opened from.
-    private var inFolder: [MessageRow] {
+    private var inFolder: [MailRow] {
         guard let row = items.first(where: { $0.id == opened })?.row else { return [] }
-        return (try? Conversation.inFolder(of: row, store: store)) ?? [row]
+        let rows = items.map(\.row).filter { $0.folder == row.folder }
+        return rows.isEmpty ? [row] : rows
     }
 
     /// Marks the newest message unread, at once: the view goes back to the list after it.
     @discardableResult
     public func markUnread() -> ReadingStep {
         guard let target = inFolder.last else { return .stay }
-        commitIfStaged([target.id])
-        apply(.setRead(target.id, false))
-        refreshRows()
-        return failed ? .stay : .close
+        if let index = items.firstIndex(where: { $0.id == target.id }) { items[index].row.unread = true }
+        // The view goes back to the list: a refusal is said there.
+        change(.read([target.id], false), toldInTheList: true)
+        return .close
     }
 
     public func toggleFlag() {
         guard let target = inFolder.last else { return }
-        commitIfStaged([target.id])
-        apply(.setFlagged(target.id, !target.isFlagged))
-        refreshRows()
+        let flagged = !target.flagged
+        if let index = items.firstIndex(where: { $0.id == target.id }) { items[index].row.flagged = flagged }
+        change(.flagged([target.id], flagged))
     }
 
     public func delete() { stage(UndoText.deleted) { .delete($0) } }
-    public func archive() { stage(UndoText.archived) { .move($0, to: .archive) } }
-    public func junk() { stage(UndoText.movedToJunk) { .move($0, to: .junk) } }
-    /// Not junk: the conversation of Junk goes to the Inbox.
-    public func notJunk() {
-        stage({ UndoText.moved($0, to: L10n.string("Inbox")) }, { .move($0, to: .inbox) })
+    public func archive() { stage(UndoText.archived) { .archive($0) } }
+    /// Junk or phishing to Junk, not junk to the Inbox, the server told either way.
+    public func report(_ kind: MailReport) {
+        stage(UndoText.reported(kind)) { .report($0, kind) }
     }
+    /// Not junk: the conversation of Junk goes to the Inbox, reported as not junk.
+    public func notJunk() { report(.notJunk) }
 
-    public func move(to folder: FolderID) {
-        let name = store.findFolder(folder).map(FolderNames.name) ?? ""
-        stage({ UndoText.moved($0, to: name) }, { .moveTo($0, folder) })
+    public func move(to folder: String) {
+        let name = app.engineFolders.first { $0.id == folder }.map(FolderNames.name) ?? ""
+        stage({ UndoText.moved($0, to: name) }, { .move($0, folder: folder) })
     }
 
     /// Deletes the conversation for good (from Trash), at once: the owner was asked.
     public func deleteForGood() {
-        let messages = inFolder
-        commitIfStaged(messages.map(\.id))
-        moveAll(messages) { .delete($0) }
+        let ids = inFolder.map(\.id)
+        guard !ids.isEmpty else { return }
+        enqueue { [weak self] in
+            guard let self else { return }
+            await pending.settle(before: ids)
+            let done = await app.onEngine { client throws(ClientError) in try await client.change(.delete(ids)) }
+            if done == nil {
+                failed = true
+                await loadRows()
+            } else {
+                failed = false
+                isGone = true
+            }
+        }
     }
 
-    /// A move or delete of the conversation waits out the undo window and leaves the view at once;
-    /// without the undo window (nothing to stage with) it is made at once.
-    private func stage(_ text: (Int) -> String, _ action: (MessageID) -> MailAction) {
+    /// A move or delete of the conversation waits out the undo window and leaves the view at once.
+    private func stage(_ text: (Int) -> String, _ change: ([String]) -> MailChange) {
         let messages = inFolder
-        guard let pending, !messages.isEmpty else {
-            moveAll(messages, action)
-            return
-        }
+        guard !messages.isEmpty else { return }
         failed = false
-        pending.stage(messages.map { action($0.id) }, hiding: Set(messages.map(\.id)), text: text(1))
-    }
-
-    private func moveAll(_ messages: [MessageRow], _ action: (MessageID) -> MailAction) {
-        do {
-            try Conversation.apply(messages, store: store, action)
-            failed = false
-            isGone = true
-        } catch {
-            failed = true
-            refreshRows()
-        }
-    }
-
-    /// Commits the staged batch when it holds any of these messages, so changes reach the store in order.
-    private func commitIfStaged(_ messages: [MessageID]) {
-        guard let pending, !pending.hidden.isDisjoint(with: messages) else { return }
-        pending.commitNow()
+        let unread = Dictionary(messages.filter(\.unread).map { ($0.folder, 1) }, uniquingKeysWith: +)
+        pending.stage([change(messages.map(\.id))], hiding: Set(messages.map(\.id)), text: text(1), unread: unread)
     }
 
     /// Sorts the sender (of the newest message the owner did not send) into Focused or Other from
     /// now on, with the mail already here.
-    public func setInboxClass(_ inboxClass: InboxClass) {
-        let received = items.last { $0.row.from.email.lowercased() != ownerAddress }
-        guard let sender = received?.row.from.email, !sender.isEmpty else { return }
-        do {
-            try store.setOverride(sender, inboxClass)
-            failed = false
-        } catch {
-            failed = true
+    public func setInboxClass(_ focus: MailFocus) {
+        let received = items.last { !ownerAddresses.contains($0.row.from.email.lowercased()) }
+        guard let received, !received.row.from.email.isEmpty else { return }
+        let message = received.id
+        enqueue { [weak self] in
+            guard let self else { return }
+            let moved = await app.onEngine { client throws(ClientError) in
+                try await client.focus(sender: message, to: focus)
+            }
+            failed = moved == nil
+            if moved != nil { await loadRows() }
         }
-        refreshRows()
     }
 
     /// The folders the conversation can be moved to, as the drawer's tree.
-    public func folders() -> [FolderNode] {
-        guard let account = latest?.accountID, let all = try? store.folders(account) else { return [] }
-        let current = inFolder.first?.folderID
-        return DrawerModel.tree(all).filter { $0.folder.id != current }
+    public func folders() -> [MailFolderNode] {
+        guard let account = latest?.account else { return [] }
+        let current = inFolder.first?.folder
+        return DrawerModel.tree(app.engineFolders.filter { $0.account == account }).filter { $0.folder.id != current }
     }
 
-    private func refreshRows() {
-        _ = loadRows()
+    /// A change made at once, after the staged batch holding any of its messages reached the
+    /// engine; `failed` tells of the last change, and the lists too when `toldInTheList` (the view
+    /// went back to the list after it).
+    private func change(_ made: MailChange, toldInTheList: Bool = false) {
+        enqueue { [weak self] in
+            guard let self else { return }
+            await pending.settle(before: made.ids)
+            let done = await app.onEngine { client throws(ClientError) in try await client.change(made) }
+            failed = done?.allSatisfy(\.isOK) != true
+            if failed, toldInTheList { pending.changeFailed() }
+        }
     }
 
-    /// `failed` tells of the last change: one that goes through clears it.
-    private func apply(_ action: MailAction) {
-        do {
-            try store.apply(action)
-            failed = false
-        } catch {
-            failed = true
+    /// Reads the rows again, or opens the conversation when it waits to, and then the messages shown
+    /// from their parts.
+    func refreshRows() {
+        enqueue { [weak self] in
+            guard let self else { return }
+            if openWaits { await open() } else { await loadRows() }
+            await readShownFromParts()
         }
     }
 }
 
-extension ThreadModel: PendingMailWatcher {
-    func pendingMailChanged() {
-        refreshRows()
+extension ThreadModel {
+    /// Marks the conversation's unread messages read, at once (the Mac's Mark as Read).
+    public func markRead() {
+        let unread = items.filter(\.row.unread).map(\.id)
+        guard !unread.isEmpty else { return }
+        for index in items.indices { items[index].row.unread = false }
+        change(.read(unread, true))
     }
 }

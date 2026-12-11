@@ -2,133 +2,109 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import Observation
-import OutwrightModel
-import OutwrightStore
-import OutwrightSync
+import OutwrightClient
 import Testing
 
 @testable import OutwrightUI
 
-@MainActor @Observable
-final class StubSignIn: ProviderSignIn {
-    var isSigningIn = false
-    var signedInAgain: [AccountID] = []
-    var hints: [String?] = []
-    func addAccount(hint: String?) async throws(ProviderSignInError) -> Account {
-        hints.append(hint)
-        throw .cancelled
-    }
-    func signInAgain(_ account: Account) async throws(ProviderSignInError) { signedInAgain.append(account.id) }
-}
-
-@MainActor
-struct StubProvider: AccountProvider {
-    static let stubID = ProviderID(raw: "stub")
-    let id = StubProvider.stubID
-    let tokens: (any TokenRefreshing)? = nil
-    let graphBase: URL? = nil
-    let addTitle = "Stub Mail"
-    let addNote: String? = nil
-    let addIdentifier = "addAccount.stub"
-    let signInHeader = "Stub sign-in"
-    let made = StubSignIn()
-    /// The addresses this provider says are its own.
-    var claimed: Set<String> = []
-    /// How long the provider takes to answer whether an address is its own.
-    var answersAfter: Duration = .zero
-    func signIn(app: AppModel) -> (any ProviderSignIn)? { made }
-    func claims(_ address: String, resolver: any DoHResolving) async -> Bool {
-        if answersAfter > .zero { try? await Task.sleep(for: answersAfter) }
-        return claimed.contains(address)
-    }
-}
-
-@MainActor
-@Suite struct ProvidersTests {
-    private func app(_ providers: [any AccountProvider]) throws -> (AppModel, Mailbox) {
-        let box = try Mailbox()
-        let app = AppModel(store: box.store, sync: offlineSync(store: box.store, secrets: InMemorySecretStore()))
-        var modules = Modules()
-        modules.providers = providers
-        app.modules = modules
-        return (app, box)
+/// The build's providers: whose an address is is the engine's (`accounts.provider`), and every
+/// sign-in in the browser too (`accounts.signin`).
+@MainActor @Suite struct ProvidersTests {
+    private func world(_ providers: [any AccountProvider], _ build: @escaping (FakeMailEngine) async -> Void = { _ in })
+        async throws -> MailWorld {
+        try await MailWorld.make(prepare: { $0.modules.providers = providers }) { mail in
+            await mail.changeAccounts { $0.providers = ["stub.example": "stub"] }
+            await build(mail)
+        }
     }
 
-    @Test func addAccountListsRegisteredProviders() throws {
-        #expect(try app([StubProvider()]).0.addableProviders.map(\.provider.id) == [StubProvider.stubID])
-        #expect(try app([]).0.addableProviders.isEmpty)
-    }
-
-    /// An address a provider says is its own goes to that provider's sign-in; any other to the
-    /// owner's own server.
+    /// An address the engine says is a provider's of the build goes to that provider's sign-in;
+    /// any other, or one of a provider the build lacks, to the owner's own server.
     @Test func addressGoesToTheProviderClaimingIt() async throws {
-        let stub = StubProvider(claimed: ["anna@stub.example"])
-        let (app, _) = try app([stub])
-        let resolver = FixedDoH(answers: [:])
-        let entries = app.addableProviders
-        // Which provider, not how fast (slowClaimIsNotWaitedFor): a loaded test run may take seconds.
-        let limit = Duration.seconds(60)
-        #expect(
-            await AppModel.signIn(claiming: "anna@stub.example", among: entries, resolver: resolver, within: limit)
-                === stub.made)
-        #expect(
-            await AppModel.signIn(claiming: "anna@example.org", among: entries, resolver: resolver, within: limit)
-                == nil)
-        #expect(await AppModel.signIn(claiming: "anna@stub.example", among: [], resolver: resolver) == nil)
+        let stub = FakeProvider("stub")
+        let world = try await world([stub])
+        #expect(await world.app.setup.provider(claiming: "anna@stub.example")?.id == stub.id)
+        #expect(await world.app.setup.provider(claiming: "anna@example.org") == nil)
+        let without = try await self.world([])
+        #expect(await without.app.setup.provider(claiming: "anna@stub.example") == nil)
     }
 
-    /// A provider slow to answer does not hold up the own server's lookup.
-    @Test func slowClaimIsNotWaitedFor() async throws {
-        // Far beyond the limit, so a busy main actor in a full test run never makes it look waited for.
-        let stub = StubProvider(claimed: ["anna@stub.example"], answersAfter: .seconds(120))
-        let (app, _) = try app([stub])
-        // The suspending clock: a Mac asleep mid-run is no wait.
-        let started = SuspendingClock.now
-        let claimed = await AppModel.signIn(
-            claiming: "anna@stub.example", among: app.addableProviders, resolver: FixedDoH(answers: [:]),
-            within: .milliseconds(50))
-        #expect(claimed == nil)
-        #expect(SuspendingClock.now - started < .seconds(60))
+    /// A sign-in in the browser adds the account with its provider.
+    @Test func aProvidersSignInAddsTheAccount() async throws {
+        let world = try await world([FakeProvider("stub")])
+        let account = try await world.app.setup.signIn(email: "anna@stub.example", provider: "stub")
+        #expect(account.provider == "stub")
+        #expect(await world.commands("accounts.signin").first?.params == ["email": "anna@stub.example", "provider": "stub"])
     }
 
-    @Test func accountOfMissingProviderIsUnavailable() throws {
-        let (app, _) = try app([StubProvider()])
-        var account = Account(
-            id: AccountID(), displayName: "Anna", email: "anna@example.org", colorIndex: 0,
-            imap: MailEndpoint(host: "mail.example.org", port: 993, security: "tls"),
-            smtp: MailEndpoint(host: "mail.example.org", port: 465, security: "tls"),
-            user: "anna", signature: "", sortOrder: 0)
-        #expect(!app.isUnavailable(account))
-        account.provider = StubProvider.stubID
-        #expect(!app.isUnavailable(account))
-        account.provider = ProviderID(raw: "gone")
-        #expect(app.isUnavailable(account))
+    /// The owner's no on the provider's page is said (as before the switch: "You declined…"); any
+    /// other failure says something too.
+    @Test func aRefusedSignInSaysWhy() async throws {
+        let world = try await world([FakeProvider("stub")]) { mail in await mail.fail("accounts.signin", code: "declined") }
+        do throws(ProviderSignInError) {
+            _ = try await world.app.setup.signIn(email: "anna@stub.example", provider: "stub")
+            Issue.record("signed in")
+        } catch {
+            guard case .failed(let text) = error else {
+                Issue.record("the owner's no said nothing")
+                return
+            }
+            #expect(!text.isEmpty)
+        }
+        let failing = try await self.world([FakeProvider("stub")]) { mail in await mail.fail("accounts.signin", code: "timed_out") }
+        do throws(ProviderSignInError) {
+            _ = try await failing.app.setup.signIn(email: "anna@stub.example", provider: "stub")
+            Issue.record("signed in")
+        } catch {
+            guard case .failed(let text) = error else {
+                Issue.record("said nothing")
+                return
+            }
+            #expect(!text.isEmpty)
+        }
     }
 
-    @Test func signInAgainOnlyForItsProvider() throws {
-        let stub = StubProvider()
-        let (app, _) = try app([stub])
-        var account = Account(
-            id: AccountID(), displayName: "Anna", email: "anna@example.org", colorIndex: 0,
-            imap: MailEndpoint(host: "mail.example.org", port: 993, security: "tls"),
-            smtp: MailEndpoint(host: "mail.example.org", port: 465, security: "tls"),
-            user: "anna", signature: "", sortOrder: 0, auth: .oauth)
-        #expect(app.signIn(for: account) == nil)
-        account.provider = StubProvider.stubID
-        #expect(app.signIn(for: account) === stub.made)
+    @Test func accountOfMissingProviderIsUnavailable() async throws {
+        let world = try await world([FakeProvider("stub")])
+        var account = EngineAccount(
+            id: "a", name: "Anna", address: "anna@example.org", provider: AppModel.standard,
+            sync: AccountSync(state: nil, pending: 0))
+        #expect(!world.app.setup.isUnavailable(account))
+        account.provider = "own-server"
+        #expect(!world.app.setup.isUnavailable(account), "the id 0.2.3 kept is standard")
+        account.provider = ""
+        #expect(!world.app.setup.isUnavailable(account), "no provider is standard")
+        account.provider = "stub"
+        #expect(!world.app.setup.isUnavailable(account))
+        account.provider = "gone"
+        #expect(world.app.setup.isUnavailable(account))
     }
 
-    /// Mail, events and contacts are never offered on an account this build cannot sync.
-    @Test func unavailableAccountIsNotOfferedForWriting() throws {
-        let (app, mailbox) = try app([StubProvider()])
-        var box = mailbox
-        let kept = try box.addAccount("kept@example.org")
-        var gone = try box.addAccount("gone@example.org")
-        gone.provider = ProviderID(raw: "gone")
-        try box.store.save(gone)
-        app.reloadAccounts()
-        #expect(app.accounts.count == 2)
-        #expect(app.writableAccounts.map { $0.id } == [kept.id])
+    @Test func signInAgainOnlyForItsProvider() async throws {
+        let world = try await world([FakeProvider("stub")]) { mail in
+            let anna = await mail.addAccount("anna@example.org")
+            let bo = await mail.addAccount("bo@stub.example")
+            await mail.changeAccounts { accounts in
+                accounts.change(anna) { $0.state = "sign_in_needed" }
+                accounts.change(bo) {
+                    $0.provider = "stub"
+                    $0.state = "sign_in_needed"
+                }
+            }
+        }
+        let ids = world.app.engineAccounts.map(\.id)
+        #expect(!world.app.setup.needsSignInAgain(ids[0]))
+        #expect(world.app.setup.needsSignInAgain(ids[1]))
+    }
+
+    /// Mail is never written from an account this build cannot sync.
+    @Test func unavailableAccountIsNotOfferedForWriting() async throws {
+        let world = try await world([FakeProvider("stub")]) { mail in
+            await mail.addAccount("kept@example.org")
+            let gone = await mail.addAccount("gone@example.org")
+            await mail.changeAccounts { $0.change(gone) { $0.provider = "gone" } }
+        }
+        #expect(world.app.engineAccounts.count == 2)
+        #expect(world.app.composeAccounts.map(\.email) == ["kept@example.org"])
     }
 }

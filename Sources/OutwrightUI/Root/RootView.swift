@@ -2,16 +2,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 public import SwiftUI
-import OutwrightModel
+import OutwrightClient
 
 /// The app: tabs, the mail stack, and the drawer over everything.
 public struct RootView: View {
     @Bindable var app: AppModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var inbox: InboxModel
     @State private var drawer: DrawerModel
     @State private var calendar: CalendarModel
     @State private var contacts: ContactsModel
-    @State private var path: [MessageID] = []
+    @State private var path: [String] = []
     /// Which columns of a wide tab show.
     @State private var sidebarState = SidebarState()
     /// The window's width, which decides whether the sidebar stands beside the list.
@@ -27,12 +28,11 @@ public struct RootView: View {
 
     public init(app: AppModel) {
         self.app = app
-        _inbox = State(initialValue: InboxModel(
-            store: app.store, scope: app.scope, refresher: { await app.pullRefresh() },
-            olderFetcher: { scope in await app.sync.fetchOlder(scope, atLeast: 50) }, pending: app.pendingMail))
-        _drawer = State(initialValue: DrawerModel(store: app.store, selected: nil, pending: app.pendingMail))
-        _calendar = State(initialValue: CalendarModel(app: app))
-        _contacts = State(initialValue: ContactsModel(app: app))
+        let screens = app.screens { RootScreens(app: app) }
+        _inbox = State(initialValue: screens.inbox)
+        _drawer = State(initialValue: screens.drawer)
+        _calendar = State(initialValue: screens.calendar)
+        _contacts = State(initialValue: screens.contacts)
     }
 
     @Environment(\.verticalSizeClass) private var heightClass
@@ -85,12 +85,8 @@ public struct RootView: View {
                                 mailTabReturning = false
                             }
                             .onDisappear { listInView = false }
-                            .navigationDestination(for: MessageID.self) { id in
-                                MessageView(
-                                    app: app,
-                                    model: ThreadModel(store: app.store, message: id, pending: app.pendingMail) {
-                                        await app.fetchBody($0)
-                                    })
+                            .navigationDestination(for: String.self) { id in
+                                MessageView(app: app, model: ThreadModel(app: app, message: id, seed: inbox.row(id)))
                             }
                     }
                 }
@@ -112,19 +108,24 @@ public struct RootView: View {
         }
         .onAppear {
             app.appeared()
-            #if os(iOS)
-            // A message's body then shows at once, not after WebKit has started.
+            app.usage.rootShown()
+            // A message's body and the editor then show at once, not after WebKit has started.
             ReadingRuleLists.warmUp()
-            #endif
         }
-        .task {
-            // The watchers record their errors as they happen, and the modules see the accounts as they
-            // are now: look every half minute, whichever tab is shown.
-            while !Task.isCancelled {
-                await app.updateAttention()
-                try? await Task.sleep(for: .seconds(30))
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active {
+                app.usage.foreground(true)
+                // A spare whose process the system ended while the app was away is made again.
+                SpareWebViews.shared.warmUp()
             }
+            if phase == .background { app.usage.foreground(false) }
         }
+        .sheet(isPresented: Binding(get: { app.usage.canPresentConsent }, set: { shown in
+            if !shown { app.usage.consentDismissed() }
+        }), onDismiss: { app.usage.consentDismissed() }, content: {
+            app.modules.usagePresentation?.consentPage().sheetSize(.card)
+        })
+        .whatsNewSheet(app)
         .alert(
             Text(ui: "Not signed in"), isPresented: .constant(app.signInFailure != nil),
             presenting: app.signInFailure
@@ -135,9 +136,9 @@ public struct RootView: View {
         }
         .onChange(of: app.isDrawerOpen, initial: true) { _, open in
             if open {
-                app.reloadAccounts()
-                drawer.selected = app.accountInView?.id ?? (app.accounts.count == 1 ? app.accounts.first?.id : nil)
-                drawer.reload()
+                drawer.selected = app.engineAccountInView?.id
+                    ?? (app.engineAccounts.count == 1 ? app.engineAccounts.first?.id : nil)
+                Task { await drawer.refresh() }
                 if case .folder(let current) = app.scope {
                     drawer.reveal(current)
                 }
@@ -170,10 +171,8 @@ public struct RootView: View {
         // Not at launch: the path and the selection are empty then, and a message opened at launch is kept.
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { splitWidth = $0 }
         .environment(\.wideLayout, layout)
-        // The drawer is read as it opens; the iPad's sidebars stay on screen and follow the store.
-        .task(id: layout == .sidebar) {
-            if layout == .sidebar { await drawer.observe() }
-        }
+        // The drawer is read as it opens; the iPad's sidebars stay on screen and follow the engine's
+        // broadcasts.
         .onChange(of: layout, initial: true) { _, now in app.searchInColumns = now == .sidebar }
         .onChange(of: layout) { _, now in
             sidebarState.layoutChanged()
@@ -193,25 +192,25 @@ public struct RootView: View {
         .environment(app)
         .sheet(
             item: $app.eventToShow, onDismiss: { app.openPending() },
-            content: { EventDetailsView(app: app, request: $0) })
+            content: { EventDetailsView(app: app, request: $0).sheetSize(.card) })
         .sheet(
             item: $app.eventEditor, onDismiss: { app.openPending() },
-            content: { EventEditorView(app: app, request: $0) })
+            content: { EventEditorView(app: app, request: $0).sheetSize(.form) })
         // Compose has the whole screen on a phone and is a sheet on a wide screen, chosen as it opens:
         // turning the phone while writing never swaps (and so closes) it.
         .sheet(item: composeRequest(onSheet: true), onDismiss: { app.openPending() },
-            content: { ComposeSheet(app: app, request: $0) })
+            content: { ComposeSheet(app: app, request: $0).sheetSize(.form) })
         .screenCover(item: composeRequest(onSheet: false), onDismiss: { app.openPending() },
-            content: { ComposeSheet(app: app, request: $0) })
+            content: { ComposeSheet(app: app, request: $0).sheetSize(.form) })
         .onChange(of: app.composeRequest?.id, initial: true) { _, id in
             composeOnSheet = id.map { ($0, isWide) }
         }
         .sheet(
             item: $app.personToShow, onDismiss: { app.openPending() },
-            content: { PersonCardView(app: app, request: $0, presentation: .sheet) })
+            content: { PersonCardView(app: app, request: $0, presentation: .sheet).sheetSize(.card) })
         .sheet(
             item: $app.contactEditor, onDismiss: { app.openPending() },
-            content: { ContactEditorView(app: app, request: $0) })
+            content: { ContactEditorView(app: app, request: $0).sheetSize(.form) })
         .screenCover(
             // The cover goes when search moves into the columns; that does not close search.
             isPresented: Binding { app.isSearching && !app.searchInColumns } set: { shown in
@@ -219,45 +218,52 @@ public struct RootView: View {
             },
             onDismiss: { app.openPending() },
             content: {
-                if let search = app.search { SearchView(app: app, model: search) }
+                if let search = app.search { SearchView(app: app, model: search).sheetSize(.form) }
             })
         .sheet(
             isPresented: Binding(
                 get: { app.isAddingAccount && !app.addingFirstAccount }, set: { app.isAddingAccount = $0 }),
             onDismiss: { app.openPending() },
-            content: { AddAccountSheet(app: app, placement: .sheet) })
+            content: { AddAccountSheet(app: app, placement: .sheet).sheetSize(.form) })
+        // An upgrade onto the new engine says so once, over everything, with OK.
+        .screenCover(
+            isPresented: Binding(get: { app.handover.screen != nil }, set: { if !$0 { app.handover.seen() } }),
+            content: { MovingToNewEngineView(app: app).sheetSize(.card) })
         // The first account is added on a screen of its own that cannot be cancelled.
         .screenCover(
             isPresented: Binding(
                 get: { app.isAddingAccount && app.addingFirstAccount }, set: { app.isAddingAccount = $0 }),
             onDismiss: { app.openPending() },
-            content: { AddAccountSheet(app: app, placement: .firstRun) })
+            content: { AddAccountSheet(app: app, placement: .firstRun).sheetSize(.form) })
         .sheet(isPresented: $app.isShowingSettings) {
             app.openPending()
         } content: {
-            SettingsView(app: app)
+            SettingsView(app: app).sheetSize(.form)
         }
         .sheet(
             isPresented: $app.isShowingHelp, onDismiss: { app.openPending() },
             content: {
                 // Half height is a phone's way; an iPad's form sheet shows it whole.
-                HelpView().presentationDetents(layout == .sidebar ? [.large] : [.medium, .large])
+                HelpView(mac: app.capabilities.windows)
+                    .presentationDetents(layout == .sidebar ? [.large] : [.medium, .large]).sheetSize(.card)
             })
         .sheet(
-            item: $app.setupFileToOpen, onDismiss: { app.setupFileClosed() },
-            content: { RestoreSetupView(app: app, url: $0.url) })
+            item: Bindable(app.setup).setupFileToOpen, onDismiss: { app.setup.setupFileClosed() },
+            content: { RestoreSetupView(app: app, url: $0.url).sheetSize(.form) })
         .sheet(
-            isPresented: $app.isBringingSetup, onDismiss: { app.openPending() },
-            content: { NavigationStack { ReceiveSetupView(app: app, cancellable: true) } })
+            isPresented: Bindable(app.setup).isBringingSetup, onDismiss: { app.openPending() },
+            content: { NavigationStack { ReceiveSetupView(app: app, cancellable: true) }.sheetSize(.form) })
         // A setup file opened from AirDrop, Files or a mail.
         .onOpenURL { url in
-            if url.isFileURL { app.openSetupFile(url) }
+            if url.isFileURL { app.setup.openSetupFile(url) }
         }
     }
 }
 
 /// A short guide until there is a help site.
 struct HelpView: View {
+    /// On the Mac the list is used with the pointer and the keyboard, not by swipes and touch.
+    var mac = false
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SettingsKeys.swipeLeading) private var swipeRight = SwipeAction.leadingDefault.rawValue
     @AppStorage(SettingsKeys.swipeTrailing) private var swipeLeft = SwipeAction.trailingDefault.rawValue
@@ -265,9 +271,16 @@ struct HelpView: View {
     var body: some View {
         NavigationStack {
             List {
-                swipeLine(SwipeAction(rawValue: swipeLeft) ?? .trailingDefault, edge: .trailing)
-                swipeLine(SwipeAction(rawValue: swipeRight) ?? .leadingDefault, edge: .leading)
-                ModuleLabel("Touch and hold a message to select several.", systemImage: Icons.rowSelected)
+                if mac {
+                    ModuleLabel(
+                        "Press Delete to delete the chosen message, or drag it onto a folder to move it.",
+                        systemImage: Icons.delete)
+                    ModuleLabel("Click a message with ⌘ or ⇧ held to select several.", systemImage: Icons.rowSelected)
+                } else {
+                    swipeLine(SwipeAction(rawValue: swipeLeft) ?? .trailingDefault, edge: .trailing)
+                    swipeLine(SwipeAction(rawValue: swipeRight) ?? .leadingDefault, edge: .leading)
+                    ModuleLabel("Touch and hold a message to select several.", systemImage: Icons.rowSelected)
+                }
                 ModuleLabel(
                     "Focused holds mail from people; Other holds newsletters and the like.", systemImage: Icons.focused)
                 ModuleLabel("Pictures on the web are only downloaded when you ask.", systemImage: Icons.picture)

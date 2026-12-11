@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import Foundation
+public import Foundation
 public import Observation
-public import OutwrightSetup
-public import OutwrightSync
+public import OutwrightClient
 
-/// Sending the setup straight to another device: scan the code it shows, connect, confirm and send.
+/// Sending the setup straight to another device, through the engine (`setup.send`): scan the code it
+/// shows, connect, confirm and send.
 @MainActor @Observable
 public final class SendSetupModel {
     /// Why a scanned code is not one to send to.
@@ -36,10 +36,17 @@ public final class SendSetupModel {
         /// A piece of the setup could not be read on this device right now (its keychain refused): worth trying
         /// again.
         case unavailable
+        /// No device scanned the code shown here (`showCode`) in time.
+        case expired
+        /// This device could not listen on the local network for the device that scans the code shown here.
+        case cannotListen
     }
 
     public enum State: Sendable, Equatable {
+        /// Waiting for a code: a scanned one, or (`showCode`) the one the engine makes.
         case scanning
+        /// The code this device shows for the other device to scan (`showCode`), valid until `expires`.
+        case showing(String, expires: Date)
         case wrongCode(Problem)
         /// Connecting to the device named in the code; possibly "".
         case connecting(device: String)
@@ -52,183 +59,180 @@ public final class SendSetupModel {
         case failed(Failure)
     }
 
-    public typealias Connect = @Sendable (PairingCode) async throws(SetupError) -> any SetupStream
-
     public private(set) var state: State = .scanning
     /// What would be sent, read without a secret (`loadItems`), for the screen before a code is scanned.
     public private(set) var items: [SetupItem] = []
 
-    @ObservationIgnored private let exchange: SetupExchange
+    @ObservationIgnored private let client: EngineClient
     @ObservationIgnored private let unlock: any DeviceUnlock
-    @ObservationIgnored private let connect: Connect
-    @ObservationIgnored private let handshakeTimeout: Duration
-    @ObservationIgnored private let timeout: Duration
-    @ObservationIgnored private var session: DirectSession?
-    /// The wait for the receiver's `done`, begun at the confirmation: the receiver leaving shows while the
-    /// confirmation is up.
-    @ObservationIgnored private var done: Task<SetupError?, Never>?
+    /// The move running in the engine; cancelled, the engine ends it and tells the other device.
+    @ObservationIgnored private var move: Task<Void, Never>?
+    /// Each move's number: what an earlier one tells or ends with changes nothing.
+    @ObservationIgnored private var run = 0
+    /// Whether the other device connected in this move.
+    @ObservationIgnored private var connected = false
+    /// Resumed with the owner's answer to the send question, while the confirmation is up.
+    @ObservationIgnored private var confirming: CheckedContinuation<SetupAnswer, Never>?
+    /// Resumed once the move asks, or ended, for `scanned` to return.
+    @ObservationIgnored private var settling: CheckedContinuation<Void, Never>?
+    /// Whether this move shows a code (`showCode`) rather than follows a scanned one.
+    @ObservationIgnored private var showingCode = false
+    @ObservationIgnored private let codeLife: Duration
+    @ObservationIgnored private let now: @Sendable () -> Date
 
-    /// Finds the device advertising the code's service on the local network and connects to it.
-    public static let nearby: Connect = { code throws(SetupError) in
-        try await SetupConnector.connect(service: code.service)
-    }
-
+    /// `codeLife` is how long the engine keeps a code it showed (protocol.md: five minutes), counted
+    /// from `now`.
     public init(
-        exchange: SetupExchange, unlock: any DeviceUnlock, connect: @escaping Connect = SendSetupModel.nearby,
-        handshakeTimeout: Duration = .seconds(30), timeout: Duration = .seconds(300)
+        client: EngineClient, unlock: any DeviceUnlock, codeLife: Duration = .seconds(300),
+        now: @escaping @Sendable () -> Date = Date.init
     ) {
-        self.exchange = exchange
+        self.client = client
         self.unlock = unlock
-        self.connect = connect
-        self.handshakeTimeout = handshakeTimeout
-        self.timeout = timeout
+        self.codeLife = codeLife
+        self.now = now
     }
 
-    /// A model that goes mid-transfer ends it, telling the other device.
+    /// A model that goes mid-move ends it, and the engine tells the other device.
     deinit {
-        session?.end(stop: true)
+        move?.cancel()
     }
 
     public func loadItems() async {
-        items = await exchange.items()
+        items = (try? await client.setupItems()) ?? []
     }
 
-    /// Reads a scanned code; a code to send to connects, handshakes and shows what will be sent. Ignored while a
-    /// code is already being followed.
+    /// Reads a code pasted as text (the Mac's `outwright setup pair` shows one) as a scanned one,
+    /// without the white space a copy brings around it.
+    public func pasted(_ text: String) async {
+        await scanned(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Has the engine follow a scanned code: it finds the device, connects and asks what will be
+    /// sent, shown as the confirmation; a code that is not one to send to shows what is wrong.
+    /// Returns once either shows (or the move failed). Ignored while a code is already followed.
     public func scanned(_ text: String) async {
         switch state {
         case .scanning, .wrongCode: break
         default: return
         }
-        let code: PairingCode
-        switch Self.read(text) {
-        case .success(let read): code = read
-        case .failure(let problem):
-            state = .wrongCode(problem)
-            return
-        }
-        let session = DirectSession()
-        self.session = session
-        state = .connecting(device: code.device)
-        let (connect, exchange, handshakeTimeout, timeout) = (connect, exchange, handshakeTimeout, timeout)
-        let work = Task.detached {
-            await Self.establish(
-                code, in: session, connect: connect, exchange: exchange,
-                timeouts: (handshake: handshakeTimeout, each: timeout))
-        }
-        session.run { work.cancel() }
-        let outcome = await work.value
-        guard self.session === session, !session.isEnded else { return }
-        switch outcome {
-        case .success(let (device, items)):
-            state = .confirm(device: device, items: items)
-            if let channel = session.channel { awaitDone(on: channel, in: session) }
-        case .failure(let failure):
-            end(session)
-            state = .failed(failure)
-        }
+        await begin(code: text)
     }
 
-    /// Connects, handshakes as the initiator and reads the other device's name and what will be sent.
-    private nonisolated static func establish(
-        _ code: PairingCode, in session: DirectSession, connect: Connect, exchange: SetupExchange,
-        timeouts: (handshake: Duration, each: Duration)
-    ) async -> Result<(String, [SetupItem]), Failure> {
-        let stream: any SetupStream
-        do {
-            stream = try await connect(code)
-        } catch {
-            // A refused local network permission finds nothing, as a device out of reach does.
-            return .failure(.notFound)
-        }
-        guard session.hold(stream) else { return .failure(.lost) }
-        do throws(SetupError) {
-            let channel = try await SetupTransfer.connect(
-                stream, code: code, asInitiator: true, handshakeTimeout: timeouts.handshake, timeout: timeouts.each)
-            guard session.hold(channel) else { return .failure(.lost) }
-            let device = try await channel.receiveHello()
-            return .success((device, await exchange.items()))
-        } catch {
-            return .failure(failure(error))
-        }
+    /// Has the engine make a code for the other device to scan (a Mac has no scanner, so the phone scans
+    /// it), and wait for that device; returns once the code shows, or the confirmation does (or the move
+    /// failed). Ignored while a move is under way.
+    public func showCode() async {
+        guard state == .scanning, move == nil else { return }
+        await begin(code: nil)
     }
 
-    /// Waits for the receiver's `done` from the confirmation on, timed only once the bundle went: a `stop` or a
-    /// dropped link fails the transfer while the confirmation is still up, before any unlock or export. Once
-    /// sending, `send` reads the outcome.
-    private func awaitDone(on channel: SetupChannel, in session: DirectSession) {
-        let done = Task.detached { () -> SetupError? in
-            do throws(SetupError) {
-                _ = try await channel.receiveDone()
-                return nil
+    private func begin(code: String?) async {
+        stop()
+        connected = false
+        showingCode = code == nil
+        if code != nil { state = .connecting(device: "") }
+        let run = run
+        let client = client
+        let (steps, telling) = AsyncStream<SetupStep>.makeStream()
+        // Every step told is taken before the end is: the end reads what the steps set.
+        let consumer = Task { [weak self] in
+            for await step in steps { self?.stepped(step, run: run) }
+        }
+        move = Task { [weak self] in
+            let outcome: Result<SetupPairing, ClientError>
+            do throws(ClientError) {
+                outcome = .success(
+                    try await client.sendSetup(
+                        code: code, step: { telling.yield($0) },
+                        ask: { [weak self] question in await self?.asked(question, run: run) ?? .cancel }))
             } catch {
-                return error
+                outcome = .failure(error)
             }
+            telling.finish()
+            await consumer.value
+            await self?.ended(outcome, run: run)
         }
-        self.done = done
-        Task { [weak self] in
-            let error = await done.value
-            self?.heardBeforeSending(error, in: session)
+        await withCheckedContinuation { settling = $0 }
+    }
+
+    private func settled() {
+        let waiting = settling
+        settling = nil
+        waiting?.resume()
+    }
+
+    private func stepped(_ step: SetupStep, run: Int) {
+        guard self.run == run else { return }
+        switch step {
+        case .finding(let device):
+            if case .connecting = state { state = .connecting(device: device) }
+        case .connected:
+            connected = true
+            if case .showing = state { state = .connecting(device: "") }
+        case .sent:
+            if state == .sending { state = .waitingForReceiver }
+        case .code(let code):
+            guard showingCode else { return }
+            state = .showing(code, expires: now().addingTimeInterval(Self.seconds(codeLife)))
+            settled()
         }
     }
 
-    /// The wait for `done` ended. While the confirmation is up that is the transfer's end: a `done` before any
-    /// bundle is out of order, so lost.
-    private func heardBeforeSending(_ error: SetupError?, in session: DirectSession) {
-        guard self.session === session, !session.isEnded, case .confirm = state else { return }
-        end(session)
-        state = .failed(error.map(Self.failure) ?? .lost)
+    /// The send question: what will go, to the device by the name it gave. The other device
+    /// leaving while it is up ends the move.
+    private func asked(_ question: SetupQuestion, run: Int) async -> SetupAnswer {
+        guard self.run == run, question.kind == .send, confirming == nil else { return .cancel }
+        connected = true
+        state = .confirm(device: question.device, items: question.items)
+        settled()
+        return await withCheckedContinuation { confirming = $0 }
     }
 
-    /// Unlocks, then sends the setup and waits for the other device to restore it. A refused unlock stays on the
-    /// confirmation and sends nothing.
+    /// Unlocks, then has the engine send the setup and wait for the other device to restore it. A
+    /// refused unlock stays on the confirmation and sends nothing; one that failed ends the move and says so.
     public func send() async {
-        guard case .confirm(let device, _) = state, let session, let channel = session.channel, let done else { return }
-        guard await unlock.unlock(reason: L10n.string("Unlock to move your accounts and keys.")) else { return }
-        guard self.session === session, !session.isEnded, case .confirm = state else { return }
-        state = .sending
-        let exchange = exchange
-        // Detached: reading every part and sealing it into the channel is never on the main actor.
-        let work = Task.detached { [weak self] () -> Failure? in
-            let bundle: SetupBundle
-            do throws(SetupError) {
-                bundle = try await exchange.exportBundle().bundle
-            } catch {
-                return error == .tooLarge || error == .malformed ? .cannotBeMade : .unavailable
-            }
-            // Cancelled while exporting: the stop goes out instead of the bundle.
-            guard !Task.isCancelled else { return .lost }
-            do throws(SetupError) {
-                try await channel.sendBundle(bundle)
-            } catch {
-                return Self.failure(error)
-            }
-            await self?.bundleWent(in: session)
-            return await done.value.map(Self.failure)
-        }
-        session.run { work.cancel() }
-        let failure = await work.value
-        guard self.session === session, !session.isEnded else { return }
-        guard let failure else {
-            end(session)
-            state = .sent(device: device)
+        guard case .confirm = state, confirming != nil else { return }
+        let run = run
+        let unlocked = await unlock.unlock(reason: L10n.string("Unlock to move your accounts and keys."))
+        guard self.run == run, case .confirm = state, let confirming else { return }
+        switch unlocked {
+        case .unlocked: break
+        case .refused: return
+        case .failed:
+            stop()
+            state = .failed(.unavailable)
+            settled()
             return
         }
-        // The other device still waits for a setup that will not come: it is told.
-        end(session, stop: failure == .cannotBeMade || failure == .unavailable)
-        state = .failed(failure)
+        self.confirming = nil
+        state = .sending
+        confirming.resume(returning: .use)
     }
 
-    /// The bundle went: what is left is the other device's restore, which may first ask its owner.
-    private func bundleWent(in session: DirectSession) {
-        guard self.session === session, !session.isEnded, state == .sending else { return }
-        state = .waitingForReceiver
+    private func ended(_ outcome: Result<SetupPairing, ClientError>, run: Int) async {
+        guard self.run == run else { return }
+        move = nil
+        let waiting = confirming
+        confirming = nil
+        waiting?.resume(returning: .cancel)
+        switch outcome {
+        case .success(let pairing):
+            state = .sent(device: pairing.device)
+        case .failure(let error):
+            if let problem = Self.problem(error) {
+                state = .wrongCode(problem)
+            } else {
+                state = .failed(
+                    Self.failure(error, connected: connected, sending: state == .sending, showing: showingCode))
+            }
+        }
+        settled()
     }
 
-    /// Ends the transfer and goes back to the scanner: the other device is told when connected, and the link
-    /// closes. Work still under way finds its session gone and changes nothing.
+    /// Ends the move and goes back to the scanner: the engine tells the other device when connected.
+    /// What the move still tells finds it gone and changes nothing.
     public func cancel() {
-        if let session { end(session, stop: true) }
+        stop()
         state = .scanning
     }
 
@@ -237,32 +241,51 @@ public final class SendSetupModel {
         cancel()
     }
 
-    private func end(_ session: DirectSession, stop: Bool = false) {
-        session.end(stop: stop)
-        if self.session === session {
-            self.session = nil
-            done = nil
+    private func stop() {
+        run += 1
+        move?.cancel()
+        move = nil
+        let waiting = confirming
+        confirming = nil
+        waiting?.resume(returning: .cancel)
+        settled()
+    }
+
+    /// What is wrong with a code the engine refused before anything moved; nil for any other failure.
+    static func problem(_ error: ClientError) -> Problem? {
+        switch error.setupFailure {
+        case .notACode?: .notACode
+        case .newerCode?: .newerVersion
+        case .notThisWay?: .sendsToo
+        default: nil
         }
     }
 
-    /// A scanned code to send to, or what is wrong with it.
-    static func read(_ text: String) -> Result<PairingCode, Problem> {
-        let code: PairingCode
-        do {
-            code = try PairingCode(text: text)
-        } catch {
-            return .failure(error == .unsupported ? .newerVersion : .notACode)
+    /// Why a move failed on the sending side: before the other device connected, it was not found.
+    static func failure(_ error: ClientError, connected: Bool, sending: Bool, showing: Bool = false) -> Failure {
+        let failure = error.setupFailure
+        if failure == .handshakeFailed { return .handshake }
+        guard connected else { return showing ? shownCodeFailure(failure) : .notFound }
+        switch failure {
+        case .stopped?: return .stopped
+        case .timedOut?: return .timedOut
+        case .tooLarge?, .malformed?: return .cannotBeMade
+        case .connectionLost?, .unsupported?: return .lost
+        default: return sending ? .unavailable : .lost
         }
-        return code.role == .receives ? .success(code) : .failure(.sendsToo)
     }
 
-    nonisolated static func failure(_ error: SetupError) -> Failure {
-        switch error {
-        case .handshakeFailed: .handshake
-        case .stopped: .stopped
-        case .timedOut: .timedOut
-        case .tooLarge: .cannotBeMade
-        case .connectionLost, .malformed, .unsupported, .wrongPassphrase, .unavailable: .lost
+    /// Why a move that showed a code ended before any device connected.
+    private static func shownCodeFailure(_ failure: SetupFailure?) -> Failure {
+        switch failure {
+        case .timedOut?: .expired
+        case .noNeighbours?: .cannotListen
+        default: .lost
         }
+    }
+
+    private static func seconds(_ duration: Duration) -> TimeInterval {
+        let (seconds, attoseconds) = duration.components
+        return TimeInterval(seconds) + TimeInterval(attoseconds) / 1e18
     }
 }

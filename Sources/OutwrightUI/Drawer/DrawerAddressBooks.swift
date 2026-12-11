@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// The drawer's right column on the Contacts tab: which address books the list shows, all or the ones
 /// ticked, grouped under their account. With one account chosen in the rail, only its books are listed.
 struct DrawerAddressBooks: View {
     @Bindable var model: ContactsModel
-    /// The account chosen in the rail; nil is all accounts.
-    let account: AccountID?
+    /// The account chosen in the rail, by the engine's id; nil is all accounts.
+    let account: String?
 
-    private var groups: [(account: Account, books: [AddressBook])] {
+    private var groups: [(account: EngineAccount, books: [AddressBookRow])] {
         model.bookGroups.filter { account == nil || $0.account.id == account }
     }
 
@@ -22,7 +22,7 @@ struct DrawerAddressBooks: View {
             }
             .buttonStyle(.plain)
             ForEach(groups, id: \.account.id) { group in
-                SectionHeader(verbatim: group.account.displayName)
+                SectionHeader(verbatim: group.account.name)
                     .padding(.top, 14).padding(.bottom, 4)
                 ForEach(group.books) { book in
                     Button { toggle(book) } label: {
@@ -49,7 +49,7 @@ struct DrawerAddressBooks: View {
     }
 
     /// Ticking the last unticked book is the same as all; unticking every book shows all again.
-    private func toggle(_ book: AddressBook) {
+    private func toggle(_ book: AddressBookRow) {
         let every = Set(model.bookGroups.flatMap(\.books).map(\.id))
         var shown = model.shownBooks ?? every
         if shown.contains(book.id) { shown.remove(book.id) } else { shown.insert(book.id) }

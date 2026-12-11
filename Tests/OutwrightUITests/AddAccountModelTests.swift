@@ -2,126 +2,51 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightFakes
-import OutwrightModel
-import OutwrightNet
-import OutwrightStore
-import OutwrightSync
+import OutwrightClient
 import Synchronization
 import Testing
 
 @testable import OutwrightUI
 
-/// Fixed SRV answers.
-struct FixedDoH: DoHResolving {
-    let answers: [String: [SRVRecord]]
-
-    func srv(_ name: String) async -> [SRVRecord] {
-        answers[name] ?? []
-    }
-
-    func mx(_ name: String) async -> [MXRecord] { [] }
-}
-
-/// Secrets that remember every write.
-final class RecordingSecrets: SecretStore {
-    private let values = Mutex<[AccountID: Secret]>([:])
-    private let tokens = Mutex<[AccountID: Secret]>([:])
-    private let writes = Mutex(0)
-    private let addresses = Mutex<[UUID: Secret]>([:])
-
-    var writeCount: Int { writes.withLock { $0 } }
-
-    func password(for account: AccountID) throws(SyncError) -> Secret? { values.withLock { $0[account] } }
-
-    func setPassword(_ secret: Secret, for account: AccountID) throws(SyncError) {
-        writes.withLock { $0 += 1 }
-        values.withLock { $0[account] = secret }
-    }
-
-    func refreshToken(for account: AccountID) throws(SyncError) -> Secret? { tokens.withLock { $0[account] } }
-
-    func setRefreshToken(_ secret: Secret, for account: AccountID) throws(SyncError) {
-        writes.withLock { $0 += 1 }
-        tokens.withLock { $0[account] = secret }
-    }
-
-    func remove(for account: AccountID) throws(SyncError) {
-        _ = values.withLock { $0.removeValue(forKey: account) }
-        _ = tokens.withLock { $0.removeValue(forKey: account) }
-    }
-
-    func subscriptionAddress(_ key: UUID) throws(SyncError) -> Secret? { addresses.withLock { $0[key] } }
-
-    func setSubscriptionAddress(_ secret: Secret, for key: UUID) throws(SyncError) {
-        addresses.withLock { $0[key] = secret }
-    }
-
-    func removeSubscriptionAddress(_ key: UUID) throws(SyncError) {
-        _ = addresses.withLock { $0.removeValue(forKey: key) }
-    }
-
-    func setupMemory() throws(SyncError) -> Secret? { nil }
-    func setSetupMemory(_ secret: Secret) throws(SyncError) {}
-}
-
+/// Add account's form on the engine: the servers the engine finds for the address fill it in
+/// (`accounts.discover`), Connect adds the account (`accounts.add`) once the servers take the
+/// password, and servers the engine found outside the domain are asked about first. Finding the
+/// servers, the calendars and the contacts, and checking them, is the engine's (Go:
+/// TestDiscoverGivesTheDomainsServers, TestDiscoveryUsesSRVThenTheUsualNames,
+/// TestTheWellKnownAddressOnTheDomainIsUsed, TestAnOutsideDomainAddAsksTheOwnerAgain,
+/// TestAWrongPasswordAddsNothing, TestAnAccountIsAddedWithItsGivenDAVAddresses,
+/// TestADAVServerThatCannotBeAskedNeverFailsTheAdd, TestAnAccountIsAddedWithTheUserNameGiven).
 @MainActor @Suite struct AddAccountModelTests {
-    /// No /.well-known/carddav answers: nothing leaves the test.
-    private let noProbe: @Sendable (URL) async -> URL? = { _ in nil }
-    /// Every DAV address has a calendar or an address book behind it.
-    private let found: @Sendable (DAVService, String, Account, Secret) async -> Bool? = { _, _, _, _ in true }
-
-    private func withFakes(_ body: (UInt16, UInt16) async throws -> Void) async throws {
-        let imap = FakeIMAPServer()
-        let smtp = FakeSMTPServer()
-        let imapPort = try await imap.start()
-        let smtpPort = try await smtp.start()
-        do {
-            try await body(imapPort, smtpPort)
-        } catch {
-            await imap.stop()
-            await smtp.stop()
-            throw error
-        }
-        await imap.stop()
-        await smtp.stop()
+    private func world(_ change: @escaping @Sendable (inout FakeAccounts) -> Void = { _ in }) async throws -> MailWorld {
+        try await MailWorld.make { mail in await mail.changeAccounts(change) }
     }
 
-    private func local(_ port: UInt16) -> MailEndpoint {
-        MailEndpoint(host: "127.0.0.1", port: port, security: "plainLoopbackOnly")
+    private func filled(_ world: MailWorld, _ email: String = "jk@example.org") async -> AddAccountModel {
+        let model = AddAccountModel(app: world.app)
+        model.email = email
+        await model.discover()
+        model.password = "secret"
+        return model
     }
 
     @Test func discoverFillsServers() async throws {
-        let store = try MailStore(path: nil)
-        let resolver = FixedDoH(answers: [
-            "_imaps._tcp.example.org": [(target: "mail.example.org.", port: 993, priority: 0)],
-            "_submissions._tcp.example.org": [(target: "smtp.example.org", port: 465, priority: 0)],
-        ])
-        let model = AddAccountModel(store: store, secrets: InMemorySecretStore(), resolver: resolver, collections: found, probe: noProbe)
-        model.email = "jk@example.org"
-        await model.discover()
-        #expect(model.imap == MailEndpoint(host: "mail.example.org", port: 993, security: "tls"))
-        #expect(model.smtp == MailEndpoint(host: "smtp.example.org", port: 465, security: "tls"))
+        let world = try await world { $0.discovered = ("mail.example.org", "smtp.example.org", false) }
+        let model = await filled(world)
+        #expect(model.imap == EngineServer(host: "mail.example.org", port: 993, security: "tls"))
+        #expect(model.smtp == EngineServer(host: "smtp.example.org", port: 465, security: "tls"))
         #expect(model.user == "jk@example.org")
-        #expect(!model.needsServerConfirmation)
+        #expect(!model.discoveryFailed)
+        #expect(await world.commands("accounts.discover").map { $0.params["email"] } == ["jk@example.org"])
+    }
 
-        let elsewhere = AddAccountModel(
-            store: store, secrets: InMemorySecretStore(),
-            resolver: FixedDoH(answers: ["_imaps._tcp.example.org": [(target: "imap.host.example", port: 993, priority: 0)]]), collections: found, probe: noProbe)
-        elsewhere.email = "jk@example.org"
-        elsewhere.password = "secret"
-        await elsewhere.discover()
-        #expect(elsewhere.imap?.host == "imap.host.example")
-        #expect(elsewhere.needsServerConfirmation)
-        await #expect(throws: AddAccountError.serversNotConfirmed) { _ = try await elsewhere.connect() }
-        elsewhere.confirmServers()
-        #expect(!elsewhere.needsServerConfirmation)
+    @Test func aGuessIsReportedAsNotFound() async throws {
+        let world = try await world { $0.discovered = ("imap.example.org", "smtp.example.org", true) }
+        let model = await filled(world)
+        #expect(model.discoveryFailed)
     }
 
     @Test func editingTheAddressAfterLookupLooksItUpAgain() async throws {
-        let model = AddAccountModel(
-            store: try MailStore(path: nil), secrets: InMemorySecretStore(), resolver: FixedDoH(answers: [:]),
-            collections: found, probe: noProbe)
+        let model = AddAccountModel(app: try await world().app)
         model.email = "jk@example.org"
         #expect(!model.hasLookedUp)
         await model.discover()
@@ -133,27 +58,37 @@ final class RecordingSecrets: SecretStore {
     }
 
     @Test func editingTheAddressTakesBackWhatWasFilledInForTheOldOne() async throws {
-        let resolver = FixedDoH(answers: [
-            "_imaps._tcp.example.org": [(target: "imap.elsewhere.example", port: 993, priority: 0)]
-        ])
-        let model = AddAccountModel(
-            store: try MailStore(path: nil), secrets: InMemorySecretStore(), resolver: resolver,
-            collections: found, probe: noProbe)
-        model.email = "a@example.org"
-        await model.discover()
+        let world = try await world { $0.outsideHosts = ["imap.elsewhere.example"] }
+        let model = await filled(world, "a@example.org")
+        await #expect(throws: AddAccountError.serversNotConfirmed) { _ = try await model.connect() }
         model.confirmServers()
         #expect(model.user == "a@example.org")
-        #expect(!model.confirmedHosts.isEmpty)
         model.email = "b@example.net"
+        #expect(model.hostsToConfirm.isEmpty)
         await model.discover()
         #expect(model.user == "b@example.net")
-        #expect(model.confirmedHosts.isEmpty)
+    }
+
+    /// Servers found for the old address, outside its domain, never go with the password for a new
+    /// one: the changed address has no servers until it is looked up.
+    @Test func testChangedAddressForgetsFoundServers() async throws {
+        let world = try await world {
+            $0.discovered = ("imap.provider.example", "smtp.provider.example", false)
+            $0.discoveredDAV = (calDAV: "https://cal.provider.example/dav/", cardDAV: nil)
+            $0.discoveredOutside = ["imap.provider.example", "smtp.provider.example", "cal.provider.example"]
+        }
+        let model = await filled(world, "a@example.org")
+        model.imap?.port = 1993
+        model.email = "b@example.net"
+        model.password = "secret"
+        #expect(model.imap == nil && model.smtp == nil)
+        #expect(model.calDAV.isEmpty)
+        await #expect(throws: AddAccountError.incomplete) { _ = try await model.connect() }
+        #expect(await world.commands("accounts.add").isEmpty)
     }
 
     @Test func aUserNameTypedByTheOwnerSurvivesEditingTheAddress() async throws {
-        let model = AddAccountModel(
-            store: try MailStore(path: nil), secrets: InMemorySecretStore(), resolver: FixedDoH(answers: [:]),
-            collections: found, probe: noProbe)
+        let model = AddAccountModel(app: try await world().app)
         model.email = "a@example.org"
         model.user = "ann"
         await model.discover()
@@ -162,67 +97,63 @@ final class RecordingSecrets: SecretStore {
         #expect(model.user == "ann")
     }
 
-    @Test func discoveryFailureIsReported() async throws {
-        let silent = AddAccountModel(
-            store: try MailStore(path: nil), secrets: InMemorySecretStore(), resolver: FixedDoH(answers: [:]),
-            collections: found, probe: noProbe)
-        silent.email = "jk@example.org"
-        await silent.discover()
-        #expect(silent.discoveryFailed)
-        let named = AddAccountModel(
-            store: try MailStore(path: nil), secrets: InMemorySecretStore(),
-            resolver: FixedDoH(answers: [
-                "_imaps._tcp.example.org": [(target: "mail.example.org", port: 993, priority: 0)],
-                "_submissions._tcp.example.org": [(target: "smtp.example.org", port: 465, priority: 0)],
-            ]),
-            collections: found, probe: noProbe)
-        named.email = "jk@example.org"
-        await named.discover()
-        #expect(!named.discoveryFailed)
+    @Test func wrongPasswordAddsNothing() async throws {
+        let world = try await world()
+        let model = await filled(world)
+        model.password = "not-the-password"
+        await #expect(throws: AddAccountError.refused) { _ = try await model.connect() }
+        #expect(world.app.engineAccounts.isEmpty)
     }
 
-    @Test func wrongPasswordSavesNothing() async throws {
-        try await withFakes { imapPort, smtpPort in
-            let store = try MailStore(path: nil)
-            let secrets = RecordingSecrets()
-            let model = AddAccountModel(store: store, secrets: secrets, resolver: FixedDoH(answers: [:]), collections: found, probe: noProbe)
-            model.email = "jk@example.org"
-            model.password = "not-the-password"
-            model.imap = local(imapPort)
-            model.smtp = local(smtpPort)
-            await #expect(throws: AddAccountError.signIn(.imap(.authenticationFailed))) { _ = try await model.connect() }
-            #expect(try store.accounts().isEmpty)
-            #expect(secrets.writeCount == 0)
-        }
+    @Test func connectAddsTheAccountWithWhatTheFormHolds() async throws {
+        let world = try await world()
+        let model = await filled(world)
+        model.name = "Göran"
+        model.user = "jk"
+        let account = try await model.connect()
+        let add = try #require(await world.commands("accounts.add").first)
+        #expect(add.params["email"] == "jk@example.org")
+        #expect(add.params["sender_name"] == "Göran")
+        #expect(add.params["user"] == "jk")
+        #expect(add.params["password"] == "secret")
+        // The servers as found: the engine finds them again, and asks about any outside the domain.
+        #expect(add.params["imap"] == nil && add.params["smtp"] == nil)
+        #expect(account.address == "jk@example.org")
+        #expect(model.password.isEmpty)
     }
 
-    @Test func successSavesAccountAndSecret() async throws {
-        try await withFakes { imapPort, smtpPort in
-            let store = try MailStore(path: nil)
-            let secrets = RecordingSecrets()
-            let model = AddAccountModel(store: store, secrets: secrets, resolver: FixedDoH(answers: [:]), collections: found, probe: noProbe)
-            model.email = "jk@example.org"
-            model.name = "Göran"
-            model.password = FakeIMAPServer.password
-            model.imap = local(imapPort)
-            model.smtp = local(smtpPort)
-            let account = try await model.connect()
-            #expect(try store.accounts().map(\.id) == [account.id])
-            #expect(account.displayName == "Göran")
-            #expect(account.user == "jk@example.org")
-            #expect(!ComposeModel.signature(of: account).isEmpty)
-            #expect(try secrets.password(for: account.id)?.reveal() == FakeIMAPServer.password)
-            #expect(secrets.writeCount == 1)
-        }
+    @Test func serversTheOwnerChangedAreGivenAsTyped() async throws {
+        let world = try await world()
+        let model = await filled(world)
+        model.imap?.port = 1993
+        model.imap?.security = "starttls"
+        _ = try await model.connect()
+        let add = try #require(await world.commands("accounts.add").first)
+        #expect(add.params["imap"] == "imap.example.org:1993/starttls")
+        #expect(add.params["smtp"] == "smtp.example.org:465/tls")
     }
 
-    /// The form redraws when the servers are confirmed: the button goes and Connect opens at once (#57).
+    /// Servers outside the domain are the owner's choice first; the yes adds with it.
+    @Test func serversOutsideTheDomainAreAskedFirst() async throws {
+        let world = try await world { $0.outsideHosts = ["imap.host.example"] }
+        let model = await filled(world)
+        await #expect(throws: AddAccountError.serversNotConfirmed) { _ = try await model.connect() }
+        #expect(model.hostsToConfirm == ["imap.host.example"])
+        #expect(model.needsServerConfirmation)
+        await #expect(throws: AddAccountError.serversNotConfirmed) { _ = try await model.connect() }
+        model.confirmServers()
+        #expect(!model.needsServerConfirmation)
+        _ = try await model.connect()
+        let adds = await world.commands("accounts.add")
+        #expect(adds.count == 2)
+        #expect(await world.mail.accountsFake.list.count == 1)
+    }
+
+    /// The form redraws when the servers are confirmed: the question goes and Connect opens at once (#57).
     @Test func confirmingTheServersRedrawsWhatReadsThem() async throws {
-        let model = AddAccountModel(
-            store: try MailStore(path: nil), secrets: InMemorySecretStore(),
-            resolver: FixedDoH(answers: ["_imaps._tcp.example.org": [(target: "imap.host.example", port: 993, priority: 0)]]), collections: found, probe: noProbe)
-        model.email = "jk@example.org"
-        await model.discover()
+        let world = try await world { $0.outsideHosts = ["imap.host.example"] }
+        let model = await filled(world)
+        await #expect(throws: AddAccountError.serversNotConfirmed) { _ = try await model.connect() }
         let changed = Mutex(false)
         withObservationTracking {
             _ = model.needsServerConfirmation
@@ -233,102 +164,97 @@ final class RecordingSecrets: SecretStore {
         #expect(changed.withLock { $0 })
     }
 
-    @Test func changingOnlyThePortStillNeedsConfirmation() async throws {
-        let model = AddAccountModel(
-            store: try MailStore(path: nil), secrets: InMemorySecretStore(),
-            resolver: FixedDoH(answers: ["_imaps._tcp.example.org": [(target: "imap.host.example", port: 993, priority: 0)]]), collections: found, probe: noProbe)
-        model.email = "jk@example.org"
-        await model.discover()
-        model.imap?.port = 1993
-        model.imap?.security = "startTLS"
-        model.imap?.host = "IMAP.host.example"
-        #expect(model.needsServerConfirmation)
-        model.confirmServers()
-        #expect(!model.needsServerConfirmation)
-    }
-
     @Test func anAddressAlreadyAddedIsRefused() async throws {
-        var box = try Mailbox()
-        try box.addAccount("jk@example.org")
-        let secrets = RecordingSecrets()
-        let model = AddAccountModel(store: box.store, secrets: secrets, resolver: FixedDoH(answers: [:]), collections: found, probe: noProbe)
-        model.email = "JK@example.org"
-        model.password = "secret"
-        model.imap = local(1)
-        model.smtp = local(2)
+        let world = try await MailWorld.make { mail in await mail.addAccount("jk@example.org") }
+        let model = await filled(world, "JK@example.org")
         await #expect(throws: AddAccountError.alreadyAdded) { _ = try await model.connect() }
-        #expect(secrets.writeCount == 0)
+        #expect(await world.commands("accounts.add").isEmpty)
     }
 
-    @Test func cardDAVIsDiscoveredAndSaved() async throws {
-        try await withFakes { imapPort, smtpPort in
-            let store = try MailStore(path: nil)
-            let resolver = FixedDoH(answers: [
-                "_carddavs._tcp.example.org": [(target: "dav.example.org", port: 443, priority: 0)]
-            ])
-            let model = AddAccountModel(
-                store: store, secrets: RecordingSecrets(), resolver: resolver,
-                collections: found, probe: { url in url.host() == "dav.example.org" ? URL(string: "https://dav.example.org/dav/") : nil })
-            model.email = "jk@example.org"
-            await model.discover()
-            #expect(model.cardDAV == "https://dav.example.org/dav/")
-            #expect(!model.needsServerConfirmation)
-            model.password = FakeIMAPServer.password
-            model.imap = local(imapPort)
-            model.smtp = local(smtpPort)
-            let account = try await model.connect()
-            #expect(try store.accounts().first?.cardDAV == "https://dav.example.org/dav/")
-            #expect(try store.accounts().first?.cardDAVOff == false)
-            #expect(account.cardDAV == "https://dav.example.org/dav/")
+    @Test func typedDAVAddressesGoWithTheAdd() async throws {
+        let world = try await world()
+        let model = await filled(world)
+        model.calDAV = " https://dav.example.org/cal/ "
+        #expect(model.calendarOn, "an address typed into the empty field switches the side on")
+        model.cardDAV = ""
+        _ = try await model.connect()
+        let add = try #require(await world.commands("accounts.add").first)
+        #expect(add.params["caldav"] == "https://dav.example.org/cal/")
+        #expect(add.params["calendars"] == nil)
+        // Nothing found and left off: off from the start.
+        #expect(add.params["carddav"] == nil)
+        #expect(add.params["contacts"] == "no")
+    }
+
+    // MARK: - Calendars and contacts found at the lookup (main's AddAccountModel)
+
+    @Test func whatTheLookupFindsIsFilledInAndSwitchedOn() async throws {
+        let world = try await world {
+            $0.discoveredDAV = (calDAV: "https://cal.example.org/dav/", cardDAV: "https://dav.example.org/dav/")
         }
+        let model = await filled(world)
+        #expect(model.calDAV == "https://cal.example.org/dav/")
+        #expect(model.cardDAV == "https://dav.example.org/dav/")
+        #expect(model.calendarOn && model.contactsOn)
+        #expect(!model.needsServerConfirmation)
+        _ = try await model.connect()
+        let add = try #require(await world.commands("accounts.add").first)
+        #expect(add.params["caldav"] == "https://cal.example.org/dav/")
+        #expect(add.params["carddav"] == "https://dav.example.org/dav/")
+        #expect(add.params["calendars"] == nil && add.params["contacts"] == nil)
     }
 
-    @Test func emptyCardDAVSavesNone() async throws {
-        try await withFakes { imapPort, smtpPort in
-            let store = try MailStore(path: nil)
-            let model = AddAccountModel(
-                store: store, secrets: RecordingSecrets(), resolver: FixedDoH(answers: [:]),
-                collections: found, probe: { _ in URL(string: "https://example.org/dav/") })
-            model.email = "jk@example.org"
-            await model.discover()
-            model.cardDAV = "  "
-            model.password = FakeIMAPServer.password
-            model.imap = local(imapPort)
-            model.smtp = local(smtpPort)
-            let account = try await model.connect()
-            #expect(try store.accounts().first?.cardDAV == nil)
-            #expect(try store.accounts().first?.cardDAVOff == true)
+    @Test func nothingFoundIsSwitchedOffAndAddedOff() async throws {
+        let world = try await world()
+        let model = await filled(world)
+        #expect(!model.calendarOn && !model.contactsOn)
+        _ = try await model.connect()
+        let add = try #require(await world.commands("accounts.add").first)
+        #expect(add.params["calendars"] == "no" && add.params["contacts"] == "no")
+    }
 
-            let asked = Mutex(0)
-            let sync = offlineSync(
-                store: store, secrets: InMemorySecretStore(), resolver: FixedDoH(answers: [:]),
-                probe: { _ in
-                    asked.withLock { $0 += 1 }
-                    return URL(string: "https://example.org/dav/")
-                })
-            await sync.refreshContacts(of: account.id)
-            #expect(asked.withLock { $0 } == 0)
-            #expect(try store.accounts().first?.cardDAV == nil)
+    // Switched on with nothing to fill in: the engine looks for one.
+    @Test func switchedOnBlankWhereNothingWasFoundLetsTheEngineLook() async throws {
+        let world = try await world()
+        let model = await filled(world)
+        model.contactsOn = true
+        _ = try await model.connect()
+        let add = try #require(await world.commands("accounts.add").first)
+        #expect(add.params["contacts"] == nil && add.params["carddav"] == nil)
+    }
+
+    @Test func aFoundAddressBlankedIsAddedOff() async throws {
+        let world = try await world { $0.discoveredDAV = (calDAV: "https://example.org/dav/", cardDAV: nil) }
+        let model = await filled(world)
+        model.calDAV = " "
+        _ = try await model.connect()
+        let add = try #require(await world.commands("accounts.add").first)
+        #expect(add.params["caldav"] == nil)
+        #expect(add.params["calendars"] == "no")
+    }
+
+    @Test func aSwitchTurnedOffKeepsTheAddressAndAddsItOff() async throws {
+        let world = try await world { $0.discoveredDAV = (calDAV: "https://example.org/dav/", cardDAV: nil) }
+        let model = await filled(world)
+        model.calendarOn = false
+        _ = try await model.connect()
+        let add = try #require(await world.commands("accounts.add").first)
+        #expect(add.params["caldav"] == "https://example.org/dav/")
+        #expect(add.params["calendars"] == "no")
+    }
+
+    /// An address found outside the domain is asked about at Connect, before anything goes to the
+    /// engine (so no password goes anywhere), while the field still names its host.
+    @Test func anOffDomainAddressIsAskedAboutAtConnect() async throws {
+        let world = try await world {
+            $0.discoveredDAV = (calDAV: nil, cardDAV: "https://dav.provider.example/dav/")
+            $0.discoveredOutside = ["dav.provider.example"]
         }
-    }
-
-    @Test func offDomainCardDAVNeedsConfirmation() async throws {
-        let resolver = FixedDoH(answers: [
-            "_carddavs._tcp.example.org": [(target: "dav.provider.example", port: 443, priority: 0)]
-        ])
-        let model = AddAccountModel(
-            store: try MailStore(path: nil), secrets: RecordingSecrets(), resolver: resolver,
-            collections: found, probe: { url in
-                url.host() == "dav.provider.example" ? URL(string: "https://dav.provider.example/dav/") : nil
-            })
-        model.email = "jk@example.org"
-        await model.discover()
+        let model = await filled(world)
         #expect(model.cardDAV == "https://dav.provider.example/dav/")
-        #expect(model.hostsNeedingConfirmation == ["dav.provider.example"])
-        model.password = "secret"
-        model.imap = local(1)
-        model.smtp = local(2)
+        #expect(model.hostsToConfirm == ["dav.provider.example"])
         await #expect(throws: AddAccountError.serversNotConfirmed) { _ = try await model.connect() }
+        #expect(await world.commands("accounts.add").isEmpty)
 
         model.cardDAV = "https://contacts.example.org/"
         #expect(!model.needsServerConfirmation)
@@ -336,259 +262,110 @@ final class RecordingSecrets: SecretStore {
         #expect(model.needsServerConfirmation)
         model.confirmServers()
         #expect(!model.needsServerConfirmation)
+        _ = try await model.connect()
+        let adds = await world.commands("accounts.add")
+        #expect(adds.count == 1)
+        #expect(adds.first?.params["carddav"] == "https://DAV.provider.example/other/")
     }
 
-    @Test func nothingFoundAndLeftOffIsSavedOff() async throws {
-        try await withFakes { imapPort, smtpPort in
-            let store = try MailStore(path: nil)
-            let model = AddAccountModel(
-                store: store, secrets: RecordingSecrets(), resolver: FixedDoH(answers: [:]), collections: found, probe: noProbe)
-            model.email = "jk@example.org"
-            await model.discover()
-            #expect(!model.calendarOn)
-            #expect(!model.contactsOn)
-            model.password = FakeIMAPServer.password
-            model.imap = local(imapPort)
-            model.smtp = local(smtpPort)
-            let account = try await model.connect()
-            #expect(account.calDAVOff)
-            #expect(account.cardDAVOff)
-            #expect(try store.accounts().first?.calDAVOff == true)
+    /// Mail servers the lookup found outside the domain are asked about at Connect too, in the
+    /// same question, before the add.
+    @Test func mailServersFoundOutsideTheDomainAreAskedWithTheAddresses() async throws {
+        let world = try await world {
+            $0.discovered = ("imap.provider.example", "smtp.example.org", false)
+            $0.discoveredDAV = (calDAV: "https://cal.provider.example/dav/", cardDAV: nil)
+            $0.discoveredOutside = ["imap.provider.example", "cal.provider.example"]
         }
-    }
-
-    // Switched on with nothing to fill in: a later lookup may still find one.
-    @Test func switchedOnBlankWhereNothingWasFoundStaysDiscoverable() async throws {
-        try await withFakes { imapPort, smtpPort in
-            let store = try MailStore(path: nil)
-            let model = AddAccountModel(
-                store: store, secrets: RecordingSecrets(), resolver: FixedDoH(answers: [:]), collections: found, probe: noProbe)
-            model.email = "jk@example.org"
-            await model.discover()
-            #expect(model.cardDAV.isEmpty)
-            model.contactsOn = true
-            model.password = FakeIMAPServer.password
-            model.imap = local(imapPort)
-            model.smtp = local(smtpPort)
-            let account = try await model.connect()
-            #expect(try store.accounts().first?.cardDAVOff == false)
-
-            let asked = Mutex(0)
-            let sync = offlineSync(
-                store: store, secrets: InMemorySecretStore(), resolver: FixedDoH(answers: [:]),
-                probe: { _ in
-                    asked.withLock { $0 += 1 }
-                    return nil
-                })
-            await sync.refreshContacts(of: account.id)
-            #expect(asked.withLock { $0 } > 0)
-        }
-    }
-
-    @Test func calDAVIsDiscoveredAndSaved() async throws {
-        try await withFakes { imapPort, smtpPort in
-            let store = try MailStore(path: nil)
-            let resolver = FixedDoH(answers: [
-                "_caldavs._tcp.example.org": [(target: "cal.example.org", port: 443, priority: 0)]
-            ])
-            let model = AddAccountModel(
-                store: store, secrets: RecordingSecrets(), resolver: resolver,
-                collections: found, probe: { url in url.host() == "cal.example.org" ? URL(string: "https://cal.example.org/dav/") : nil })
-            model.email = "jk@example.org"
-            await model.discover()
-            #expect(model.calDAV == "https://cal.example.org/dav/")
-            #expect(!model.needsServerConfirmation)
-            model.password = FakeIMAPServer.password
-            model.imap = local(imapPort)
-            model.smtp = local(smtpPort)
-            let account = try await model.connect()
-            #expect(try store.accounts().first?.calDAV == "https://cal.example.org/dav/")
-            #expect(try store.accounts().first?.calDAVOff == false)
-            #expect(account.calDAV == "https://cal.example.org/dav/")
-        }
-    }
-
-    @Test func emptyCalDAVSavesNoneAndStaysOff() async throws {
-        try await withFakes { imapPort, smtpPort in
-            let store = try MailStore(path: nil)
-            let model = AddAccountModel(
-                store: store, secrets: RecordingSecrets(), resolver: FixedDoH(answers: [:]),
-                collections: found, probe: { _ in URL(string: "https://example.org/dav/") })
-            model.email = "jk@example.org"
-            await model.discover()
-            #expect(model.calDAV == "https://example.org/dav/")
-            model.calDAV = " "
-            model.password = FakeIMAPServer.password
-            model.imap = local(imapPort)
-            model.smtp = local(smtpPort)
-            _ = try await model.connect()
-            #expect(try store.accounts().first?.calDAV == nil)
-            #expect(try store.accounts().first?.calDAVOff == true)
-        }
-    }
-
-    // The lookup asks without a password and only learns the server speaks DAV: Connect asks with it,
-    // and what has no calendar or address book behind it is saved off (#60).
-    @Test func aDAVAddressWithNothingBehindItIsSavedOff() async throws {
-        try await withFakes { imapPort, smtpPort in
-            let store = try MailStore(path: nil)
-            let asked = Mutex<[DAVService]>([])
-            let model = AddAccountModel(
-                store: store, secrets: RecordingSecrets(), resolver: FixedDoH(answers: [:]),
-                collections: { service, _, _, password in
-                    asked.withLock { $0.append(service) }
-                    return service == .cardDAV && password.reveal() == FakeIMAPServer.password
-                },
-                probe: { _ in URL(string: "https://example.org/dav/") })
-            model.email = "jk@example.org"
-            await model.discover()
-            #expect(model.calDAV == "https://example.org/dav/")
-            #expect(model.cardDAV == "https://example.org/dav/")
-            model.password = FakeIMAPServer.password
-            model.imap = local(imapPort)
-            model.smtp = local(smtpPort)
-            let account = try await model.connect()
-            #expect(Set(asked.withLock { $0 }) == [.calDAV, .cardDAV])
-            // Kept, so turning the calendar on later uses it.
-            #expect(account.calDAV == "https://example.org/dav/")
-            #expect(account.calDAVOff)
-            #expect(account.cardDAV == "https://example.org/dav/")
-            #expect(!account.cardDAVOff)
-            #expect(try store.accounts().first?.calDAVOff == true)
-        }
-    }
-
-    // A check that could not tell (a timeout, a refusal) turns nothing off: sync reports it (review of #60).
-    @Test func aDAVAddressThatCouldNotBeAskedStaysOn() async throws {
-        try await withFakes { imapPort, smtpPort in
-            let store = try MailStore(path: nil)
-            let model = AddAccountModel(
-                store: store, secrets: RecordingSecrets(), resolver: FixedDoH(answers: [:]),
-                collections: { _, _, _, _ in nil }, probe: { _ in URL(string: "https://example.org/dav/") })
-            model.email = "jk@example.org"
-            await model.discover()
-            model.password = FakeIMAPServer.password
-            model.imap = local(imapPort)
-            model.smtp = local(smtpPort)
-            let account = try await model.connect()
-            #expect(account.calDAV == "https://example.org/dav/")
-            #expect(!account.calDAVOff)
-            #expect(account.cardDAV == "https://example.org/dav/")
-            #expect(!account.cardDAVOff)
-        }
-    }
-
-    @Test func offDomainCalDAVNeedsConfirmation() async throws {
-        let resolver = FixedDoH(answers: [
-            "_caldavs._tcp.example.org": [(target: "cal.provider.example", port: 443, priority: 0)]
-        ])
-        let model = AddAccountModel(
-            store: try MailStore(path: nil), secrets: RecordingSecrets(), resolver: resolver,
-            collections: found, probe: { url in
-                url.host() == "cal.provider.example" ? URL(string: "https://cal.provider.example/dav/") : nil
-            })
-        model.email = "jk@example.org"
-        await model.discover()
-        #expect(model.calDAV == "https://cal.provider.example/dav/")
-        #expect(model.hostsNeedingConfirmation == ["cal.provider.example"])
-        model.password = "secret"
-        model.imap = local(1)
-        model.smtp = local(2)
+        let model = await filled(world)
         await #expect(throws: AddAccountError.serversNotConfirmed) { _ = try await model.connect() }
-
-        model.calDAV = "https://calendar.example.org/"
-        #expect(!model.needsServerConfirmation)
-        model.calDAV = "https://CAL.provider.example/other/"
-        #expect(model.needsServerConfirmation)
+        #expect(Set(model.hostsToConfirm) == ["imap.provider.example", "cal.provider.example"])
+        #expect(await world.commands("accounts.add").isEmpty)
         model.confirmServers()
-        #expect(!model.needsServerConfirmation)
+        _ = try await model.connect()
+        #expect(await world.commands("accounts.add").count == 1)
     }
 
-    @Test func whatTheLookupFindsIsSwitchedOn() async throws {
-        let model = AddAccountModel(
-            store: try MailStore(path: nil), secrets: RecordingSecrets(), resolver: FixedDoH(answers: [:]),
-            collections: found, probe: { _ in URL(string: "https://example.org/dav/") })
-        model.email = "jk@example.org"
-        await model.discover()
-        #expect(model.calendarOn)
-        #expect(model.contactsOn)
-
-        let nothing = AddAccountModel(
-            store: try MailStore(path: nil), secrets: RecordingSecrets(), resolver: FixedDoH(answers: [:]),
-            collections: found, probe: noProbe)
-        nothing.email = "jk@example.org"
-        await nothing.discover()
-        #expect(!nothing.calendarOn)
-        #expect(!nothing.contactsOn)
-        nothing.calDAV = "https://cal.example.org/"
-        #expect(nothing.calendarOn)
-        #expect(!nothing.contactsOn)
-    }
-
-    @Test func aSwitchTurnedOffKeepsTheAddressAndSavesItOff() async throws {
-        try await withFakes { imapPort, smtpPort in
-            let store = try MailStore(path: nil)
-            let asked = Mutex<[DAVService]>([])
-            let model = AddAccountModel(
-                store: store, secrets: RecordingSecrets(), resolver: FixedDoH(answers: [:]),
-                collections: { service, _, _, _ in
-                    asked.withLock { $0.append(service) }
-                    return true
-                },
-                probe: { _ in URL(string: "https://example.org/dav/") })
-            model.email = "jk@example.org"
-            await model.discover()
-            model.calendarOn = false
-            model.password = FakeIMAPServer.password
-            model.imap = local(imapPort)
-            model.smtp = local(smtpPort)
-            let account = try await model.connect()
-            #expect(account.calDAV == "https://example.org/dav/")
-            #expect(account.calDAVOff)
-            #expect(!account.cardDAVOff)
-            #expect(asked.withLock { $0 } == [.cardDAV])
-            #expect(try store.accounts().first?.calDAVOff == true)
+    @Test func anOffDomainAddressSwitchedOffIsNeitherAskedNorKept() async throws {
+        let world = try await world {
+            $0.discoveredDAV = (calDAV: "https://cal.provider.example/dav/", cardDAV: nil)
+            $0.discoveredOutside = ["cal.provider.example"]
         }
-    }
-
-    @Test func anOffDomainAddressSwitchedOffNeedsNoConfirmation() async throws {
-        let resolver = FixedDoH(answers: [
-            "_caldavs._tcp.example.org": [(target: "cal.provider.example", port: 443, priority: 0)]
-        ])
-        let model = AddAccountModel(
-            store: try MailStore(path: nil), secrets: RecordingSecrets(), resolver: resolver,
-            collections: found, probe: { url in
-                url.host() == "cal.provider.example" ? URL(string: "https://cal.provider.example/dav/") : nil
-            })
-        model.email = "jk@example.org"
-        await model.discover()
+        let model = await filled(world)
         #expect(model.needsServerConfirmation)
         model.calendarOn = false
         #expect(!model.needsServerConfirmation)
+        _ = try await model.connect()
+        let add = try #require(await world.commands("accounts.add").first)
+        #expect(add.params["caldav"] == nil)
+        #expect(add.params["calendars"] == "no")
     }
 
-    // Never allowed, so never kept: turning the calendar on later looks it up again and asks.
-    @Test func anOffDomainAddressSwitchedOffIsNotKept() async throws {
-        try await withFakes { imapPort, smtpPort in
-            let store = try MailStore(path: nil)
-            let resolver = FixedDoH(answers: [
-                "_caldavs._tcp.example.org": [(target: "cal.provider.example", port: 443, priority: 0)]
-            ])
-            let model = AddAccountModel(
-                store: store, secrets: RecordingSecrets(), resolver: resolver, collections: found,
-                probe: { url in
-                    url.host() == "cal.provider.example" ? URL(string: "https://cal.provider.example/dav/") : nil
-                })
-            model.email = "jk@example.org"
-            await model.discover()
-            model.calendarOn = false
-            model.password = FakeIMAPServer.password
-            model.imap = local(imapPort)
-            model.smtp = local(smtpPort)
-            let account = try await model.connect()
-            #expect(account.calDAV == nil)
-            #expect(account.calDAVOff)
-            #expect(try store.accounts().first?.calDAV == nil)
+    // MARK: What the first screen offers
+
+    private func providerWorld(
+        _ change: @escaping @Sendable (inout FakeAccounts) -> Void = { _ in },
+        _ build: @escaping (FakeMailEngine) async -> Void = { _ in }
+    ) async throws -> MailWorld {
+        try await MailWorld.make(prepare: { $0.modules.providers = [FakeProvider("stub")] }) { mail in
+            await mail.changeAccounts { accounts in
+                accounts.providers = ["stub.example": "stub"]
+                change(&accounts)
+            }
+            await build(mail)
         }
+    }
+
+    /// The first screen is the address alone: no provider is offered before Continue.
+    @Test func testTheFirstScreenOffersNoProvider() async throws {
+        let model = AddAccountModel(app: try await providerWorld().app)
+        #expect(!model.offersProviders)
+        model.email = "anna@example.org"
+        #expect(!model.offersProviders)
+    }
+
+    /// Continue with an address a provider claims goes to that provider's sign-in with the address,
+    /// and the own server is never looked up.
+    @Test func testAClaimedAddressGoesToItsProvider() async throws {
+        let world = try await providerWorld()
+        let model = AddAccountModel(app: world.app)
+        model.email = "anna@stub.example"
+        let added = try await model.proceed()
+        #expect(added?.provider == "stub")
+        #expect(await world.commands("accounts.signin").first?.params == ["email": "anna@stub.example", "provider": "stub"])
+        #expect(await world.commands("accounts.discover").isEmpty)
+        #expect(!model.hasLookedUp)
+        #expect(!model.offersProviders)
+    }
+
+    /// A sign-in the owner cancelled leaves the first screen as it was: nothing more is offered.
+    @Test func testACancelledSignInOffersNothing() async throws {
+        let world = try await providerWorld({ _ in }, { mail in await mail.fail("accounts.signin", code: "cancelled") })
+        let model = AddAccountModel(app: world.app)
+        model.email = "anna@stub.example"
+        await #expect(throws: ProviderSignInError.cancelled) { _ = try await model.proceed() }
+        #expect(!model.hasLookedUp)
+        #expect(!model.offersProviders)
+        #expect(await world.commands("accounts.discover").isEmpty)
+    }
+
+    /// An address no provider claims is looked up; when no server is found, the providers are
+    /// offered, and one signs in with the typed address. Servers found offer none.
+    @Test func testAnUnclaimedAddressWhoseLookupFailsOffersTheProviders() async throws {
+        let world = try await providerWorld { $0.discovered = ("imap.example.org", "smtp.example.org", true) }
+        let model = AddAccountModel(app: world.app)
+        model.email = "anna@example.org"
+        #expect(try await model.proceed() == nil)
+        #expect(model.hasLookedUp)
+        #expect(model.offersProviders)
+        let added = try await model.signIn(with: FakeProvider("stub"))
+        #expect(added.provider == "stub")
+        #expect(await world.commands("accounts.signin").first?.params == ["email": "anna@example.org", "provider": "stub"])
+
+        let found = try await providerWorld()
+        let other = AddAccountModel(app: found.app)
+        other.email = "anna@example.org"
+        #expect(try await other.proceed() == nil)
+        #expect(other.hasLookedUp)
+        #expect(!other.offersProviders)
     }
 }

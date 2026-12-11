@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightStore
 import SwiftUI
 
 /// Over a list of mail in search: Filter (unread, flagged, any of them at once), Has attachments,

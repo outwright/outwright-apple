@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
+import OutwrightClient
 
 /// Lays out a day's timed events by their wall-clock minutes: a run of events that overlap on the
 /// clock shares the width, each event in the first column free at its start. Two events in an hour
@@ -11,15 +11,15 @@ enum DayLayout {
     /// The fewest minutes an event takes up, so a short one still has room to be read and tapped.
     static let shortest = 20
 
-    static func place(_ events: [CalendarEvent], minutes: (Date) -> Int) -> [PlacedEvent] {
+    static func place(_ events: [CalendarEventRow], minutes: (Date) -> Int) -> [PlacedEvent] {
         let spans = events.map { event in
-            let start = minutes(event.occurrence.start)
-            let end = max(minutes(event.occurrence.end), start + shortest)
+            let start = minutes(event.start)
+            let end = max(minutes(event.end), start + shortest)
             return PlacedEvent(event: event, column: 0, columns: 1, startMinute: start, endMinute: end)
         }
         let sorted = spans.sorted {
-            ($0.startMinute, -$0.endMinute, $0.event.occurrence.start)
-                < ($1.startMinute, -$1.endMinute, $1.event.occurrence.start)
+            ($0.startMinute, -$0.endMinute, $0.event.start)
+                < ($1.startMinute, -$1.endMinute, $1.event.start)
         }
         var placed: [PlacedEvent] = []
         var run: [PlacedEvent] = []
@@ -50,7 +50,7 @@ enum DayLayout {
 /// An all-day event drawn as one bar across the days it lasts (`first` to `last`, indexes into the
 /// days shown), in its lane: the row it takes in the all-day band.
 struct AllDayBar: Equatable, Identifiable {
-    var event: CalendarEvent
+    var event: CalendarEventRow
     var first: Int
     var last: Int
     var lane: Int
@@ -76,8 +76,8 @@ enum AllDayLayout {
             }
         }
         let sorted = spans.values.filter { bar in (bar.first...bar.last).contains(where: touching) }.sorted {
-            ($0.first, $0.first - $0.last, $0.event.occurrence.details.title, $0.id)
-                < ($1.first, $1.first - $1.last, $1.event.occurrence.details.title, $1.id)
+            ($0.first, $0.first - $0.last, $0.event.title, $0.id)
+                < ($1.first, $1.first - $1.last, $1.event.title, $1.id)
         }
         // For each lane, the last day it is taken on.
         var laneEnds: [Int] = []

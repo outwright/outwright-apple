@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import OutwrightClient
 import SwiftUI
 
 /// What the undo toast says of a staged batch, for one conversation or several.
@@ -10,11 +11,25 @@ enum UndoText {
     static func movedToJunk(_ count: Int) -> String {
         say(count, "Moved to Junk (toast)", "%lld conversations moved to Junk")
     }
+    static func reportedPhishing(_ count: Int) -> String {
+        say(count, "Reported as phishing (toast)", "%lld conversations reported as phishing")
+    }
+    /// A message reported not phishing where it stays.
+    static var notPhishing: String { L10n.string("Reported as not phishing (toast)") }
     /// Moved to the folder, or plainly moved when its name isn't known.
     static func moved(_ count: Int, to folder: String) -> String {
         guard !folder.isEmpty else { return say(count, "Moved (toast)", "%lld conversations moved") }
         let format = count > 1 ? L10n.string("%lld conversations moved to %@") : L10n.string("Moved to %@ (toast)")
         return count > 1 ? String(format: format, Int64(count), folder) : String(format: format, folder)
+    }
+
+    /// What a report's toast says: moved to Junk, reported as phishing, moved to the Inbox.
+    static func reported(_ kind: MailReport) -> (Int) -> String {
+        switch kind {
+        case .junk: movedToJunk
+        case .phishing: reportedPhishing
+        case .notJunk: { moved($0, to: L10n.string("Inbox")) }
+        }
     }
 
     private static func say(_ count: Int, _ one: String, _ many: String) -> String {

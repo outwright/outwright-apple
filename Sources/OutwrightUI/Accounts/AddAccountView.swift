@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
-import OutwrightSync
+import OutwrightClient
 import SwiftUI
 
 /// Where Add account stands, which decides how it is left.
@@ -24,30 +23,29 @@ struct AddAccountSheet: View {
         NavigationStack {
             AddAccountView(app: app, placement: placement)
         }
-        .interactiveDismissDisabled(placement == .firstRun && app.accounts.isEmpty)
+        .interactiveDismissDisabled(placement == .firstRun && app.engineAccounts.isEmpty)
     }
 }
 
 /// Adding an account: the address first, which goes to the sign-in of a provider that claims it;
-/// otherwise name, password and user name, with the servers found behind "Server settings" (open
-/// when none was found); Connect signs in to both servers before anything is kept. The address stays
-/// editable, and editing it looks it up again. It ends on `AccountAddedView`.
+/// otherwise name, password and user name, with the servers found behind "Server settings" (open,
+/// and the build's providers offered above them, when none was found, one asking for an app
+/// password on a step of its own that Back leaves); Connect signs in to both
+/// servers before anything is kept. The address stays editable, and editing it looks it up again.
+/// It ends on `AccountAddedView`.
 struct AddAccountView: View {
     let app: AppModel
     let placement: AddAccountPlacement
     @State private var model: AddAccountModel
-    /// Continue is under way: asking the providers whether the address is theirs, then their
-    /// sign-in or the own server's lookup. Cancelled when the screen goes.
+    /// Continue is under way: asking the engine whose the address is, then its provider's sign-in
+    /// or the own server's lookup. Cancelled when the screen goes.
     @State private var lookup: Task<Void, Never>?
     @State private var isLookingUp = false
-    /// A provider claimed the address and its sign-in did not end in an account: the owner may
-    /// set it up with the mail server instead.
-    @State private var offersOwnServer = false
     @State private var failure: AddAccountError?
     /// Connect was pressed with a server outside the address's domain: asked before the password goes.
     @State private var isAskingToAllow = false
-    /// The build's providers' sign-ins, in the composition's order.
-    @State private var providers: [(provider: any AccountProvider, signIn: any ProviderSignIn)]
+    /// The build's providers, in the composition's order.
+    private var providers: [any AccountProvider] { app.modules.providers }
     @State private var providerFailure: String?
     /// The account the flow ended with, and whether it was only signed in again.
     @State private var outcome: AddAccountOutcome?
@@ -60,15 +58,7 @@ struct AddAccountView: View {
     init(app: AppModel, placement: AddAccountPlacement) {
         self.app = app
         self.placement = placement
-        _model = State(initialValue: Self.newModel(app))
-        _providers = State(initialValue: app.addableProviders)
-    }
-
-    private static func newModel(_ app: AppModel) -> AddAccountModel {
-        AddAccountModel(
-            store: app.store, secrets: app.sync.secrets, resolver: CloudflareDoH(),
-            collections: { await DAVCollections.exist($0, at: $1, for: $2, password: $3) },
-            probe: DAVDiscovery.wellKnownProbe)
+        _model = State(initialValue: AddAccountModel(app: app))
     }
 
     var body: some View {
@@ -76,13 +66,13 @@ struct AddAccountView: View {
             if let outcome {
                 AccountAddedView(outcome: outcome, addAnother: addAnother, done: { dismiss() })
             } else {
-                form
+                withAlerts(form, onStep: false)
             }
         }
         .navigationTitle(Text(ui: "Add account"))
         .inlineNavigationTitle()
         .navigationBarBackButtonHidden(outcome != nil)
-        .onChange(of: model.email) { offersOwnServer = false }
+        .navigationDestination(isPresented: showsOfferedProvider) { withAlerts(offeredProviderStep, onStep: true) }
         .onDisappear {
             lookup?.cancel()
             closing?.cancel()
@@ -105,28 +95,10 @@ struct AddAccountView: View {
                 }
             }
             if model.hasLookedUp {
+                if model.offersProviders, model.appPassword == nil || model.isOnOfferedProvider { providerButtons }
                 details
-            } else {
-                if offersOwnServer {
-                    Section {
-                        Button { lookUpOwnServer() } label: { Text(ui: "Set up with the mail server instead") }
-                            .disabled(isSigningIn || isLookingUp)
-                            .accessibilityIdentifier("addAccount.ownServer")
-                    }
-                }
-                ForEach(providers.indices, id: \.self) { index in
-                    let entry = providers[index]
-                    Section {
-                        Button { add(with: entry.signIn) } label: { Text(entry.provider.addTitle) }
-                            .disabled(isSigningIn || isLookingUp)
-                            .accessibilityIdentifier(entry.provider.addIdentifier)
-                    } footer: {
-                        if let note = entry.provider.addNote {
-                            Text(note)
-                        }
-                    }
-                }
-                if placement == .firstRun { FirstRunRestoreSection(app: app) }
+            } else if placement == .firstRun {
+                FirstRunRestoreSection(app: app)
             }
         }
         .toolbar {
@@ -152,16 +124,7 @@ struct AddAccountView: View {
                 if isLookingUp || model.isDiscovering || model.isConnecting || isSigningIn {
                     ProgressView()
                 } else if model.hasLookedUp {
-                    Button {
-                        if model.needsServerConfirmation {
-                            isAskingToAllow = true
-                        } else {
-                            connect()
-                        }
-                    } label: {
-                        Text(ui: "Connect")
-                    }
-                    .disabled(model.password.isEmpty)
+                    connectButton
                 } else {
                     Button { lookUp() } label: {
                         Text(ui: "Continue")
@@ -170,110 +133,150 @@ struct AddAccountView: View {
                 }
             }
         }
-        .sheet(isPresented: $showsHelp) { HelpView().presentationDetents([.medium, .large]) }
-        .alert(
-            Text(ui: "Allow \(hostsToAllow)?"), isPresented: $isAskingToAllow
-        ) {
-            Button {
-                model.confirmServers()
-                connect()
-            } label: {
-                Text(ui: "Allow")
-            }
-            Button(role: .cancel) {} label: { Text(ui: "Cancel") }
-        } message: {
-            Text(
-                ui: """
-                    The servers for \(model.email) are at \(hostsToAllow), not at \(model.domain ?? ""). \
-                    Your password is sent there. Allow only servers you know.
-                    """)
+        .closesForQuit($showsHelp)
+        .sheet(isPresented: $showsHelp) {
+            HelpView(mac: app.capabilities.windows).presentationDetents([.medium, .large]).sheetSize(.card)
         }
-        .alert(
-            Text(ui: "The account was not added"), isPresented: Binding(presenting: $failure), presenting: failure
-        ) { _ in
-            Button { failure = nil } label: { Text(ui: "OK") }
-        } message: { error in
-            Text(ui: Self.explanation(error))
-        }
-        .alert(
-            Text(ui: "The account was not added"), isPresented: .constant(providerFailure != nil),
-            presenting: providerFailure
-        ) { _ in
-            Button { providerFailure = nil } label: { Text(ui: "OK") }
-        } message: { text in
-            Text(text)
-        }
+        .closesForQuit($isAskingToAllow)
+        .closesForQuit($failure)
+        .closesForQuit { providerFailure = nil }
     }
 
-    @ViewBuilder private var details: some View {
-        Section {
-            LabeledField("Your name") {
-                TextField(text: $model.name) { Text(verbatim: "") }
-                    .accessibilityIdentifier("addAccount.name")
-            }
-            LabeledField("Password") {
-                SecureField(text: $model.password) { Text(verbatim: "") }
-                    .textContentType(.password)
-                    .accessibilityIdentifier("addAccount.password")
-            }
-            LabeledField("User name") {
-                TextField(text: $model.user) { Text(verbatim: "") }
-                    .emailEntry()
-                    .accessibilityIdentifier("addAccount.user")
-            }
-        } footer: {
-            Text(ui: "The password is checked with both servers and kept in the keychain only when both accept it.")
-        }
-        if model.discoveryFailed {
-            Section { serverRows }
-        } else {
-            Section {
-                DisclosureGroup(isExpanded: $showsServers) {
-                    serverRows
+    /// The add's questions and failures, said on whichever is shown: the form, or the offered
+    /// provider's step pushed over it (`onStep`), never on both at once.
+    private func withAlerts(_ content: some View, onStep: Bool) -> some View {
+        content
+            .alert(
+                Text(ui: "Allow \(hostsToAllow)?"), isPresented: shown($isAskingToAllow, onStep: onStep)
+            ) {
+                Button {
+                    model.confirmServers()
+                    connect()
                 } label: {
-                    Text(ui: "Server settings")
+                    Text(ui: "Allow")
                 }
-                .accessibilityIdentifier("addAccount.serverSettings")
+                Button(role: .cancel) {} label: { Text(ui: "Cancel") }
+            } message: {
+                Text(
+                    ui: """
+                        The servers for \(model.email) are at \(hostsToAllow), not at \(model.domain ?? ""). \
+                        Your password is sent there. Allow only servers you know.
+                        """)
+            }
+            .alert(
+                Text(ui: "The account was not added"),
+                isPresented: shown(Binding(presenting: $failure), onStep: onStep), presenting: failure
+            ) { _ in
+                Button { failure = nil } label: { Text(ui: "OK") }
+            } message: { error in
+                if error == .refused, let words = model.refusedText {
+                    Text(words)
+                } else {
+                    Text(ui: Self.explanation(error))
+                }
+            }
+            .alert(
+                Text(ui: "The account was not added"),
+                isPresented: shown(.constant(providerFailure != nil), onStep: onStep),
+                presenting: providerFailure
+            ) { _ in
+                Button { providerFailure = nil } label: { Text(ui: "OK") }
+            } message: { text in
+                Text(text)
+            }
+    }
+
+    /// `presented`, only while the place it is said on (the form or the step) is the one shown.
+    private func shown(_ presented: Binding<Bool>, onStep: Bool) -> Binding<Bool> {
+        Binding {
+            presented.wrappedValue && model.isOnOfferedProvider == onStep
+        } set: { presented.wrappedValue = $0 }
+    }
+
+    private var connectButton: some View {
+        Button {
+            connect()
+        } label: {
+            Text(ui: "Connect")
+        }
+        .disabled(model.typedPassword.isEmpty)
+    }
+
+    /// An offered provider that signs in with an app password is a step of its own, so the back
+    /// button gives the own server's form again (#142). Once the account is added the step is
+    /// popped, without going back, for the destination is held by the screen, not by the form
+    /// that goes then: a step held by the form would stay over the added page.
+    private var showsOfferedProvider: Binding<Bool> {
+        Binding {
+            model.isOnOfferedProvider && outcome == nil
+        } set: { shown in
+            if !shown, outcome == nil { model.leaveOfferedProvider() }
+        }
+    }
+
+    /// The address and the chosen provider's app password, with Connect.
+    @ViewBuilder private var offeredProviderStep: some View {
+        Form {
+            Section {
+                LabeledContent {
+                    Text(verbatim: model.email)
+                } label: {
+                    Text(ui: "Email address")
+                }
+            }
+            if let help = model.appPassword {
+                AppPasswordFields(model: model, password: $model.providerPassword, help: help)
+            }
+        }
+        .navigationTitle(Text(ui: "Add account"))
+        .inlineNavigationTitle()
+        // Back mid-connect would show the own server's form while the provider's add goes on.
+        .navigationBarBackButtonHidden(model.isConnecting)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if model.isConnecting {
+                    ProgressView()
+                } else {
+                    connectButton
+                }
             }
         }
     }
 
-    /// The servers and the DAV addresses: shown open when none was found, else behind "Server settings".
-    @ViewBuilder private var serverRows: some View {
-        ServerGroup(title: "Incoming mail (IMAP)")
-        EndpointRows(endpoint: $model.imap, defaultPort: 993, id: "imap")
-        ServerGroup(title: "Outgoing mail (SMTP)")
-        EndpointRows(endpoint: $model.smtp, defaultPort: 465, id: "smtp")
-        ServerGroup(title: "Calendar")
-        Toggle(isOn: $model.calendarOn) { Text(ui: "Sync calendar") }
-            .accessibilityIdentifier("addAccount.calendarOn")
-        if model.calendarOn {
-            TextField(text: $model.calDAV) { Text(ui: "CalDAV address") }
-                .emailEntry()
-                .accessibilityIdentifier("addAccount.calDAV")
-        }
-        ServerGroup(title: "Contacts")
-        Toggle(isOn: $model.contactsOn) { Text(ui: "Sync contacts") }
-            .accessibilityIdentifier("addAccount.contactsOn")
-        if model.contactsOn {
-            TextField(text: $model.cardDAV) { Text(ui: "CardDAV address") }
-                .emailEntry()
-                .accessibilityIdentifier("addAccount.cardDAV")
+    /// The build's providers, offered when no servers were found for an address none claims.
+    private var providerButtons: some View {
+        ForEach(providers.indices, id: \.self) { index in
+            let provider = providers[index]
+            Section {
+                Button { choose(provider) } label: { Text(provider.addTitle) }
+                    .disabled(isSigningIn || isLookingUp)
+                    .accessibilityIdentifier(provider.addIdentifier)
+            } footer: {
+                if let note = provider.addNote {
+                    Text(note)
+                }
+            }
         }
     }
 
     /// The hosts outside the address's domain, as a list for a sentence.
     private var hostsToAllow: String {
-        model.hostsNeedingConfirmation.formatted(.list(type: .and))
+        model.hostsToConfirm.formatted(.list(type: .and))
     }
 
+    /// Connect: the engine adds the account; servers it found outside the domain are asked about
+    /// first (the alert), and Allow connects again with the owner's yes.
     private func connect() {
         Task {
-            let added: Account
+            let added: EngineAccount
             do throws(AddAccountError) {
                 added = try await model.connect()
             } catch {
-                failure = error
+                if error == .serversNotConfirmed {
+                    isAskingToAllow = true
+                } else {
+                    failure = error
+                }
                 return
             }
             finish(added, signedInAgain: false)
@@ -281,22 +284,29 @@ struct AddAccountView: View {
     }
 
     private var isSigningIn: Bool {
-        providers.contains { $0.signIn.isSigningIn }
+        providers.contains { app.setup.isSigningIn(provider: $0.id) }
     }
 
     static func explanation(_ error: AddAccountError) -> LocalizedStringKey {
         switch error {
         case .incomplete: "Fill in the address, the password and both servers."
-        case .alreadyAdded: "This address is already on the phone."
+        case .alreadyAdded: LocalizedStringKey(DeviceKind.naming("This address is already on the phone."))
         case .serversNotConfirmed: "Confirm the servers before the password is sent to them."
-        case .signIn(.imap(.authenticationFailed)), .signIn(.smtp(.authenticationFailed)):
-            "The server did not accept the user name and password."
-        case .signIn(.imap(.startTLSNotOffered)), .signIn(.smtp(.startTLSNotOffered)):
-            "The server does not offer encryption, so nothing was sent."
-        case .signIn(.smtp): "The outgoing server could not be signed in to."
-        case .signIn: "The incoming server could not be reached or signed in to."
-        case .keychain: "The password could not be kept in the keychain."
-        case .store: "The account could not be saved on this phone."
+        case .refused: "The server did not accept the user name and password."
+        case .unreachable: "The incoming server could not be reached or signed in to."
+        case .notAdded: LocalizedStringKey(DeviceKind.naming("The account could not be saved on this phone."))
+        }
+    }
+}
+
+/// The form under the address: an app password for a provider that signs in with one, else the
+/// owner's own server's name, password, user name and servers.
+extension AddAccountView {
+    @ViewBuilder private var details: some View {
+        if let help = model.appPassword, !model.isOnOfferedProvider {
+            AppPasswordFields(model: model, password: $model.password, help: help)
+        } else {
+            OwnServerFields(model: model, showsServers: $showsServers)
         }
     }
 }
@@ -304,36 +314,24 @@ struct AddAccountView: View {
 /// Continue and the providers' buttons.
 extension AddAccountView {
     /// Continue: the sign-in of the provider whose address it is, or else the owner's own
-    /// server's lookup. The address is the one Continue was pressed for.
+    /// server's lookup (the model's `proceed`).
     private func lookUp() {
-        let address = model.email
-        run {
-            let claimed = await AppModel.signIn(claiming: address, among: providers, resolver: model.resolver)
-            guard !Task.isCancelled else { return }
-            guard let claimed else {
-                await discoverOwnServer()
-                return
-            }
-            if await !addAccount(with: claimed, hint: address) {
-                offersOwnServer = true
-            }
+        run { await signedIn { () throws(ProviderSignInError) in try await model.proceed() } }
+    }
+
+    /// An offered provider's button: its sign-in in the browser with the address typed, or the
+    /// form turned to its app password.
+    private func choose(_ provider: any AccountProvider) {
+        guard provider.signIn == .browser else {
+            model.choose(provider)
+            return
         }
+        add(with: provider)
     }
 
-    /// The address goes to the owner's own server after all.
-    private func lookUpOwnServer() {
-        run { await discoverOwnServer() }
-    }
-
-    private func discoverOwnServer() async {
-        await model.discover()
-        guard !Task.isCancelled else { return }
-        offersOwnServer = false
-    }
-
-    /// A provider's own button: no address goes with it, since none was claimed.
-    private func add(with signIn: any ProviderSignIn) {
-        run { _ = await addAccount(with: signIn, hint: nil) }
+    /// An offered provider's sign-in in the browser, with the address typed.
+    private func add(with provider: any AccountProvider) {
+        run { await signedIn { () throws(ProviderSignInError) in try await model.signIn(with: provider) } }
     }
 
     /// One step of Continue at a time, kept so leaving the screen cancels it.
@@ -347,24 +345,28 @@ extension AddAccountView {
         }
     }
 
-    /// Whether the sign-in added the account; the screen is closed when it did.
-    private func addAccount(with signIn: any ProviderSignIn, hint: String?) async -> Bool {
-        let added: Account
+    /// A sign-in's end: the flow finishes with the account it gave, a failure is said, and a
+    /// cancelled one (or a lookup that showed the form) leaves the screen as it is.
+    private func signedIn(_ step: () async throws(ProviderSignInError) -> EngineAccount?) async {
+        // The phone's accounts as the sign-in starts: the engine lists a new account as soon as it
+        // has it, which may be before this returns.
+        let held = Set(app.engineAccounts.map(\.id))
+        let added: EngineAccount
         do throws(ProviderSignInError) {
-            added = try await signIn.addAccount(hint: hint)
+            guard let account = try await step() else { return }
+            added = account
         } catch {
             if case let .failed(text) = error { providerFailure = text }
-            return false
+            return
         }
-        // A provider that already has the address only signs it in again.
-        finish(added, signedInAgain: app.accounts.contains { $0.id == added.id })
-        return true
+        guard !Task.isCancelled else { return }
+        // An address already on the phone is only signed in again.
+        finish(added, signedInAgain: held.contains(added.id))
     }
 
     /// The flow's end: the account is on the phone. A new one is told and its mail read; one signed
     /// in again is told for a moment and the screen closes (its notifications stay as they were).
-    private func finish(_ account: Account, signedInAgain: Bool) {
-        app.reloadAccounts()
+    private func finish(_ account: EngineAccount, signedInAgain: Bool) {
         outcome = AddAccountOutcome(account: account, signedInAgain: signedInAgain)
         if signedInAgain {
             closing = Task {
@@ -374,15 +376,14 @@ extension AddAccountView {
             }
             Task { await app.refresh() }
         } else {
-            Task { await app.accountAdded(account) }
+            Task { await app.setup.accountAdded(account) }
         }
     }
 
     /// "Add another account": the form starts over.
     private func addAnother() {
         lookup?.cancel()
-        model = Self.newModel(app)
-        offersOwnServer = false
+        model = AddAccountModel(app: app)
         showsServers = false
         outcome = nil
     }

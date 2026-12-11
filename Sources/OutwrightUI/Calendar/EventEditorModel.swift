@@ -3,110 +3,125 @@
 
 import Foundation
 import Observation
-import OutwrightMIME
-import OutwrightModel
-import OutwrightStore
-import OutwrightSync
-
-/// A request to open the event editor: a new event (on a day), or an event as one occurrence or the
-/// whole series.
-struct EventEditorRequest: Identifiable, Equatable {
-    let id = UUID()
-    var editing: EventRequest?
-    /// A new all-day or timed event on this day, at the default time.
-    var day: Date?
-    /// A new event at this time (a slot tapped in the hour grid).
-    var start: Date?
-    var scope: EditScope = .event
-}
+import OutwrightClient
 
 enum EventEditError: Error, Equatable {
     /// No calendar to put the event in.
     case noCalendar
     case endBeforeStart
-    /// The store refused.
+    /// The engine refused.
     case store
 }
 
+/// What the editor edits: the event's own fields, its times as the kind of time they are (an all-day
+/// event's end the day after its last), its reminder and how it shows.
+struct EventForm: Equatable {
+    var title = ""
+    var place = ""
+    var notes = ""
+    var start: EventTime
+    var end: EventTime
+    var reminder: Int?
+    var showAs: ShowAs = .busy
+    var isPrivate = false
+}
+
 /// The editor of one event: a new one (in the chosen calendar), one occurrence of a series, or the
-/// series. Times are edited as the occurrence opened shows them; the store applies what a change of
-/// the series' times means for its exceptions.
+/// series. It opens with what the engine gives for the occurrence or the series (`calendar.edit`),
+/// and the engine applies what a change of the series' times means for its exceptions.
 @Observable @MainActor
 final class EventEditorModel {
-    var details: EventDetails
-    var rule: RecurrenceRule?
-    var calendar: CalendarID?
+    var details: EventForm
+    var rule: RecurrenceRule? {
+        didSet { keepsUnreadRule = false }
+    }
+    var calendar: String?
     /// The people invited, other than the organiser.
     var people: [Address]
+    /// The extra address a new meeting is organised from; empty for the account's own.
+    var organizer = ""
     /// Where a new event can go: the calendars that can be written to, by account.
-    private(set) var writableCalendars: [(account: Account, calendars: [CalendarInfo])] = []
+    var writableCalendars: [(account: ComposeAccount, calendars: [CalendarRow])] = []
     let editing: EventRequest?
     /// What `editing` opened: one occurrence, or the event (the whole series).
-    let scope: EditScope
-    private var zoneStorage: TimeZone
+    let scope: EventScope
+    /// The event and its calendars have been read.
+    var loaded = false
+    /// An address being typed among the people, not yet taken.
+    var typing = ""
+    /// The engine could not give the event to edit, or the calendars a new one can go in.
+    var loadFailed = false
+    /// The save running on the engine, and what it saves: the same Save again joins it, another
+    /// (another scope, a changed form) runs after it.
+    @ObservationIgnored var saving: Task<Result<String, EventEditError>, Never>?
+    @ObservationIgnored var savingWhat: EventSave?
+    /// A new event's save the engine did not answer: it may have made the event, so it is never
+    /// saved as new again.
+    @ObservationIgnored var madeUnconfirmed = false
+    /// A save is running.
+    var isSaving = false
+    /// The calendar can't hold the repeat to save (a Microsoft 365 calendar's patterns), as the
+    /// engine last said.
+    private(set) var isOverLimits = false
+    var zoneStorage: TimeZone
 
+    /// The start the owner chose, while a weekly repeat has moved it to the repeat's first day.
+    @ObservationIgnored var ruleAnchor: Date?
+    @ObservationIgnored var movingForRule = false
     @ObservationIgnored let app: AppModel
     @ObservationIgnored let phone: Calendar
-    @ObservationIgnored let series: EventSeries?
-    @ObservationIgnored let eventID: EventID?
+    /// The event's id; nil for a new one.
+    @ObservationIgnored var eventID: String?
+    /// The series repeats and has changed or removed occurrences, which a change of its times or rule
+    /// drops.
+    @ObservationIgnored var hasExceptions = false
     /// The details as the editor opened, to tell what the owner changed.
-    @ObservationIgnored let opened: EventDetails
-    @ObservationIgnored let openedRule: RecurrenceRule?
+    @ObservationIgnored var opened: EventForm
+    @ObservationIgnored var openedPeople: [String] = []
+    /// The guests as the editor opened them, to take off by address.
+    @ObservationIgnored var openedGuests: [OutwrightClient.MailAddress] = []
+    /// How many guests there are beyond those the editor lists (the engine lists 100): kept as they
+    /// are whatever the people listed become.
+    public internal(set) var morePeople = 0
+    @ObservationIgnored var openedRule: RecurrenceRule?
+    /// The rule's text as the engine gave it, saved back as it came while the rule could not be read.
+    @ObservationIgnored var openedRuleText: String?
+    /// The series' rule could not be read (`openedRuleText` holds it) and no repeat was chosen since:
+    /// it is saved back as it came, never taken away unasked.
+    @ObservationIgnored var keepsUnreadRule = false
     /// The hours of a timed event while All day is on, to come back to.
-    @ObservationIgnored private var timedHours: (start: EventTime, end: EventTime)?
+    @ObservationIgnored var timedHours: (start: EventTime, end: EventTime)?
     @ObservationIgnored private var zoneChosen = false
-    @ObservationIgnored private lazy var known: [Address] = PeopleIndex.known(app.store, accounts: app.accounts)
+    /// The people the owner knows, for the suggestions.
+    @ObservationIgnored var known: [OutwrightClient.MailAddress] = []
 
     static let defaultReminder = 15
     /// A new event's length, as Outlook gives it.
     static let defaultMinutes = 30
 
     init(
-        app: AppModel, editing: EventRequest?, day: Date?, start: Date? = nil, scope: EditScope = .event,
+        app: AppModel, editing: EventRequest?, day: Date?, start: Date? = nil, scope: EventScope = .event,
         calendar phone: Calendar = .autoupdatingCurrent, now: () -> Date = Date.init
     ) {
         self.app = app
         self.editing = editing
         self.scope = scope
         self.phone = phone
-        let event = editing.flatMap { try? app.store.event($0.event, occurrence: $0.occurrence) }
-        let series = event.flatMap { try? app.store.series($0.id) }
-        self.series = series
-        eventID = event?.id
-        let loaded = event.map { Self.loaded($0, series: series, scope: scope, phone: phone) }
-            ?? Self.fresh(day: day, start: start, now: now(), phone: phone)
-        opened = loaded
-        details = loaded
-        rule = series?.rule
-        openedRule = series?.rule
-        people = loaded.attendees.filter { !Self.same($0.email, loaded.organizer) }
-            .map { Address(name: $0.name.isEmpty ? nil : $0.name, email: $0.email) }
-        zoneStorage = Self.zone(of: loaded.start) ?? phone.timeZone
-        calendar = event?.calendarID
-        let chosen = CalendarColors.chosen(.standard)
-        writableCalendars = app.writableAccounts.compactMap { account in
-            let calendars = ((try? app.store.calendars(account.id)) ?? []).filter { !$0.isReadOnly }
-                .map { CalendarColors.applied($0, chosen) }
-            return calendars.isEmpty ? nil : (account: account, calendars: calendars)
-        }
-        if calendar == nil {
-            let all = writableCalendars.flatMap(\.calendars)
-            let preferred = (try? app.store.defaultCalendar())?.id
-            // The account in view's own calendar: the default one when it is the account's, else its first.
-            let inView = writableCalendars.first { $0.account.id == app.accountInView?.id }?.calendars ?? []
-            calendar = inView.first { $0.id == preferred }?.id ?? inView.first?.id
-                ?? all.first { $0.id == preferred }?.id ?? all.first?.id
-        }
+        let fresh = Self.fresh(day: day, start: start, now: now(), phone: phone)
+        opened = fresh
+        details = fresh
+        people = []
+        zoneStorage = phone.timeZone
     }
 
     /// A new event: at the time given, or at the next half hour on the day (today when none), half an
     /// hour long, in the phone's zone.
-    private static func fresh(day: Date?, start given: Date?, now: Date, phone: Calendar) -> EventDetails {
+    private static func fresh(day: Date?, start given: Date?, now: Date, phone: Calendar) -> EventForm {
         let start = given ?? nextHalfHour(day: day, now: now, phone: phone)
         let zone = phone.timeZone
         let end = start.addingTimeInterval(Double(defaultMinutes) * 60)
-        return EventDetails(
-            title: "", start: .zoned(EditorTimes.clock(start, in: zone), zone: zone.identifier),
+        return EventForm(
+            start: .zoned(EditorTimes.clock(start, in: zone), zone: zone.identifier),
             end: .zoned(EditorTimes.clock(end, in: zone), zone: zone.identifier),
             reminder: defaultReminder)
     }
@@ -123,45 +138,7 @@ final class EventEditorModel {
         return phone.date(bySettingHour: slot / 60, minute: slot % 60, second: 0, of: base) ?? base
     }
 
-    /// What the editor shows of a stored event: the series' own fields when the whole series is edited
-    /// (an occurrence's change is not the series'), and always the times of the occurrence opened.
-    private static func loaded(
-        _ event: CalendarEvent, series: EventSeries?, scope: EditScope, phone: Calendar
-    ) -> EventDetails {
-        let occurrence = event.occurrence
-        var details = occurrence.details
-        if scope == .event, event.isSeries, let base = series?.base { details = base }
-        guard event.isSeries, let time = occurrence.recurrenceID else { return details }
-        if let override = series?.overrides.first(where: { $0.recurrenceID == time }) {
-            details.start = override.details.start
-            details.end = override.details.end
-        } else if let series, let range = Recurrence.range(holding: time, in: series, phoneZone: phone.timeZone) {
-            // Inside a range the occurrence has the range's shift and length, in wall time like the range.
-            if let shift = EditorTimes.distance(from: range.recurrenceID, to: range.details.start),
-                let length = EditorTimes.distance(from: range.details.start, to: range.details.end),
-                let start = EditorTimes.moved(time, by: shift, like: range.details.start),
-                let end = EditorTimes.moved(start, by: length, like: range.details.end) {
-                details.start = start
-                details.end = end
-            } else {
-                details.start = EditorTimes.make(like: range.details.start, at: occurrence.start, phone: phone)
-                details.end = EditorTimes.make(like: range.details.end, at: occurrence.end, phone: phone)
-            }
-        } else {
-            details.start = time
-            // The base's end moved by the wall time from its start to this occurrence's, in its own
-            // kind of time: right also for a zone only the object's VTIMEZONE defines.
-            if let base = series?.base, let delta = EditorTimes.distance(from: base.start, to: time),
-                let end = EditorTimes.moved(base.end, by: delta, like: base.end) {
-                details.end = end
-            } else {
-                details.end = EditorTimes.make(like: occurrence.details.end, at: occurrence.end, phone: phone)
-            }
-        }
-        return details
-    }
-
-    private static func zone(of time: EventTime) -> TimeZone? {
+    static func zone(of time: EventTime) -> TimeZone? {
         guard case let .zoned(_, tzid) = time else { return nil }
         return EditorTimes.zoneNamed(tzid)
     }
@@ -177,41 +154,63 @@ extension EventEditorModel {
     // MARK: What the sheet shows
 
     /// The calendar and its account, for showing where the event goes.
-    var chosen: (account: Account, calendar: CalendarInfo)? {
+    var chosen: (account: ComposeAccount, calendar: CalendarRow)? {
         for group in writableCalendars {
             if let found = group.calendars.first(where: { $0.id == calendar }) { return (group.account, found) }
         }
         return nil
     }
 
-    var isNew: Bool { eventID == nil }
+    var isNew: Bool { editing == nil }
+
+    /// The extra addresses of the chosen calendar's account a new meeting in it can be organised
+    /// from, as the engine says (none where its server sends only from the account's own).
+    var organizers: [String] { chosen?.calendar.organizers ?? [] }
+
+    /// A new meeting with guests whose account has extra addresses offers the choice of organiser.
+    var offersOrganizer: Bool { isNew && !people.isEmpty && !organizers.isEmpty }
+
+    /// The extra address the meeting goes out from, when still one of the chosen account's.
+    var chosenOrganizer: String? {
+        guard offersOrganizer, !organizer.isEmpty else { return nil }
+        return organizers.first { $0.caseInsensitiveCompare(organizer) == .orderedSame }
+    }
 
     /// Something has been typed, chosen or removed since the editor opened.
     var hasChanges: Bool {
-        let invited = opened.attendees.filter { !Self.same($0.email, opened.organizer) }.map { $0.email.lowercased() }
-        return details != opened || rule != openedRule || people.map { $0.email.lowercased() } != invited
+        details != opened || rule != openedRule || people.map { $0.email.lowercased() } != openedPeople
+            || !typing.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     /// A repeating event edited as a whole: the repeat row is shown.
     var editsRule: Bool { scope == .event }
 
-    var canSave: Bool { calendar != nil && !endsBeforeStart && !isOverLimits }
+    var canSave: Bool { calendar != nil && !endsBeforeStart && !isOverLimits && !isSaving }
 
-    /// The calendar comes over Graph and Graph's patterns can't hold the repeat to save.
-    var isOverLimits: Bool {
-        guard scope == .event, let rule = savedRule, let calendar,
-            let owner = writableCalendars.first(where: { $0.calendars.contains { $0.id == calendar } })?.account,
-            owner.calendarVia == .graph
-        else { return false }
-        return !GraphEventMapping.canHold(rule, start: details.start)
+    /// What the engine is asked whether the calendar holds: the calendar, the rule and its start.
+    var ruleCheck: String {
+        guard scope == .event, let rule = savedRule, let calendar else { return "" }
+        return calendar + "|" + (rule.json ?? "") + "|" + EventEditorModel.editTime(details.start).text
+    }
+
+    /// Asks the engine whether the calendar can hold the repeat to save (a Microsoft 365 calendar
+    /// holds only what Graph's patterns say).
+    func checkRule() async {
+        guard scope == .event, let rule = savedRule, let calendar else {
+            isOverLimits = false
+            return
+        }
+        let start = Self.editTime(details.start)
+        let holds = await app.onEngine { client throws(ClientError) in
+            try await client.ruleHolds(calendar: calendar, rule: rule, start: start)
+        }
+        isOverLimits = holds == false
     }
 
     /// Saving changes the times or the rule of a series that has exceptions, which the change drops:
     /// the editor warns first.
     var dropsOverrides: Bool {
-        guard scope == .event, let series, series.rule != nil || !series.rdates.isEmpty,
-            !series.overrides.isEmpty || !series.exdates.isEmpty
-        else { return false }
+        guard scope == .event, hasExceptions else { return false }
         return details.start != opened.start || details.end != opened.end || savedRule != openedRule
     }
 
@@ -238,6 +237,7 @@ extension EventEditorModel {
             } else {
                 rule = newValue.rule
             }
+            startOnRuleDay()
         }
     }
 
@@ -249,8 +249,9 @@ extension EventEditorModel {
         guard !wanted.isEmpty else { return [] }
         let taken = Set(people.map { $0.email.lowercased() })
         return known.filter { person in
-            !taken.contains(person.email.lowercased()) && PeopleIndex.matches(person, wanted)
-        }.prefix(8).map { $0 }
+            !taken.contains(person.email.lowercased())
+                && PeopleIndex.matches(name: person.name, email: person.email, wanted)
+        }.prefix(8).map { Address(name: $0.name, email: $0.email) }
     }
 }
 
@@ -296,15 +297,6 @@ extension EventEditorModel {
         }
     }
 
-    private func makeAllDay() {
-        let first = phone.startOfDay(for: start)
-        var last = phone.startOfDay(for: end)
-        if last <= first || end > last { last = phone.date(byAdding: .day, value: 1, to: last) ?? last }
-        timedHours = (details.start, details.end)
-        details.start = EditorTimes.make(like: .date(year: 1, month: 1, day: 1), at: first, phone: phone)
-        details.end = EditorTimes.make(like: .date(year: 1, month: 1, day: 1), at: max(last, first), phone: phone)
-    }
-
     /// Back to hours: the ones it had on its first day, else 9 to 10.
     private func makeTimed() {
         let day = EditorTimes.wall(details.start)
@@ -331,6 +323,7 @@ extension EventEditorModel {
             let length = end.timeIntervalSince(start)
             let days = phone.dateComponents([.day], from: start, to: end).day ?? 0
             let pattern = editsRule && repeatChoice == .custom ? customRepeat : nil
+            if !movingForRule { ruleAnchor = nil }
             details.start = time(newValue)
             if let pattern { rule = pattern.rule(startTime: details.start, start: newValue, phone: phone) }
             if isAllDay {
@@ -369,7 +362,7 @@ extension EventEditorModel {
     }
 
     func instant(_ time: EventTime) -> Date {
-        time.instant(in: phone.timeZone, zones: series?.zones ?? [:]) ?? Date(timeIntervalSince1970: 0)
+        time.instant(in: phone.timeZone) ?? Date(timeIntervalSince1970: 0)
     }
 
     /// A picked date as the kind of time the event has: a day when all day; else the hours in the zone,
@@ -388,8 +381,6 @@ extension EventEditorModel {
 extension Date {
     /// The instant of a wall time in a zone.
     fileprivate static func zonedStart(_ wall: DateComponents, _ zone: TimeZone) -> Date {
-        var calendar = EditorTimes.utc
-        calendar.timeZone = zone
-        return calendar.date(from: wall) ?? Date(timeIntervalSince1970: 0)
+        ProlepticClock.instant(wall, in: zone) ?? Date(timeIntervalSince1970: 0)
     }
 }

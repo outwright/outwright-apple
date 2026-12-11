@@ -7,10 +7,15 @@ to your mail server. It follows a familiar Outlook-style workflow, without sendi
 through anyone else's servers.
 Website: [outwright.app](https://outwright.app).
 
-**Alpha.** To join, sign up on [outwright.app](https://outwright.app/#join) and install it
+**Alpha.** To join, sign up on [outwright.app](https://outwright.app/ios#join) and install it
 straight away with TestFlight. It is an alpha: expect rough edges, and keep another way to
 reach your mail while you try it. What each release brings is in
-[RELEASE_NOTES.md](RELEASE_NOTES.md).
+[RELEASE_NOTES_IOS.md](RELEASE_NOTES_IOS.md) for iPhone and iPad and
+[RELEASE_NOTES_MAC.md](RELEASE_NOTES_MAC.md) for the Mac.
+
+**On the Mac** (macOS 26 or later), Outwright installs with Homebrew,
+`brew install outwright/tap/outwright`, or from the installer (a `.pkg`) on this repository's
+[releases](../../releases).
 
 ## What works in the alpha
 
@@ -19,8 +24,11 @@ reach your mail while you try it. What each release brings is in
 - **Microsoft 365 and Outlook.com:** mail, calendar and contacts, the app talking to Microsoft
   directly, without passing through our servers. In the TestFlight and App Store app only, for
   now; a build of your own does not have it yet.
-- **Mail:** [IMAP and SMTP](STANDARDS.md#mail-imap): read, write, search, folders, and older
-  mail fetched as you scroll.
+- **Gmail and Google Workspace:** mail, calendar and contacts with an app password you make at
+  Google, the app talking to Google directly. Gmail's labels are folders, and All Mail is the
+  archive.
+- **Mail:** [JMAP](STANDARDS.md#mail-jmap) or [IMAP](STANDARDS.md#mail-imap), and SMTP to send: read, write, search, folders, and older mail fetched as you scroll. A server that offers JMAP is used over JMAP by itself; Use JMAP in the account's server settings keeps it on IMAP. Mail in Inbox, Sent and Archive is downloaded ahead, as far back as you keep mail, so it opens at once.
+- **What the app is doing:** a ring on an account's icon while Outwright syncs, downloads ahead, searches the server or sends your changes. Tap the icon of the account you are in, or click the ring on the Mac, for the details and when the account was last checked.
 - **Calendar:** [CalDAV](STANDARDS.md#calendars): agenda, day, three-day and month views;
   events created, edited and deleted on your server. You can also subscribe to a published
   calendar (an ICS link, `webcal:` too), shown beside your own.
@@ -31,10 +39,12 @@ reach your mail while you try it. What each release brings is in
   and suggestions as you write.
 - **Encrypted mail:** OpenPGP, signed and encrypted, with Proton Mail users and anyone else
   with a key. In the TestFlight and App Store app only (see below).
-- **New mail:** notifications, if you turn them on: [as mail arrives](STANDARDS.md#push) on
-  Stalwart, on Dovecot with [our script](https://outwright.app/push/dovecot), on Microsoft
-  accounts, and on any other IMAP server through [a small program of your own](https://outwright.app/push/worker);
-  otherwise when iOS lets the app check, which can be late.
+- **New mail:** notifications, if you turn them on: [as mail arrives](STANDARDS.md#push) on Stalwart, on Dovecot with [our script](https://outwright.app/push/dovecot), on Microsoft accounts, and on any other IMAP server through [a small program of your own](https://outwright.app/push/worker); otherwise when iOS lets the app check, which can be late. While the app is open, and on the Mac whenever it runs, new mail shows as it arrives: over JMAP where the server offers it, by IDLE on others.
+
+The TestFlight and App Store app offers optional usage statistics: account/service types and available
+software versions, screen and action counts, and app/build/iOS versions. Nothing is sent before you
+agree, and Settings lets you change your choice. No addresses, hostnames, content or identifiers are
+sent. Open-source builds have no reporting module. See the [privacy policy](https://outwright.app/privacy).
 
 ## Why Outwright exists
 
@@ -69,21 +79,18 @@ sync with each server.
 
 ## Coming next
 
-Gmail, with the app talking to Google directly.
+Gmail with Google sign-in, so no app password is needed.
 
 ## Servers
 
 Supported today:
 
-- **[Stalwart](https://stalw.art) 1.1.** It has every protocol Outwright uses in one server and
-  sends Web Push, which is how new-mail notifications reach the phone.
+- **[Stalwart](https://stalw.art) 1.1.** It has every protocol Outwright uses in one server, mail over JMAP among them, and sends Web Push, which is how new-mail notifications reach the phone.
 - **[Dovecot](https://www.dovecot.org) 2.4, with Postfix 3.10 and Radicale 3.5,** as Debian 13
   ships them. Radicale does not send invitations itself, so Outwright mails them to your guests.
   Instant new-mail notifications need [our push script](https://outwright.app/push/dovecot). For addresses with letters such as å before
   the `@`, Dovecot needs `mail_utf8_extensions = yes`; without it Postfix bounces them.
-- **Any other IMAP server that follows the standards,** which is what most internet providers
-  and mail hosts run. IDLE, MOVE, CONDSTORE and SPECIAL-USE are used where the server has them,
-  and not needed where it does not.
+- **Any other IMAP server that follows the standards,** which is what most internet providers and mail hosts run. Mail goes over JMAP where that server also offers it at its own address (`/.well-known/jmap` on the IMAP server's name); over IMAP, IDLE, NOTIFY, MOVE, CONDSTORE, QRESYNC, SPECIAL-USE, COMPRESS, ESEARCH and BINARY are used where the server has them, and not needed where it does not.
 
 Every build is tested against Stalwart and Dovecot before it goes out; [TESTING.md](TESTING.md)
 says how.
@@ -109,7 +116,7 @@ through a server that offers SMTPUTF8 (RFC 6531); with another, the message is n
 says why. Such letters in the domain always work.
 
 If you try another server, tell us how it goes in an
-[issue](https://github.com/outwright/outwright-ios/issues).
+[issue](../../issues).
 
 ## Private by design
 
@@ -139,29 +146,31 @@ where it is free; a build of your own does not have it.
 
 ## Building
 
-You need a Mac with Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and
-[SwiftLint](https://github.com/realm/SwiftLint). Everything runs through `make`:
+You need a Mac with Xcode, [Go](https://go.dev), [XcodeGen](https://github.com/yonaskolb/XcodeGen)
+and [SwiftLint](https://github.com/realm/SwiftLint); `make` installs gomobile with Go when it is
+missing. Everything runs through `make`:
 
-- `make build`: the Swift package, and the iOS app for the simulator; it also writes
-  `App/Outwright.xcodeproj` to open in Xcode (run it after every pull).
-- `make test`: `make build`, then every unit test and SwiftLint; run it before you open a pull
-  request.
+- `make build`: the engine, bound for iOS with gomobile from
+  [outwright-engine](https://github.com/outwright/outwright-engine) at the version
+  `EngineBind/go.mod` pins (Go fetches it), the Swift package, the iOS app for the simulator and the Mac app;
+  it also writes `App/Outwright.xcodeproj` to open in Xcode (run it after every pull).
+- `make test`: every unit test, SwiftLint and the engine's tests, with nothing built that a test
+  does not need; run it before you open a pull request. `make ci` runs `make build`, `make test`
+  and the unit tests built optimized.
 
 ## Contributing
 
-Issues are welcome. Until the beta is done we are very restrictive with pull requests: open an
-issue first and ask before you start on a change. Read [AGENTS.md](AGENTS.md) first: it holds the rules
-every change follows, for people and coding agents alike. [TESTING.md](TESTING.md) says how
-changes are tested, and [ATTRIBUTION.md](ATTRIBUTION.md) lists where every asset comes from.
+Issues are welcome. Until the beta is done we are very restrictive with pull requests: open an issue first and ask before you start on a change. [TESTING.md](TESTING.md) says how changes are tested.
 
 Outwright is developed in a private repository and published here. A pull request is not
 merged on GitHub: the maintainer brings it home, runs the integration tests on it, and lands it
 with you as the commit's author. It appears here with the next release, and the pull request is
 closed with a link to its commit.
 
-By opening a pull request you license your contribution under the same terms as the project
-(MIT OR Apache-2.0). There is no contributor agreement to sign and no sign-off line to add.
+By opening a pull request you license your contribution under the same terms as the project (MIT OR Apache-2.0). There is no contributor agreement to sign and no sign-off line to add. A pull request that changes an icon is refused, since Agiletto AB owns all icons; open an issue if a change is needed.
 
 ## Licence
 
 Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+The Outwright icon is not covered by that licence: it is copyright Agiletto AB, free to use in a build you make for yourself and not to be redistributed, as [LICENSES/LicenseRef-outwright-icons.txt](LICENSES/LicenseRef-outwright-icons.txt) says.

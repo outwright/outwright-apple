@@ -2,288 +2,311 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
-import OutwrightPush
-import OutwrightStore
-import OutwrightSync
+import OutwrightClient
+import OutwrightClientFakes
 import Synchronization
 import Testing
 
 @testable import OutwrightUI
 
-private final class Counter: Sendable {
+/// Counts calls, from any thread.
+final class Counter: Sendable {
     private let value = Mutex(0)
     var count: Int { value.withLock { $0 } }
     func add() { value.withLock { $0 += 1 } }
 }
 
+/// The Notifications switch over the engine: push (`push.*`) where the engine offers it, the
+/// `notifications.<account>` setting for the switch itself.
+@MainActor struct NotificationsWorld {
+    let world: MailWorld
+    let anna: String
+
+    var app: AppModel { world.app }
+    var mail: FakeMailEngine { world.mail }
+
+    /// `push`: the phone can push (a relay); `offered`: the engine offers push, and for Anna;
+    /// `allowed`: the owner lets Outwright notify. Registering for remote notifications has APNs
+    /// hand over a token at once.
+    static func make(
+        push: Bool = true, offered: Bool = true, allowed: Bool = true,
+        _ change: @escaping @Sendable (inout FakeAccounts, String) -> Void = { _, _ in }
+    ) async throws -> NotificationsWorld {
+        var anna = ""
+        let registered = Counter()
+        let world = try await MailWorld.make(prepare: { app in
+            app.push.notifyPermission = { allowed }
+            if push {
+                app.push.support = PushSupport(
+                    askPermission: { allowed },
+                    registerForRemote: { [weak app] in
+                        registered.add()
+                        Task { await app?.push.pushTokenArrived(Data([1, 2, 3])) }
+                    })
+            }
+        }) { mail in
+            anna = await mail.addAccount("anna@example.org")
+            let id = anna
+            await mail.changeAccounts { accounts in
+                accounts.pushOffered = offered
+                change(&accounts, id)
+            }
+        }
+        return NotificationsWorld(world: world, anna: anna)
+    }
+
+    func model(pushIncluded: Bool? = nil) throws -> NotificationsToggleModel {
+        let account = try #require(app.engineAccounts.first { $0.id == anna })
+        return NotificationsToggleModel(account: account, app: app, pushIncluded: pushIncluded)
+    }
+
+    /// The switch as the engine keeps it.
+    func switched() async -> Bool? {
+        await mail.accountsFake.settings["notifications.\(anna)"]?.bool
+    }
+
+    func pushOn() async -> Bool {
+        await mail.accountsFake.push[anna]?.enabled ?? false
+    }
+}
+
 @MainActor @Suite struct NotificationsToggleTests {
-    @Test func switchStartsOffWithoutPush() async {
-        let model = NotificationsToggleModel(account: account(), support: nil, local: FakeLocal())
+    /// Where there is no push to ask through (the Mac), accounts whose switch is already on when the
+    /// app starts (set up by the command line, or before this app) have the owner asked to let
+    /// Outwright notify; without it every notice is dropped.
+    @Test func startingWithAnAccountsNotificationsOnAsksToNotify() async throws {
+        #expect(try await Self.asksAtStart(switchedOn: true) == 1)
+    }
+
+    /// With every switch off there is nothing to notify of, and nothing is asked.
+    @Test func startingWithNotificationsOffAsksNothing() async throws {
+        #expect(try await Self.asksAtStart(switchedOn: false) == 0)
+    }
+
+    /// A build that asks at the switch only (the phone's) asks nothing as it starts, so no prompt
+    /// comes up at launch.
+    @Test func aBuildThatAsksAtTheSwitchAsksNothingAtStart() async throws {
+        #expect(try await Self.asksAtStart(switchedOn: true, buildAsks: false) == 0)
+    }
+
+    /// The engine answering again (a reconnect, a resume) asks no more: once a run.
+    @Test func theAskIsMadeOnceARun() async throws {
+        #expect(try await Self.asksAtStart(switchedOn: true, starts: 3) == 1)
+    }
+
+    /// How often an app without push asks to notify as it starts on Anna's account, her switch on or off.
+    static func asksAtStart(switchedOn: Bool, buildAsks: Bool = true, starts: Int = 1) async throws -> Int {
+        let asked = Counter()
+        let world = try await MailWorld.make(prepare: { app in
+            app.push.notifyAtStart.enabled = buildAsks
+            app.push.notifyPermission = {
+                asked.add()
+                return true
+            }
+        }) { mail in
+            let anna = await mail.addAccount("anna@example.org")
+            await mail.changeAccounts { $0.settings["notifications.\(anna)"] = .bool(switchedOn) }
+        }
+        await world.app.push.notifyAtStart.task?.value
+        for _ in 1..<starts {
+            await world.app.engineAnswered()
+            await world.app.push.notifyAtStart.task?.value
+        }
+        return asked.count
+    }
+
+    @Test func switchStartsOffWithoutPush() async throws {
+        let world = try await NotificationsWorld.make(push: false)
+        let model = try world.model()
         await model.load()
         #expect(!model.isOn)
     }
 
-    @Test func onWithoutPushTurnsLocalOn() async {
-        let local = FakeLocal()
-        let anna = account()
-        let model = NotificationsToggleModel(account: anna, support: nil, local: local)
+    @Test func onWithoutPushTurnsLocalOn() async throws {
+        let world = try await NotificationsWorld.make(push: false)
+        let model = try world.model()
         await model.load()
         await model.set(true)
         #expect(model.isOn)
         #expect(model.isLocal)
-        #expect(await local.isOn(anna.id))
+        #expect(await world.switched() == true)
+        #expect(await world.world.commands("push.enable").isEmpty)
     }
 
-    @Test func onWithPushPrefersPush() async {
-        let switcher = FakeSwitch()
-        let local = FakeLocal()
-        let anna = account()
-        let support = PushSupport(
-            switcher: switcher, offersPush: { _ in true }, askPermission: { true }, registerForRemote: {})
-        let model = NotificationsToggleModel(account: anna, support: support, local: local)
+    /// The Notifications switch on an account push offers turns push on through `push.enable`,
+    /// after the engine was given the APNs token; off turns it off through `push.disable`.
+    @Test func testPushEnable() async throws {
+        let world = try await NotificationsWorld.make()
+        let model = try world.model()
         await model.load()
-        await model.set(true)
-        #expect(switcher.enabled == [anna.id])
-        #expect(await !local.isOn(anna.id))
-        #expect(!model.isLocal)
-    }
-
-    @Test func onWithoutPushIncludedUsesLocalEvenWherePushIsOffered() async {
-        let switcher = FakeSwitch()
-        let local = FakeLocal()
-        let anna = account()
-        let support = PushSupport(
-            switcher: switcher, offersPush: { _ in true }, askPermission: { true }, registerForRemote: {})
-        let model = NotificationsToggleModel(account: anna, support: support, local: local, pushIncluded: false)
-        await model.load()
+        #expect(!model.isOn)
         await model.set(true)
         #expect(model.isOn)
-        #expect(model.isLocal)
-        #expect(switcher.enabled.isEmpty)
+        #expect(!model.isLocal)
+        #expect(model.message == nil)
+        let order = await world.world.engine.commands.map(\.command).filter { $0.hasPrefix("push.") && $0 != "push.status" }
+        #expect(order == ["push.token", "push.enable"])
+        #expect(await world.world.commands("push.enable").first?.params["account"] == world.anna)
+        #expect(await world.pushOn())
+        #expect(await world.switched() == true)
+        await model.set(false)
+        #expect(!model.isOn)
+        #expect(await !world.pushOn())
+        #expect(await world.switched() == false)
     }
 
-    @Test func onWithPushIncludedPrefersPush() async {
-        let switcher = FakeSwitch()
-        let anna = account()
-        let support = PushSupport(
-            switcher: switcher, offersPush: { _ in true }, askPermission: { true }, registerForRemote: {})
-        let model = NotificationsToggleModel(account: anna, support: support, local: FakeLocal(), pushIncluded: true)
+    @Test func onWithoutPushIncludedUsesLocalEvenWherePushIsOffered() async throws {
+        let world = try await NotificationsWorld.make()
+        let model = try world.model(pushIncluded: false)
         await model.load()
         await model.set(true)
-        #expect(switcher.enabled == [anna.id])
-        #expect(!model.isLocal)
+        await model.load()
+        #expect(model.isOn)
+        #expect(await world.world.commands("push.enable").isEmpty)
+        await model.set(false)
+        #expect(!model.isOn)
+        #expect(await world.switched() == false)
     }
 
-    @Test func pushIncludedAgainOffersPushOnTheNextTurnOn() async {
-        let switcher = FakeSwitch()
-        let local = FakeLocal()
-        let anna = account()
-        let support = PushSupport(
-            switcher: switcher, offersPush: { _ in true }, askPermission: { true }, registerForRemote: {})
-        let without = NotificationsToggleModel(account: anna, support: support, local: local, pushIncluded: false)
+    @Test func pushIncludedAgainOffersPushOnTheNextTurnOn() async throws {
+        let world = try await NotificationsWorld.make()
+        let without = try world.model(pushIncluded: false)
+        await without.load()
         await without.set(true)
         await without.set(false)
-        let with = NotificationsToggleModel(account: anna, support: support, local: local, pushIncluded: true)
+        let with = try world.model(pushIncluded: true)
         await with.load()
         await with.set(true)
-        #expect(switcher.enabled == [anna.id])
-        #expect(!with.isLocal)
+        #expect(await world.pushOn())
     }
 
-    @Test func onWithPushButNoJMAPUsesLocal() async {
-        let switcher = FakeSwitch()
-        let local = FakeLocal()
-        let anna = account()
-        let support = PushSupport(
-            switcher: switcher, offersPush: { _ in false }, askPermission: { true }, registerForRemote: {})
-        let model = NotificationsToggleModel(account: anna, support: support, local: local)
+    @Test func anAccountPushIsNotOfferedForUsesLocal() async throws {
+        let world = try await NotificationsWorld.make { accounts, anna in accounts.push[anna] = .init(offered: false) }
+        let model = try world.model()
         await model.load()
         await model.set(true)
-        #expect(switcher.enabled.isEmpty)
-        #expect(await local.isOn(anna.id))
+        #expect(model.isOn)
+        #expect(model.isLocal)
+        #expect(await world.world.commands("push.enable").isEmpty)
     }
 
-    @Test func deniedPermissionLeavesLocalOff() async {
-        let local = FakeLocal(permission: false)
-        let anna = account()
-        let model = NotificationsToggleModel(account: anna, support: nil, local: local)
-        await model.set(true)
-        #expect(!model.isOn)
-        #expect(model.message == .permissionDenied)
-        #expect(await !local.isOn(anna.id))
+    @Test func deniedPermissionLeavesItOff() async throws {
+        for push in [false, true] {
+            let world = try await NotificationsWorld.make(push: push, allowed: false)
+            let model = try world.model()
+            await model.load()
+            await model.set(true)
+            #expect(!model.isOn)
+            #expect(model.message == .permissionDenied)
+            #expect(await world.switched() == nil)
+            #expect(await world.world.commands("push.enable").isEmpty)
+        }
     }
 
-    /// A local failure is the phone's, not a server's.
-    @Test func aLocalFailureSaysNotChanged() async {
-        let model = NotificationsToggleModel(account: account(), support: nil, local: FakeLocal(fails: true))
+    @Test func aRefusedSettingSaysNotChanged() async throws {
+        let world = try await NotificationsWorld.make(push: false) { accounts, anna in
+            accounts.refusedSettings["notifications.\(anna)"] = "declined"
+        }
+        let model = try world.model()
+        await model.load()
         await model.set(true)
         #expect(!model.isOn)
         #expect(model.message == .notChanged)
     }
 
-    @Test func offTurnsLocalOff() async {
-        let local = FakeLocal()
-        let anna = account()
-        try? await local.set(true, for: anna.id)
-        let model = NotificationsToggleModel(account: anna, support: nil, local: local)
-        await model.load()
-        #expect(model.isOn)
-        await model.set(false)
-        #expect(!model.isOn)
-        #expect(await !local.isOn(anna.id))
-    }
-
-    @Test func toggleOnCallsEnable() async {
-        let switcher = FakeSwitch()
-        let registered = Counter()
-        let support = PushSupport(
-            switcher: switcher, offersPush: { _ in true }, askPermission: { true },
-            registerForRemote: { registered.add() })
-        let anna = account()
-        let model = NotificationsToggleModel(account: anna, support: support, local: FakeLocal())
-        await model.load()
-        #expect(!model.isOn)
-        await model.set(true)
-        #expect(model.isOn)
-        #expect(model.message == nil)
-        #expect(switcher.enabled == [anna.id])
-        #expect(registered.count == 1)
-        await model.set(false)
-        #expect(!model.isOn)
-        #expect(await !switcher.isEnabled(anna.id))
-    }
-
-    @Test func enableFailureTurnsToggleBackOffWithMessage() async {
-        let support = PushSupport(
-            switcher: FakeSwitch(failure: .limit), offersPush: { _ in true }, askPermission: { true },
-            registerForRemote: {})
-        let model = NotificationsToggleModel(account: account(), support: support, local: FakeLocal())
-        await model.load()
-        await model.set(true)
-        #expect(!model.isOn)
-        #expect(model.message == .limit)
-
-        let other = NotificationsToggleModel(
-            account: account(),
-            support: PushSupport(
-                switcher: FakeSwitch(failure: .timeout), offersPush: { _ in true }, askPermission: { true },
-                registerForRemote: {}),
-            local: FakeLocal())
-        await other.load()
-        await other.set(true)
-        #expect(!other.isOn)
-        #expect(other.message == .failed)
+    @Test func aRefusedSwitchOnTurnsItBackOffWithItsMessage() async throws {
+        let cases: [(String, NotificationsMessage)] = [
+            ("push_limit", .limit), ("push_refused", .serverRefused), ("push_unsupported", .failed)
+        ]
+        for (code, message) in cases {
+            let world = try await NotificationsWorld.make { accounts, anna in accounts.enableFails[anna] = code }
+            let model = try world.model()
+            await model.load()
+            await model.set(true)
+            #expect(!model.isOn)
+            #expect(model.message == message)
+            #expect(await world.switched() == nil)
+        }
     }
 
     @Test func notSetUpCarriesTheGuide() async throws {
         let guide = try #require(URL(string: "https://example.org/guide"))
-        let support = PushSupport(
-            switcher: FakeSwitch(failure: .notSetUp), offersPush: { _ in true }, askPermission: { true },
-            registerForRemote: {}, setupGuide: { _ in guide })
-        let model = NotificationsToggleModel(account: account(), support: support, local: FakeLocal())
+        let world = try await NotificationsWorld.make { accounts, anna in
+            accounts.enableFails[anna] = "push_not_set_up"
+            accounts.push[anna] = .init(guide: "https://example.org/guide")
+        }
+        let model = try world.model()
         await model.load()
         await model.set(true)
         #expect(!model.isOn)
         #expect(model.message == .notSetUp(guide: guide))
     }
 
-    @Test func droppedPushIsSaid() async {
-        let support = PushSupport(
-            switcher: FakeSwitch(), offersPush: { _ in true }, askPermission: { true }, registerForRemote: {},
-            dropped: { _ in true })
-        let model = NotificationsToggleModel(account: account(), support: support, local: FakeLocal())
+    @Test func droppedPushIsSaid() async throws {
+        let world = try await NotificationsWorld.make { accounts, anna in
+            accounts.push[anna] = .init(addressDropped: true)
+            accounts.settings["notifications.\(anna)"] = .bool(true)
+        }
+        let model = try world.model()
         await model.load()
         #expect(!model.isOn)
         #expect(model.message == .dropped)
+        #expect(await world.switched() == false)
     }
 
-    @Test func serverRefusedIsItsOwnMessage() async {
-        let support = PushSupport(
-            switcher: FakeSwitch(failure: .serverRefused), offersPush: { _ in true }, askPermission: { true },
-            registerForRemote: {})
-        let model = NotificationsToggleModel(account: account(), support: support, local: FakeLocal())
+    @Test func theSwitchStaysOnWhilePushIsOnEvenWhereNotOfferedNow() async throws {
+        let world = try await NotificationsWorld.make { accounts, anna in
+            accounts.push[anna] = .init(offered: false, enabled: true)
+        }
+        let model = try world.model()
         await model.load()
+        #expect(model.isOn)
+        #expect(!model.isLocal)
+    }
+
+    /// Switching push off waits for the servers: meanwhile the switch is off and says it is working
+    /// (the spinner beside it), and it is ready again once they have answered.
+    @Test func switchingOffSaysItIsWorkingUntilTheServersAnswer() async throws {
+        let world = try await NotificationsWorld.make { accounts, anna in
+            accounts.push[anna] = .init(enabled: true)
+        }
+        await world.mail.hold("push.disable")
+        let model = try world.model()
+        await model.load()
+        #expect(model.isOn && !model.isWorking)
+        let switching = Task { await model.set(false) }
+        try await world.mail.whenHeld("push.disable")
+        #expect(model.isWorking && !model.isOn)
+        await world.mail.release("push.disable")
+        await switching.value
+        #expect(!model.isWorking && !model.isOn)
         await model.set(true)
-        #expect(!model.isOn)
-        #expect(model.message == .serverRefused)
-    }
-
-    @Test func permissionDeniedLeavesToggleOff() async {
-        let switcher = FakeSwitch()
-        let support = PushSupport(
-            switcher: switcher, offersPush: { _ in true }, askPermission: { false }, registerForRemote: {})
-        let model = NotificationsToggleModel(account: account(), support: support, local: FakeLocal())
-        await model.load()
-        await model.set(true)
-        #expect(!model.isOn)
-        #expect(model.message == .permissionDenied)
-        #expect(switcher.enabled.isEmpty)
-    }
-
-    @Test func toggleStaysWhileOnEvenWithoutJMAP() async {
-        let switcher = FakeSwitch()
-        let anna = account()
-        try? await switcher.enable(anna)
-        let support = PushSupport(
-            switcher: switcher, offersPush: { _ in false }, askPermission: { true }, registerForRemote: {})
-        let model = NotificationsToggleModel(account: anna, support: support, local: FakeLocal())
-        await model.load()
         #expect(model.isOn)
     }
 
-    @Test func disableFailureTurnsOffWithMessage() async {
-        let switcher = FakeSwitch(disableFailure: .transport)
-        let anna = account()
-        try? await switcher.enable(anna)
-        let support = PushSupport(
-            switcher: switcher, offersPush: { _ in true }, askPermission: { true }, registerForRemote: {})
-        let model = NotificationsToggleModel(account: anna, support: support, local: FakeLocal())
+    @Test func aRefusedSwitchOffTurnsOffWithMessage() async throws {
+        let world = try await NotificationsWorld.make { accounts, anna in
+            accounts.push[anna] = .init(enabled: true)
+            accounts.disableFails[anna] = "push_refused"
+        }
+        let model = try world.model()
         await model.load()
         await model.set(false)
         #expect(!model.isOn)
         #expect(model.message == .failed)
     }
 
-    @Test func failedCheckIsAskedAgain() async {
-        let asked = Counter()
-        let support = PushSupport(
-            switcher: FakeSwitch(), offersPush: { _ in asked.add(); return false }, askPermission: { true },
-            registerForRemote: {})
-        let anna = account()
-        _ = await support.isAvailable(anna)
-        _ = await support.isAvailable(anna)
-        #expect(asked.count == 2)
-    }
-
-    @Test func availabilityIsAskedOncePerAccount() async {
-        let asked = Counter()
-        let support = PushSupport(
-            switcher: FakeSwitch(), offersPush: { _ in asked.add(); return true }, askPermission: { true },
-            registerForRemote: {})
-        let anna = account()
-        _ = await support.isAvailable(anna)
-        _ = await support.isAvailable(anna)
-        #expect(asked.count == 1)
-    }
-
     @Test func addingAnAccountSwitchesItsNotificationsOn() async throws {
-        let store = try MailStore(path: nil)
-        let app = AppModel(store: store, sync: offlineSync(store: store, secrets: InMemorySecretStore()))
-        let anna = account()
-        try store.save(anna)
-        await app.accountAdded(anna)
-        #expect(try store.notifiesNewMail(anna.id))
+        let world = try await NotificationsWorld.make(push: false)
+        let anna = try #require(world.app.engineAccounts.first)
+        await world.app.setup.accountAdded(anna)
+        #expect(await world.switched() == true)
     }
 
-    @Test func deniedPermissionLeavesThemOff() async throws {
-        let store = try MailStore(path: nil)
-        let app = AppModel(
-            store: store,
-            sync: offlineSync(store: store, secrets: InMemorySecretStore(), reminders: KeptReminders(allowed: false)))
-        let anna = account()
-        try store.save(anna)
-        await app.accountAdded(anna)
-        #expect(try !store.notifiesNewMail(anna.id))
+    @Test func deniedPermissionLeavesANewAccountsOff() async throws {
+        let world = try await NotificationsWorld.make(push: false, allowed: false)
+        let anna = try #require(world.app.engineAccounts.first)
+        await world.app.setup.accountAdded(anna)
+        #expect(await world.switched() == nil)
     }
 }

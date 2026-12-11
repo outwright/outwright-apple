@@ -8,6 +8,11 @@ extension Text {
     init(ui key: LocalizedStringKey) {
         self.init(key, bundle: .module)
     }
+
+    /// Interface text written for the phone, as it names the device it shows on (`DeviceKind`).
+    init(uiNamingDevice phoneText: String) {
+        self.init(LocalizedStringKey(DeviceKind.naming(phoneText)), bundle: .module)
+    }
 }
 
 /// A label whose title comes from this module's String Catalog.

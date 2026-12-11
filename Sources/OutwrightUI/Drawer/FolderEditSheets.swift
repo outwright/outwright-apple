@@ -1,21 +1,21 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import OutwrightModel
+import OutwrightClient
 import SwiftUI
 
 /// A folder sheet the drawer shows: a name to give, or a place to move to.
 enum FolderSheet: Identifiable {
-    /// A new folder under `parent` (nil: at the top) of `account`.
-    case create(parent: Folder?, account: AccountID)
-    case rename(Folder)
-    case move(Folder)
+    /// A new folder under `parent` (nil: at the top) of the engine's `account`.
+    case create(parent: MailFolder?, account: String)
+    case rename(MailFolder)
+    case move(MailFolder)
 
     var id: String {
         switch self {
-        case let .create(parent, account): "create-\(parent?.id.raw ?? 0)-\(account.raw)"
-        case let .rename(folder): "rename-\(folder.id.raw)"
-        case let .move(folder): "move-\(folder.id.raw)"
+        case let .create(parent, account): "create-\(parent?.id ?? "")-\(account)"
+        case let .rename(folder): "rename-\(folder.id)"
+        case let .move(folder): "move-\(folder.id)"
         }
     }
 }
@@ -83,8 +83,8 @@ struct FolderNameSheet: View {
 
 /// Where to move a folder: the top of the account, or under one of its folders.
 struct FolderMoveSheet: View {
-    let destinations: [FolderNode]
-    let choose: (Folder?) async -> String?
+    let destinations: [MailFolderNode]
+    let choose: (MailFolder?) async -> String?
     @Environment(\.dismiss) private var dismiss
     @State private var problem: String?
 
@@ -97,7 +97,7 @@ struct FolderMoveSheet: View {
                 Button {
                     Task { await pick(nil) }
                 } label: {
-                    Label(L10n.string("Top level"), systemImage: Icons.folder(.other))
+                    Label(L10n.string("Top level"), systemImage: Icons.folder(MailFolderKind.other))
                 }
                 .accessibilityIdentifier("folderMove.top")
                 ForEach(destinations) { node in
@@ -120,7 +120,7 @@ struct FolderMoveSheet: View {
         }
     }
 
-    private func pick(_ folder: Folder?) async {
+    private func pick(_ folder: MailFolder?) async {
         problem = await choose(folder)
         if problem == nil {
             dismiss()

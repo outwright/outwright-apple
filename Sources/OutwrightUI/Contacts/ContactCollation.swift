@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightModel
+import OutwrightClient
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -15,7 +15,7 @@ struct ContactCollation {
     /// Every section, in order.
     let titles: [String]
     /// The title of the section a contact stands in.
-    let section: @MainActor (Contact) -> String
+    let section: @MainActor (ContactRow) -> String
 
     static var phone: ContactCollation {
         #if canImport(UIKit)
@@ -24,7 +24,7 @@ struct ContactCollation {
         guard let fallback = titles.last else { return swedish }
         return ContactCollation(titles: titles) { contact in
             let family = contact.details.familyName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let item = CollationName(family.isEmpty ? contact.details.name : family)
+            let item = CollationName(family.isEmpty ? contact.name : family)
             let index = collation.section(for: item, collationStringSelector: #selector(getter: CollationName.text))
             return titles.indices.contains(index) ? titles[index] : fallback
         }
