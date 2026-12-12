@@ -82,6 +82,16 @@ private final class CountingReader: OldSetupReading, @unchecked Sendable {
         #expect(await world.commands("push.renew").isEmpty)
     }
 
+    /// The token's arrival renews push when no renewal finished yet this launch: one asked for before
+    /// it (the app coming to the front first) could set nothing up.
+    @Test func theTokensArrivalRenewsPushWhenNoneFinishedYet() async throws {
+        let world = try await NotificationsWorld.make()
+        await world.app.push.pushTokenArrived(Data([1, 2, 3]))
+        #expect(await world.world.commands("push.renew").count == 1)
+        await world.app.push.pushTokenArrived(Data([1, 2, 3]))
+        #expect(await world.world.commands("push.renew").count == 1)
+    }
+
     @Test func aPhoneModelHandsOverThePushToken() async throws {
         let world = try await MailWorld.make()
         await world.app.push.pushTokenArrived(Data([1, 2, 3]))

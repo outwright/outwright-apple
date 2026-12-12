@@ -52,11 +52,14 @@ private func newApp(_ engine: ScriptedEngine, host: FakeEngineHost = FakeEngineH
     AppModel(client: AppModel.engineClient(engine), host: host)
 }
 
-/// An engine whose `push.renew` answers `deferred`.
-private func renewing(deferred: Bool) -> ScriptedEngine {
-    ScriptedEngine { request, _ in
+/// An engine whose `push.renew` answers `deferred`, and `retryAt` when given.
+private func renewing(deferred: Bool, retryAt: String? = nil) -> ScriptedEngine {
+    var answer: [String: JSONValue] = ["deferred": .bool(deferred)]
+    if let retryAt { answer["retry_at"] = .string(retryAt) }
+    let renewed = answer
+    return ScriptedEngine { request, _ in
         switch request.command {
-        case "push.renew": [ScriptedEngine.result(.object(["deferred": .bool(deferred)]))]
+        case "push.renew": [ScriptedEngine.result(.object(renewed))]
         case "accounts.list": [ScriptedEngine.result(.object(["accounts": .array([])]))]
         default: [ScriptedEngine.result(.object([:]))]
         }
@@ -76,6 +79,17 @@ private func renewing(deferred: Bool) -> ScriptedEngine {
         await finished.startEngine()
         await finished.push.renewPushIfDue(now: now)
         #expect(!finished.push.isPushRenewalDue(now: now.addingTimeInterval(60)))
+    }
+
+    /// A renewal that names when an account waiting after a failure may be tried again is due again
+    /// from then, not twelve hours later.
+    @Test func aRenewalNamingARetryIsDueAgainThen() async throws {
+        let now = Date(timeIntervalSince1970: 1_797_069_600)
+        let app = try newApp(renewing(deferred: false, retryAt: "2026-12-12T10:15:00Z"))
+        await app.startEngine()
+        await app.push.renewPushIfDue(now: now)
+        #expect(!app.push.isPushRenewalDue(now: now.addingTimeInterval(60)))
+        #expect(app.push.isPushRenewalDue(now: now.addingTimeInterval(15 * 60)))
     }
 
     /// The engine is told whether the connection is metered (expensive or constrained) at its

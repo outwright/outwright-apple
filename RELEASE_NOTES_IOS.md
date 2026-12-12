@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-## 0.3.2 (2026-12-12)
+## 0.3.3 (2026-12-12)
 
-This is a second correction release for Alpha-2 of Outwright for iOS and iPadOS. 
+This is a third correction release for Alpha-2 of Outwright for iOS and iPadOS. 
 
-A known fault is a rare crash while the app is in the background. This release adds better logging if that crash happens.
+A known fault is a rare crash while the app is in the background. This release adds better handling of crash reports and correction of possible reasons for that crash to happen.
 
 ### Alpha testing
 
@@ -25,6 +25,11 @@ For more info see https://outwright.app
 The mac app is now available for alpha testing. For more info see https://outwright.app/mac
 
 ### Changes
+
+- Crash reports are sent to support automatically
+- Bug fixes
+
+## 0.3.2 (2026-12-12)
 
 - Crash report improvments
 

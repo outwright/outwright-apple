@@ -41,7 +41,7 @@ public struct PhoneBackground {
         let focusedOnly = defaults.object(forKey: SettingsKeys.focusedInbox) as? Bool ?? true
         let outcome = await BackgroundWork.refresh(
             open: oneShot, until: now().addingTimeInterval(BackgroundRefresh.time), focusedOnly: focusedOnly,
-            renewPush: renew, now: now)
+            renewPush: renew, token: app.push.token, now: now)
         switch outcome {
         case .done(let batches):
             if renew { app.push.pushRenewed(at: now()) }
@@ -60,7 +60,7 @@ public struct PhoneBackground {
             return await app.push.renewPush(now: now())
         }
         await suspendIfInBackground()
-        guard await BackgroundWork.renewPush(open: oneShot) == .renewed else { return false }
+        guard await BackgroundWork.renewPush(open: oneShot, token: app.push.token) == .renewed else { return false }
         app.push.pushRenewed(at: now())
         return true
     }

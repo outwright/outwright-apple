@@ -61,7 +61,7 @@ The open module, `engine/` (published on its own as the open engine):
 | `services/mail`, `services/mail/writing` | mail sync and the queue of pending changes (the outbox among them); writing a message, reply or forward |
 | `services/davsync`, `services/calendar`, `services/contacts`, `services/syncerr` | calendars and contacts over CalDAV, CardDAV or Graph, subscribed calendars, invitations, reminders; their rules; the sync failures both share |
 | `services/setup` | bringing a setup here and taking one elsewhere, part by part, asking the owner each difference |
-| `services/push`, `services/notices` | push: the relay device, a relay subscription per account and the method that makes the server push to it; new mail announced where the engine does it itself (the Mac's daemon) |
+| `services/push`, `services/notices` | push: the relay device, a relay subscription per account and the method that makes the server push to it, kept by itself (a passing failure never switches an account off; an account whose Notifications switch is on gets push set up again; Inbox mail a background refresh brought that came without a push has its account checked, at most hourly); new mail announced where the engine does it itself (the Mac's daemon) |
 | `services/diagnostics` | the journal of typed codes, the engine's work summed per day, account and kind, and their export: codes, counts and times, never text |
 | `store` | SQLite, its schema and migrations |
 | `adapters/…` | one per protocol or service: connections, IMAP, SMTP, MIME, DAV, iCalendar, vCard, Graph, JMAP, OAuth, DNS over HTTPS, the relay, the setup file; and the HTTP client every one of them shares (`adapters/httpx`) |

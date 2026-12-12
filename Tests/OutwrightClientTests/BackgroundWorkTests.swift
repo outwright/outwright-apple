@@ -231,6 +231,58 @@ private let start = Date(timeIntervalSince1970: 1_800_000_000)
         #expect(await scripted.commands.contains { $0.command == "push.renew" } == false)
     }
 
+    /// This launch's device token is the engine's first call, before any account is refreshed (mail
+    /// that came without a push has push made again then) and before push is renewed; without one
+    /// none is handed.
+    @Test func refreshHandsTheTokenBeforeAnythingElse() async {
+        let scripted = engine([account("a1")])
+        let token = Data([0xAB, 0xCD])
+        _ = await BackgroundWork.refresh(
+            open: { OneShotRecord().opening(scripted) }, until: start.addingTimeInterval(25), focusedOnly: true,
+            renewPush: true, token: token, now: { start })
+        let commands = await scripted.commands
+        let handed = commands.firstIndex { $0.command == "push.token" }
+        let listed = commands.firstIndex { $0.command == "accounts.list" }
+        #expect(handed.flatMap { first in listed.map { first < $0 } } == true)
+        #expect(commands.first { $0.command == "push.token" }?.params["token"] == token.base64EncodedString())
+        let without = engine([account("a1")])
+        _ = await BackgroundWork.refresh(
+            open: { OneShotRecord().opening(without) }, until: start.addingTimeInterval(25), focusedOnly: true,
+            renewPush: true, token: nil, now: { start })
+        #expect(await without.commands.contains { $0.command == "push.token" } == false)
+    }
+
+    /// A renewal that names a retry is not counted as made, in a refresh or a wake: the app renews
+    /// again when it comes to the front, and learns when.
+    @Test func aRenewalNamingARetryIsNotARenewal() async {
+        let answer = JSONValue.object(["deferred": .bool(false), "retry_at": .string("2026-12-12T10:15:00Z")])
+        let retrying = {
+            ScriptedEngine { request, _ in
+                switch request.command {
+                case "push.renew": [ScriptedEngine.result(answer)]
+                case "accounts.list": [ScriptedEngine.result(.object(["accounts": .array([])]))]
+                default: [ScriptedEngine.result(.object([:]))]
+                }
+            }
+        }
+        let refreshed = retrying()
+        let outcome = await BackgroundWork.refresh(
+            open: { OneShotRecord().opening(refreshed) }, until: start.addingTimeInterval(25), focusedOnly: true,
+            renewPush: true, now: { start })
+        #expect(outcome == .donePushDeferred([]))
+        let woken = retrying()
+        #expect(await BackgroundWork.renewPush { OneShotRecord().opening(woken) } == .deferred)
+    }
+
+    /// The relay's wake hands this launch's token before it renews push.
+    @Test func aWakeHandsTheTokenBeforeRenewing() async {
+        let scripted = engine([])
+        let token = Data([0x01])
+        _ = await BackgroundWork.renewPush(open: { OneShotRecord().opening(scripted) }, token: token)
+        let commands = await scripted.commands.map(\.command)
+        #expect(commands.firstIndex(of: "push.token").map { $0 < (commands.firstIndex(of: "push.renew") ?? 0) } == true)
+    }
+
     /// The relay's wake renews push on the one-shot engine, then closes it.
     @Test func aWakeRenewsPush() async {
         let scripted = engine([])

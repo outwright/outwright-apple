@@ -144,7 +144,8 @@ final class Counter: Sendable {
         #expect(model.isOn)
         #expect(!model.isLocal)
         #expect(model.message == nil)
-        let order = await world.world.engine.commands.map(\.command).filter { $0.hasPrefix("push.") && $0 != "push.status" }
+        let order = await world.world.engine.commands.map(\.command)
+            .filter { $0 == "push.token" || $0 == "push.enable" }
         #expect(order == ["push.token", "push.enable"])
         #expect(await world.world.commands("push.enable").first?.params["account"] == world.anna)
         #expect(await world.pushOn())

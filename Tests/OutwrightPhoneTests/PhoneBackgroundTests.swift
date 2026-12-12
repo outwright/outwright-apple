@@ -112,6 +112,21 @@ func oneShotEngine(notices: Int) -> ScriptedEngine {
         })
     }
 
+    /// The one-shot engine gets this launch's device token, for the refresh and the relay's wake
+    /// alike: push lost on the way is made again with it.
+    @Test func theOneShotEngineGetsThisLaunchsToken() async {
+        let token = Data([0xAB]).base64EncodedString()
+        for wake in [false, true] {
+            let steps = Steps()
+            let engine = oneShotEngine(notices: 0)
+            let (work, app) = background(steps: steps, inBackground: true) { self.opened(engine, steps: steps) }
+            await app.push.pushTokenArrived(Data([0xAB]))
+            if wake { _ = await work.renewPushOnWake() } else { await work.refresh() }
+            let handed = await engine.commands.filter { $0.command == "push.token" }.map { $0.params["token"] }
+            #expect(handed == [token], "wake: \(wake)")
+        }
+    }
+
     @Test func aRefreshFinishesInTime() async {
         let steps = Steps()
         let engine = oneShotEngine(notices: 0)

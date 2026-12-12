@@ -900,7 +900,8 @@ import Testing
     @Test func broughtInMailAnsweredAfterCloseGoesAtOnce() async throws {
         let (world, _) = try await world { mail, anna in
             await mail.add(anna, subject: "Sent svar", date: Date(timeIntervalSince1970: 1_500_000_000), onServer: true)
-            await mail.hold("mail.search")
+            // The servers' search, not the local one the query starts beside it.
+            await mail.hold("mail.search") { $0.params["server"] == "yes" }
         }
         let model = search(world)
         model.query = "sent"

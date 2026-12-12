@@ -21,7 +21,7 @@ public final class NotificationsModel: AppDomain {
     }
     @ObservationIgnored public var notifyAtStart = NotifyAtStart()  // `askToNotifyIfAnyOn`
     /// The device token APNs gave, and whether the engine has it on this connection.
-    @ObservationIgnored var token: Data?
+    @ObservationIgnored public internal(set) var token: Data?
     @ObservationIgnored var tokenHanded = false
     /// When push was last renewed on the engine.
     @ObservationIgnored var lastRenewal: Date?
@@ -59,6 +59,8 @@ extension NotificationsModel {
         guard app?.capabilities.pushRegistration == true, let token else { return }
         let handed: Void? = await onEngine { client throws(ClientError) in try await client.setPushToken(token) }
         if handed != nil { tokenHanded = true }
+        // A renewal before the token could set nothing up: renewed now, once this launch.
+        if handed != nil, lastRenewal == nil { await renewPush() }
     }
 
     /// Waits until the engine has the device token, for `limit` at most: switching push on right
@@ -84,10 +86,14 @@ extension NotificationsModel {
     @discardableResult
     public func renewPush(now: Date = Date()) async -> Bool {
         guard app?.capabilities.pushRegistration == true else { return false }
-        let finished: Bool? = await onEngine { client throws(ClientError) in try await client.renewPush() }
+        let renewal: PushRenewal? = await onEngine { client throws(ClientError) in try await client.renewPush() }
         // A renewal the engine deferred (no token from APNs yet) is not counted as made: asked again soon.
-        if finished == true { lastRenewal = now }
-        return finished != nil
+        if renewal?.finished == true { lastRenewal = now }
+        // An account waiting after a failure makes renewal due again when it may be tried.
+        if renewal?.finished == true, let retryAt = renewal?.retryAt {
+            lastRenewal = min(now, retryAt.addingTimeInterval(-Self.pushRenewal))
+        }
+        return renewal != nil
     }
 
     /// Whether push was not renewed within the last 12 hours (by the app, or a background refresh

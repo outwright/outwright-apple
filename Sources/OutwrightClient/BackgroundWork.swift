@@ -106,7 +106,7 @@ public enum BackgroundWork {
     /// the engine closed at once.
     public static func refresh(
         open: @Sendable () async -> OneShotOpening, until deadline: Date, focusedOnly: Bool, renewPush: Bool,
-        now: @Sendable () -> Date = Date.init
+        token: Data? = nil, now: @Sendable () -> Date = Date.init
     ) async -> BackgroundOutcome {
         let engine: OneShotEngine
         switch await open() {
@@ -119,6 +119,8 @@ public enum BackgroundWork {
             await engine.close()
             return .failed
         }
+        // This launch's token first: push lost on the way (mail without a push) is made again with it.
+        if let token { try? await client.setPushToken(token) }
         let accounts = (try? await client.accounts()) ?? []
         let end = deadline.addingTimeInterval(-noticeTime)
         let refreshing = accountsToRefresh(accounts)
@@ -141,16 +143,22 @@ public enum BackgroundWork {
         }
         var deferred = false
         if renewPush, !Task.isCancelled {
-            deferred = (try? await client.renewPush()) == false
+            // A renewal naming a retry is not counted as made: the app renews when it comes to the
+            // front, and learns when.
+            let renewal = try? await client.renewPush()
+            deferred = renewal?.finished != true || renewal?.retryAt != nil
         }
         let batches = await NewMailClaims.claim(on: client, accounts: accounts, focusedOnly: focusedOnly)
         await engine.close()
         return deferred ? .donePushDeferred(batches) : .done(batches)
     }
 
-    /// The relay's wake: push renewed now on the one-shot engine (`push.renew`), then closed. While
-    /// another engine holds the home it is skipped.
-    public static func renewPush(open: @Sendable () async -> OneShotOpening) async -> PushWakeOutcome {
+    /// The relay's wake: push renewed now on the one-shot engine (`push.renew`), with this launch's
+    /// device token handed first when there is one, then closed. While another engine holds the
+    /// home it is skipped.
+    public static func renewPush(
+        open: @Sendable () async -> OneShotOpening, token: Data? = nil
+    ) async -> PushWakeOutcome {
         let engine: OneShotEngine
         switch await open() {
         case .held: return .held
@@ -159,8 +167,11 @@ public enum BackgroundWork {
         }
         let client = EngineClient(connection: engine.connection, name: "Outwright background", version: "1")
         var outcome = PushWakeOutcome.failed
-        if (try? await client.start()) != nil, let finished = try? await client.renewPush() {
-            outcome = finished ? .renewed : .deferred
+        if (try? await client.start()) != nil {
+            if let token { try? await client.setPushToken(token) }
+            if let renewal = try? await client.renewPush() {
+                outcome = renewal.finished && renewal.retryAt == nil ? .renewed : .deferred
+            }
         }
         await engine.close()
         return outcome
