@@ -15,7 +15,7 @@
 **No clock decides a test.** A test takes its order from gates (a held channel, a fake's hold and release) or from waiting on the state itself, so it passes on a loaded machine exactly as on an idle one. The wait helpers, Go's `engine/fakes/wait` and Swift's `Sources/OutwrightClientFakes/Waiting.swift` (`waitUntil`), hold the only clock a test may touch: a one-minute hang guard that fails the test when it runs out. No sleep makes something happen, no short deadline decides an outcome, and an absence is proven by a barrier the system must pass after it. `make lint` (`.swiftlint-tests.yml`) and the engine's arch test refuse a sleep, a timer or a short timeout in test code outside the helpers. To prove a test still fails on its fault, break the behaviour and run it with `OUTWRIGHT_TEST_WAIT=5s`, which shortens the helpers' limit; nothing else sets it. A timer in product code (a timeout, a deadline, a poll or retry interval) is reached through a seam whose nil is the real clock, and the test fires it by hand; a test never gives the product a short duration and waits for it to pass.
 
 `make test` runs every unit test and builds nothing a test does not need; run it before you open a pull
-request. `make build` builds the apps, and `make ci` runs both and `make test-optimized`.
+request. `make build` builds the apps, and `make ci` runs both and `make test-optimized`. On Linux, `make test` runs the engine's tests and leaves out the Swift half, which needs a Mac; the tests that start the daemon are skipped there, since it runs on macOS only so far.
 
 ## Fuzz tests
 

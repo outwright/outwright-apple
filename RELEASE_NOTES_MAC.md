@@ -2,21 +2,27 @@
 
 ## Unreleased
 
-## 0.3.1 (2026-12-11)
-
-Help › Report an Issue… sends a message to support, with a diagnostics report or a screenshot if you want, even when your mail account cannot send mail.
+## 0.3.2 (2026-12-12)
 
 This is a correction release for the Alpha-1 version of Outwright for Mac.
 
-Please test it as a normal mail app - with support for OpenPGP encrypted mail.
+### Alpha testing
 
-Note that this app is in alpha, meaning that it can have rough edges. Please report any issues in the app (Help › Report an Issue…) or by email to support@outwright.app
+Help › Report an Issue… sends a message to support, with a diagnostics report or a screenshot if you want, even when your mail account cannot send mail.
+
+Sync setup between your devices.
+
+Do send encrypted mail, if possible to and from other apps than Outwright.
 
 The beta is planned to commence before Christmas.
 
 For more info see https://outwright.app
 
 ### Changes
+
+- Various bug fixes and improvements
+
+## 0.3.1 (2026-12-11)
 
 - Installation via brew
 - Visibility improvements in dark mode.
