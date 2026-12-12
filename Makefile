@@ -4,7 +4,7 @@
 # Every build and test runs through make:
 #
 #   make test        every test, and nothing built that a test does not need: make test-go and
-#                    make test-swift
+#                    make test-swift (only make test-go off the Mac)
 #   make test-go     the Go engine's tests, gofmt and go vet (also for Linux and Windows)
 #                    (PKG=./client/mcp RUN=Name, or CLOSED_PKG=: only those tests)
 #   make test-swift  the Swift packages' unit tests in Debug, and make lint
@@ -62,7 +62,14 @@ lint:
 	swiftlint lint --strict --quiet --config .swiftlint-tests.yml
 	$(if $(CLOSED),cd Closed && swiftlint lint --strict --quiet --config .swiftlint-tests.yml)
 
+# The Swift half needs Apple's toolchain: on any other system (a Linux machine developing the
+# engine) make test runs the Go half and says the Swift half was left out.
+ifeq ($(shell uname -s),Darwin)
 test: test-go test-swift
+else
+test: test-go
+	@echo "test: the Swift half (make test-swift) needs a Mac and did not run"
+endif
 
 ci: build test test-optimized
 
