@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.3.2 (2026-12-12)
+## 0.3.3 (2026-12-12)
 
 This is a correction release for the Alpha-1 version of Outwright for Mac.
 
@@ -19,6 +19,11 @@ The beta is planned to commence before Christmas.
 For more info see https://outwright.app
 
 ### Changes
+
+- Crash reports are sent to support automatically.
+- Bug fixes
+
+## 0.3.2 (2026-12-12)
 
 - Various bug fixes and improvements
 

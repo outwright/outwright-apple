@@ -118,9 +118,33 @@ public struct PushReceived: Sendable, Equatable, Decodable {
 /// An answer this client reads nothing of.
 private struct PushDone: Decodable, Sendable {}
 
-/// What `push.renew` answers: `deferred` when something could not be checked or restored yet.
+/// `push.included`'s answer.
+private struct PushIncluded: Decodable, Sendable {
+    let included: Bool
+}
+
+/// What `push.renew` answers: `deferred` when something could not be checked or restored yet,
+/// `retry_at` when an account waiting after a failure may be tried again.
 private struct PushRenewed: Decodable, Sendable {
     let deferred: Bool?
+    let retryAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case deferred
+        case retryAt = "retry_at"
+    }
+}
+
+/// How a push renewal ended: whether the engine finished (false: it is to be asked again soon), and
+/// when an account waiting after a failure may be tried again (nil for none).
+public struct PushRenewal: Sendable, Equatable {
+    public let finished: Bool
+    public let retryAt: Date?
+
+    public init(finished: Bool, retryAt: Date? = nil) {
+        self.finished = finished
+        self.retryAt = retryAt
+    }
 }
 
 extension EngineClient {
@@ -136,6 +160,12 @@ extension EngineClient {
         _ = try await call("push.token", ["token": token.base64EncodedString()], as: PushDone.self)
     }
 
+    /// Tells the engine whether push is included for the owner (`push.included`): its renewal sets
+    /// push up again for a switched-on account only where it is.
+    public func setPushIncluded(_ included: Bool) async throws(ClientError) {
+        _ = try await call("push.included", ["included": included ? "yes" : "no"], as: PushIncluded.self)
+    }
+
     /// Switches the account's push on (`push.enable`); answers whether it is on.
     @discardableResult
     public func enablePush(account: String) async throws(ClientError) -> Bool {
@@ -148,12 +178,15 @@ extension EngineClient {
         try await call("push.disable", ["account": account], as: PushSwitched.self).value.enabled
     }
 
-    /// Keeps the device and every subscription alive with the relay and the servers (`push.renew`);
-    /// answers whether the engine finished, false when it deferred something (no token from APNs
-    /// yet, the relay or a mail server not answering) and is to be asked again soon.
+    /// Keeps the device and every subscription alive with the relay and the servers, and sets push up
+    /// again where it went (`push.renew`); answers whether the engine finished (false when it deferred
+    /// something: no token from APNs yet, the relay or a mail server not answering) and when an
+    /// account waiting after a failure may be tried again.
     @discardableResult
-    public func renewPush() async throws(ClientError) -> Bool {
-        try await call("push.renew", as: PushRenewed.self).value.deferred != true
+    public func renewPush() async throws(ClientError) -> PushRenewal {
+        let answer = try await call("push.renew", as: PushRenewed.self).value
+        let retryAt = answer.retryAt.flatMap { ISO8601DateFormatter().date(from: $0) }
+        return PushRenewal(finished: answer.deferred != true, retryAt: retryAt)
     }
 
     /// Hands out the account's push address, or joins one a sender already posts to

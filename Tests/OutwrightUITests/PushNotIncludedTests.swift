@@ -23,12 +23,17 @@ import Testing
 
 /// At launch, where push is not included, the accounts with push on go over to local notices.
 @MainActor @Suite struct PushNotIncludedTests {
-    private func world(included: Bool, pushed: Bool = true, refuse: Bool = false) async throws -> NotificationsWorld {
+    private func world(
+        included: Bool?, pushed: Bool = true, refuse: Bool = false, includedFails: Bool = false,
+        localRefused: Bool = false
+    ) async throws -> NotificationsWorld {
         let world = try await NotificationsWorld.make { accounts, anna in
             accounts.push[anna] = .init(enabled: pushed)
+            if localRefused { accounts.refusedSettings["notifications.\(anna)"] = "storage" }
             if refuse { accounts.failing["push.disable"] = "push_refused" }
+            if includedFails { accounts.failing["push.included"] = "storage" }
         }
-        world.app.modules.offering = FakeOffering(pushIncluded: included)
+        world.app.modules.offering = included.map { FakeOffering(pushIncluded: $0) }
         await world.app.push.movePushToLocalWhereNotIncluded()
         return world
     }
@@ -55,6 +60,36 @@ import Testing
     @Test func failingDisableStillTurnsLocalOn() async throws {
         let world = try await world(included: false, refuse: true)
         #expect(await world.switched() == true)
+    }
+
+    /// When the Notifications switch could not be kept on, push stays, so the account is never left
+    /// with neither.
+    @Test func failingLocalSwitchLeavesPushOn() async throws {
+        let world = try await world(included: false, localRefused: true)
+        #expect(await world.pushOn())
+        #expect(await world.world.commands("push.disable").isEmpty)
+    }
+
+    /// The engine is told whether push is included, so its renewal sets push up again only where it is.
+    @Test func theEngineIsToldWhetherPushIsIncluded() async throws {
+        let without = try await world(included: false)
+        #expect(await without.mail.accountsFake.pushIncluded == "no")
+        let with = try await world(included: true)
+        #expect(await with.mail.accountsFake.pushIncluded == "yes")
+    }
+
+    /// A build with no offering includes everything: the engine is told push is included.
+    @Test func noOfferingTellsTheEngineItIsIncluded() async throws {
+        let world = try await world(included: nil)
+        #expect(await world.mail.accountsFake.pushIncluded == "yes")
+    }
+
+    /// When the engine could not keep whether push is included, nothing is moved this launch: the
+    /// engine's renewal would otherwise set up again what is switched off here.
+    @Test func nothingMovesWhenTheEngineCouldNotBeTold() async throws {
+        let world = try await world(included: false, includedFails: true)
+        #expect(await world.pushOn())
+        #expect(await world.world.commands("push.disable").isEmpty)
     }
 
     @Test func accountWithoutPushIsLeft() async throws {

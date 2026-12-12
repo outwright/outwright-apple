@@ -60,8 +60,17 @@ private func started(_ engine: ScriptedEngine) async throws -> EngineClient {
                                    (.object(["deferred": .bool(false)]), true), (.object([:]), true)] {
             let engine = ScriptedEngine { _, _ in [ScriptedEngine.result(answer)] }
             let client = try await started(engine)
-            #expect(try await client.renewPush() == finished)
+            #expect(try await client.renewPush().finished == finished)
         }
+    }
+
+    /// `push.renew` says when an account waiting after a failure may be tried again; nil without it.
+    @Test func renewSaysWhenToTryAgain() async throws {
+        let at = JSONValue.object(["deferred": .bool(false), "retry_at": .string("2026-12-12T10:15:00Z")])
+        let client = try await started(ScriptedEngine { _, _ in [ScriptedEngine.result(at)] })
+        #expect(try await client.renewPush().retryAt == Date(timeIntervalSince1970: 1_797_070_500))
+        let none = try await started(ScriptedEngine { _, _ in [ScriptedEngine.result(.object([:]))] })
+        #expect(try await none.renewPush().retryAt == nil)
     }
 
     @Test func theChangesNameTheirAccount() async throws {
