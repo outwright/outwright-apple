@@ -15,12 +15,13 @@ public struct PlatformError: LocalizedError, Sendable, Equatable {
 }
 
 /// An async call waited for on this (non-main) thread, `limit` at most: the engine calls the
-/// platform's services from its own threads and waits for their answer.
+/// platform's services from its own threads and waits for their answer; `timeout` when it does not come.
 func waited<T: Sendable>(
-    within limit: Duration, _ body: @escaping @Sendable () async throws(PlatformError) -> T
+    within limit: Duration, timeout: PlatformError = PlatformError(text: "no answer"),
+    _ body: @escaping @Sendable () async throws(PlatformError) -> T
 ) -> Result<T, PlatformError> {
     let done = DispatchSemaphore(value: 0)
-    nonisolated(unsafe) var outcome: Result<T, PlatformError> = .failure(PlatformError(text: "no answer"))
+    nonisolated(unsafe) var outcome: Result<T, PlatformError> = .failure(timeout)
     Task.detached {
         do throws(PlatformError) {
             outcome = .success(try await body())
@@ -30,7 +31,7 @@ func waited<T: Sendable>(
         done.signal()
     }
     let (seconds, attoseconds) = limit.components
-    let timeout = DispatchTime.now() + Double(seconds) + Double(attoseconds) / 1e18
-    guard done.wait(timeout: timeout) == .success else { return .failure(PlatformError(text: "no answer")) }
+    let deadline = DispatchTime.now() + Double(seconds) + Double(attoseconds) / 1e18
+    guard done.wait(timeout: deadline) == .success else { return .failure(timeout) }
     return outcome
 }

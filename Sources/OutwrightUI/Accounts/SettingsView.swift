@@ -65,6 +65,9 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    ForEach(app.engineLeaving) { leaving in
+                        LeavingAccountRow(leaving, removal: app.settings.removal)
+                    }
                     Button {
                         isAddingAccount = true
                     } label: {

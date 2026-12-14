@@ -15090,22 +15090,6 @@
         }
       }
     },
-    "Waiting for a free connection" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Waiting for a free connection"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Väntar på en ledig anslutning"
-          }
-        }
-      }
-    },
     "Waiting to try again" : {
       "localizations" : {
         "en" : {
@@ -15118,6 +15102,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Väntar på att försöka igen"
+          }
+        }
+      }
+    },
+    "Waiting for you to sign in" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for you to sign in"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Väntar på att du loggar in"
           }
         }
       }
@@ -15206,12 +15206,12 @@
         }
       }
     },
-    "Once a day Outwright asks GitHub whether a newer version is out. Nothing about you is sent." : {
+    "Once a day Outwright checks whether a newer version is out." : {
       "localizations" : {
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "En gång om dagen frågar Outwright GitHub om det finns en nyare version. Inget om dig skickas."
+            "value" : "En gång om dagen kollar Outwright om det finns en nyare version."
           }
         }
       }

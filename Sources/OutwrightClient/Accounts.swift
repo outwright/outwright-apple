@@ -171,6 +171,48 @@ enum AccountColor {
 
 private struct AccountList: Decodable, Sendable {
     let accounts: [EngineAccount]
+    let leaving: [EngineLeavingAccount]
+
+    enum CodingKeys: String, CodingKey { case accounts, leaving }
+
+    init(from decoder: any Decoder) throws {
+        let answer = try decoder.container(keyedBy: CodingKeys.self)
+        accounts = try answer.decode([EngineAccount].self, forKey: .accounts)
+        // An engine from before removals could be cut off sends none.
+        leaving = (try? answer.decodeIfPresent([EngineLeavingAccount].self, forKey: .leaving)) ?? []
+    }
+}
+
+/// The engine's accounts (`accounts.list`), and apart from them the accounts being removed.
+public struct EngineAccountList: Sendable, Equatable {
+    public let accounts: [EngineAccount]
+    public let leaving: [EngineLeavingAccount]
+}
+
+/// An account being removed (`accounts.list`'s `leaving`): no longer among the accounts, its mail
+/// still being deleted. `progress` is how many of its messages are deleted, of all it had.
+public struct EngineLeavingAccount: Decodable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let address: String
+    public let progress: RemoveProgress
+
+    enum CodingKeys: String, CodingKey { case id, address, deleted, total }
+
+    public init(id: String, address: String, progress: RemoveProgress) {
+        self.id = id
+        self.address = address
+        self.progress = progress
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let row = try decoder.container(keyedBy: CodingKeys.self)
+        id = try row.decode(String.self, forKey: .id)
+        address = try row.decodeIfPresent(String.self, forKey: .address) ?? ""
+        // Within reason whatever the engine says: none below nothing, none deleted past all.
+        let total = max(0, try row.decodeIfPresent(Int.self, forKey: .total) ?? 0)
+        let deleted = min(max(0, try row.decodeIfPresent(Int.self, forKey: .deleted) ?? 0), total)
+        progress = RemoveProgress(deleted: deleted, total: total)
+    }
 }
 
 private struct Removed: Decodable, Sendable {
@@ -191,7 +233,13 @@ public struct RemoveProgress: Decodable, Sendable, Equatable {
 extension EngineClient {
     /// Every account, in the owner's order (`accounts.list`).
     public func accounts() async throws(ClientError) -> [EngineAccount] {
-        try await call("accounts.list", as: AccountList.self).value.accounts
+        try await accountList().accounts
+    }
+
+    /// Every account, in the owner's order, and the accounts being removed (`accounts.list`).
+    public func accountList() async throws(ClientError) -> EngineAccountList {
+        let list = try await call("accounts.list", as: AccountList.self).value
+        return EngineAccountList(accounts: list.accounts, leaving: list.leaving)
     }
 
     /// Removes the account and everything kept of it (`accounts.remove`). `progress` hears how far

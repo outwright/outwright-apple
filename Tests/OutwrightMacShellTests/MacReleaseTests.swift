@@ -17,9 +17,71 @@ private func latest(_ tag: String, assets: [String]) -> Data {
     return Data(json.utf8)
 }
 
+/// The site's answer to GET /api/mac.
+private func site(_ version: String, installer: String? = nil, page: String? = nil) -> Data {
+    let url = installer ?? "\(releases)/download/v\(version)/Outwright-\(version).pkg"
+    let page = page ?? "\(releases)/tag/v\(version)"
+    return Data(#"{"version":"\#(version)","url":"\#(url)","page":"\#(page)"}"#.utf8)
+}
 
+private let endpoint = URL(string: "https://updates.example.org/api/mac")
+private let report = MacCheckReport(
+    appVersion: "0.3.2", system: MacRunningSystem(osVersion: "26.1.0", arch: "arm64"),
+    device: "0b6c2d4e-8f10-4a2b-9c3d-5e6f7a8b9c0d", trigger: .automatic)
 
 @Suite struct MacReleaseTests {
+    @Test func theSiteIsAskedWithWhatTheAppRunsOn() async throws {
+        let asked = Asked()
+        let fetch: MacReleaseFetch = { url in
+            await asked.add(url)
+            return site("0.3.3")
+        }
+        let settings = MacUpdateSettings(repository: repository, installerTeam: nil, endpoint: endpoint)
+        let found = await MacRelease.check(current: "0.3.2", settings: settings, report: report, fetch: fetch)
+        let release = try #require(MacRelease.parseSite(site("0.3.3")))
+        #expect(found == .available(release))
+        let url = try #require(await asked.urls.first)
+        let parts = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(parts.host == "updates.example.org" && parts.path == "/api/mac")
+        let query = Dictionary(uniqueKeysWithValues: (parts.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        #expect(query == [
+            "version": "0.3.2", "platform": "macos", "os_version": "26.1.0", "arch": "arm64",
+            "device": "0b6c2d4e-8f10-4a2b-9c3d-5e6f7a8b9c0d", "trigger": "automatic"
+        ])
+    }
+
+    @Test func aBuildWithoutTheSiteAsksGitHubAndReportsNothing() async {
+        let asked = Asked()
+        let fetch: MacReleaseFetch = { url in
+            await asked.add(url)
+            return latest("v0.3.0", assets: [])
+        }
+        let settings = MacUpdateSettings(repository: repository, installerTeam: nil)
+        _ = await MacRelease.check(current: "0.2.3", settings: settings, report: report, fetch: fetch)
+        #expect(await asked.urls.map(\.absoluteString) == ["https://api.github.com/repos/\(repository)/releases/latest"])
+    }
+
+    @Test func theSitesAnswerParses() throws {
+        let release = try #require(MacRelease.parseSite(site("0.3.3")))
+        #expect(release.version == MacVersion(0, 3, 3))
+        #expect(release.page.absoluteString == "\(releases)/tag/v0.3.3")
+        #expect(release.installer?.absoluteString == "\(releases)/download/v0.3.3/Outwright-0.3.3.pkg")
+    }
+
+    @Test func theSitesAnswerIsReadAsHostile() throws {
+        #expect(MacRelease.parseSite(Data("{}".utf8)) == nil)
+        #expect(MacRelease.parseSite(site("0.3.3-rc1")) == nil)
+        #expect(MacRelease.parseSite(site("0.3.3", page: "http://github.com/x")) == nil)
+        #expect(MacRelease.parseSite(Data(repeating: 0x20, count: 2 << 20)) == nil)
+        for foreign in [
+            "https://evil.example/Outwright-0.3.3.pkg", "http://github.com/a/b/Outwright-0.3.3.pkg",
+            "\(releases)/download/v0.3.3/Outwright-0.3.2.pkg"
+        ] {
+            let release = try #require(MacRelease.parseSite(site("0.3.3", installer: foreign)))
+            #expect(release.installer == nil)
+        }
+    }
+
     @Test func aReleaseWithItsInstallerParses() throws {
         let release = try #require(MacRelease.parse(latest("v0.3.0", assets: ["Outwright-0.3.0.pkg", "notes.txt"])))
         #expect(release.version == MacVersion("0.3.0"))
@@ -60,10 +122,21 @@ private func latest(_ tag: String, assets: [String]) -> Data {
         #expect(await MacRelease.check(current: "0.3.0-abc1234", repository: repository, fetch: fetch) == .upToDate)
     }
 
+    @Test func aReportSaysWhatTheAppRunsOn() {
+        let names = report.queryItems.map(\.name)
+        #expect(Set(names) == ["version", "platform", "os_version", "arch", "device", "trigger"])
+    }
+
     @Test func aCheckThatCannotReachGitHubFails() async {
         let failing: MacReleaseFetch = { _ throws(MacReleaseError) in throw .unreachable }
         #expect(await MacRelease.check(current: "0.2.3", repository: repository, fetch: failing) == .failed)
         let garbage: MacReleaseFetch = { _ in Data("<html>".utf8) }
         #expect(await MacRelease.check(current: "0.2.3", repository: repository, fetch: garbage) == .failed)
     }
+}
+
+/// The addresses a fetch was asked for.
+private actor Asked {
+    var urls: [URL] = []
+    func add(_ url: URL) { urls.append(url) }
 }

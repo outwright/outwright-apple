@@ -151,7 +151,7 @@ test-race: test-race-go test-race-swift
 test-race-go:
 ifneq ($(PKG)$(CLOSED_PKG),)
 	$(if $(PKG),cd engine && go test -race $(PKG) $(if $(RUN),-run '$(RUN)'))
-	$(if $(CLOSED_PKG),cd Closed/engine && go test -race $(CLOSED_PKG) $(if $(RUN),-run '$(RUN)'))
+	$(if $(CLOSED_PKG),cd Closed/engine && $(call go-check,$(CLOSED_PKG)) && go test -race $(CLOSED_PKG) $(if $(RUN),-run '$(RUN)'))
 else
 	cd engine && go test -race ./...
 	$(if $(ENGINE_CLOSED),cd Closed/engine && go test -race ./...)
@@ -161,9 +161,11 @@ ifneq ($(PKG)$(CLOSED_PKG),)
 # PKG (in engine/) and CLOSED_PKG (in Closed/engine/), with RUN to pick tests: only those, for
 # focused runs during development (make test-go PKG=./client/mcp RUN=Redial); V=1 prints what
 # the tests log as they pass; BENCH runs those benchmarks too, with their allocations
-# (RUN='^$$' BENCH=. for benchmarks alone).
+# (RUN='^$$' BENCH=. for benchmarks alone). gofmt and go vet (with the fuzz tag) check those
+# packages first, so a fix that only ever gets a focused run is formatted and vetted too.
+go-check = test -z "$$(gofmt -l $(patsubst %/...,%,$(1)))" || (gofmt -l $(patsubst %/...,%,$(1)); echo "gofmt needed"; exit 1) && go vet -tags fuzz $(1)
 test-go:
-	$(if $(PKG),cd engine && go test $(if $(V),-v) $(PKG) $(if $(RUN),-run '$(RUN)') $(if $(BENCH),-bench '$(BENCH)' -benchmem))
+	$(if $(PKG),cd engine && $(call go-check,$(PKG)) && go test $(if $(V),-v) $(PKG) $(if $(RUN),-run '$(RUN)') $(if $(BENCH),-bench '$(BENCH)' -benchmem))
 	$(if $(CLOSED_PKG),cd Closed/engine && go test $(if $(V),-v) $(CLOSED_PKG) $(if $(RUN),-run '$(RUN)') $(if $(BENCH),-bench '$(BENCH)' -benchmem))
 else
 test-go: engine-cross

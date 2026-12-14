@@ -82,7 +82,7 @@ public final class MacUpdater {
         switch installation {
         case .homebrew(let brew):
             do throws(MacUpdateError) {
-                try await system.openInTerminal("\(CommandLineLinks.shellQuoted(brew.path)) upgrade outwright")
+                try await system.openInTerminal("\(CommandLineLinks.shellQuoted(brew.path)) upgrade -y outwright")
                 return .handedToTerminal
             } catch {
                 return .failed(error.reason)

@@ -14,7 +14,7 @@ reach your mail while you try it. What each release brings is in
 [RELEASE_NOTES_MAC.md](RELEASE_NOTES_MAC.md) for the Mac.
 
 **On the Mac** (macOS 26 or later), Outwright installs with Homebrew,
-`brew install outwright/tap/outwright`, or from the installer (a `.pkg`) on this repository's
+`brew install -y outwright/tap/outwright`, or from the installer (a `.pkg`) on this repository's
 [releases](../../releases).
 
 ## What works in the alpha

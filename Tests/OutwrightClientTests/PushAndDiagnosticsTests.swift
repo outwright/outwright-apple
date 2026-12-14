@@ -28,26 +28,26 @@ private func started(_ engine: ScriptedEngine) async throws -> EngineClient {
         #expect(empty == PushReceived(account: "", isKnown: false, why: PushReceived.serverFailed, notices: []))
     }
 
-    @Test func statusReadsWhatIsOfferedPerAccount() async throws {
+    @Test func statusReadsEachAccountsPush() async throws {
         let engine = ScriptedEngine { _, _ in
             [ScriptedEngine.result(.object(["offered": .bool(true), "accounts": .array([
                 .object([
-                    "account": .string("a1"), "enabled": .bool(true), "offered": .bool(true), "guide": .string(""),
+                    "account": .string("a1"), "enabled": .bool(true), "guide": .string(""),
                     "address": .string("push-1@relay.example.org"), "address_active": .bool(true),
                     "address_dropped": .bool(false)
                 ]),
-                .object(["account": .string("a2"), "enabled": .bool(false), "offered": .bool(false)])
+                .object(["account": .string("a2"), "enabled": .bool(false)])
             ])]))]
         }
         let client = try await started(engine)
         let status = try await client.pushStatus()
         #expect(status == PushStatus(isOffered: true, accounts: [
-            PushAccountStatus(account: "a1", isEnabled: true, isOffered: true, guide: nil,
+            PushAccountStatus(account: "a1", isEnabled: true, guide: nil,
                 address: "push-1@relay.example.org", isAddressActive: true, isAddressDropped: false),
-            PushAccountStatus(account: "a2", isEnabled: false, isOffered: false, guide: nil, address: nil,
+            PushAccountStatus(account: "a2", isEnabled: false, guide: nil, address: nil,
                 isAddressActive: false, isAddressDropped: false)
         ]))
-        #expect(status.account("a2")?.isOffered == false)
+        #expect(status.account("a2")?.isEnabled == false)
         _ = try await client.pushStatus(account: "a1")
         #expect(await engine.commands == [
             CommandRequest(command: "push.status"), CommandRequest(command: "push.status", params: ["account": "a1"])

@@ -111,11 +111,13 @@ public final class NotificationsToggleModel {
             return
         }
         if pushIncluded, app.capabilities.pushRegistration, let support = app.push.support,
-            await status()?.isOffered == true {
+            await engineOffersPush() {
             support.registerForRemote()
             await app.push.waitForPushToken()
             switch await enablePush() {
-            case .success:
+            case .success, .failure(.engine("push_unsupported", _, _)), .failure(.engine("push_not_offered", _, _)):
+                // A server none of whose ways offers push (asked only here), or an engine with no
+                // push, has local notices.
                 await setSwitch(true)
             case .failure(let error):
                 message = await failure(error)
@@ -171,6 +173,14 @@ public final class NotificationsToggleModel {
         let key = key
         let set = await app.onEngineResult { client throws(ClientError) in try await client.setSetting(key, to: isOn) }
         if case .failure = set, message == nil { message = .notChanged }
+    }
+
+    /// Whether the engine offers push at all (a relay): read from what it holds, no server asked.
+    private func engineOffersPush() async -> Bool {
+        guard let app else { return false }
+        let id = account.id
+        let status = await app.onEngine { client throws(ClientError) in try await client.pushStatus(account: id) }
+        return status?.isOffered == true
     }
 
     /// Push's state for the account; nil when the engine could not say.

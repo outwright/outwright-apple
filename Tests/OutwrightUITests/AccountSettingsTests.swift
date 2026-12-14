@@ -131,6 +131,70 @@ import Testing
         #expect(world.app.engineAccounts.isEmpty)
     }
 
+    /// A removal cut off (the phone app suspended while the engine deleted the mail) is no failure:
+    /// the account is listed apart as being removed, and its removal is finished once the engine
+    /// answers again.
+    @Test func aRemovalCutOffIsFinishedWhenTheEngineAnswersAgain() async throws {
+        var anna = ""
+        let world = try await MailWorld.make { mail in
+            anna = await mail.addAccount("anna@example.org")
+            await mail.addAccount("bo@example.org")
+            let id = anna
+            await mail.changeAccounts { $0.cutRemovals.insert(id) }
+        }
+        try await world.app.settings.removeAccount(anna)
+        #expect(world.app.engineAccounts.map(\.address) == ["bo@example.org"])
+        #expect(world.app.engineLeaving.map(\.id) == [anna])
+        #expect(world.app.engineLeaving.first?.progress == RemoveProgress(deleted: 100, total: 1000))
+        world.app.engineAnsweredAgain()
+        try await waitUntil { world.app.engineLeaving.isEmpty && world.app.settings.removal == nil }
+        #expect(await world.commands("accounts.remove").map { $0.params["id"] } == [anna, anna])
+    }
+
+    /// A removal the app's suspension cut off is no failure either, though the engine cannot be
+    /// asked meanwhile: the removal goes on once it answers again.
+    @Test func aRemovalCutOffBySuspensionIsNoFailure() async throws {
+        var anna = ""
+        let world = try await MailWorld.make { mail in
+            anna = await mail.addAccount("anna@example.org")
+            let id = anna
+            await mail.changeAccounts { $0.cutRemovals.insert(id) }
+        }
+        await world.mail.hold("accounts.remove")
+        let removing = Task { try await world.app.settings.removeAccount(anna) }
+        try await world.mail.whenHeld("accounts.remove")
+        world.app.engineSuspended = true
+        await world.mail.release("accounts.remove")
+        try await removing.value
+        world.app.engineSuspended = false
+        world.app.engineAnsweredAgain()
+        try await waitUntil {
+            world.app.engineLeaving.isEmpty && world.app.engineAccounts.isEmpty && world.app.settings.removal == nil
+        }
+    }
+
+    /// A removal under way is never joined by another: while push is switched off for the account
+    /// being removed, finishing the removals cut off waits for the next time.
+    @Test func noRemovalStartsWhileAnotherSwitchesPushOff() async throws {
+        var anna = ""
+        var bo = ""
+        let world = try await MailWorld.make(prepare: { $0.push.support = PushSupport(askPermission: { true }, registerForRemote: {}) }) {
+            mail in
+            anna = await mail.addAccount("anna@example.org")
+            bo = await mail.addAccount("bo@example.org")
+            let id = bo
+            await mail.changeAccounts { $0.cutRemovals.insert(id) }
+        }
+        try? await world.app.settings.removeAccount(bo)
+        await world.mail.hold("push.disable")
+        let removing = Task { try await world.app.settings.removeAccount(anna) }
+        try await world.mail.whenHeld("push.disable")
+        await world.app.settings.finishRemovals()
+        #expect(await world.commands("accounts.remove").map { $0.params["id"] } == [bo])
+        await world.mail.release("push.disable")
+        try await removing.value
+    }
+
     @Test func removingAnAccountGoesOnWhenPushCannotBeSwitchedOff() async throws {
         var anna = ""
         let world = try await MailWorld.make(prepare: { $0.push.support = PushSupport(askPermission: { true }, registerForRemote: {}) }) {

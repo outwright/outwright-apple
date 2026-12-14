@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import CryptoKit
+import DeviceCheck
 import Foundation
 import Security
 import Synchronization
@@ -119,6 +120,8 @@ final class FakeAttestService: AttestService {
     let generated = Mutex(0)
     let hashes = Mutex<[Data]>([])
     let fails = Mutex(false)
+    /// While set, what every attestation and assertion fails with.
+    let failure = Mutex<PlatformError?>(nil)
 
     init(supported: Bool = true) {
         self.supported = supported
@@ -132,12 +135,14 @@ final class FakeAttestService: AttestService {
     }
 
     func attestKey(_ keyID: String, clientDataHash: Data) async throws(PlatformError) -> Data {
+        if let failure = failure.withLock({ $0 }) { throw failure }
         if fails.withLock({ $0 }) { throw PlatformError(text: "no") }
         hashes.withLock { $0.append(clientDataHash) }
         return Data("attestation".utf8)
     }
 
     func generateAssertion(_ keyID: String, clientDataHash: Data) async throws(PlatformError) -> Data {
+        if let failure = failure.withLock({ $0 }) { throw failure }
         if fails.withLock({ $0 }) { throw PlatformError(text: "no") }
         hashes.withLock { $0.append(clientDataHash) }
         return Data("assertion".utf8)
@@ -200,6 +205,71 @@ final class FakeAttestService: AttestService {
         #expect(throws: PlatformError.self) { try attester.attest("key", challenge: "c1") }
         #expect(throws: PlatformError.self) { try attester.assert("key", challenge: "c1") }
         #expect(throws: PlatformError.self) { try attester.attest(nil, challenge: "c1") }
+    }
+
+    /// The code at the end of a failure's text, as the engine reads it.
+    private func code(_ error: PlatformError) -> String? {
+        guard error.text.hasSuffix("]"), let open = error.text.lastIndex(of: "[") else { return nil }
+        return String(error.text[error.text.index(after: open)..<error.text.index(before: error.text.endIndex)])
+    }
+
+    @Test func eachDeviceCheckErrorHasItsCode() {
+        let codes: [(DCError.Code, String)] = [
+            (.featureUnsupported, "feature_unsupported"), (.invalidInput, "invalid_input"), (.invalidKey, "invalid_key"),
+            (.serverUnavailable, "server_unavailable"), (.unknownSystemFailure, "unknown_system_failure")
+        ]
+        for (dc, reason) in codes {
+            #expect(code(AttestFailure.error(.assert, from: DCError(dc), text: "x")) == "attest.assert.\(reason)")
+        }
+        #expect(code(AttestFailure.error(.key, from: CancellationError(), text: "x")) == "attest.key.other")
+    }
+
+    @Test func aKeychainFailureCarriesItsStatus() {
+        let attester = PhoneAttester(items: RefusingKeychain(), service: "attest", attest: FakeAttestService())
+        do throws(PlatformError) {
+            _ = try attester.keyID()
+            Issue.record("a key not kept")
+        } catch {
+            #expect(code(error) == "attest.key.keychain_\(errSecInteractionNotAllowed)")
+        }
+    }
+
+    @Test func noAppAttestHereHasItsCode() {
+        let attester = PhoneAttester(items: FakeKeychain(), service: "attest", attest: FakeAttestService(supported: false))
+        do throws(PlatformError) {
+            _ = try attester.keyID()
+            Issue.record("a key without App Attest")
+        } catch {
+            #expect(code(error) == "attest.key.unsupported")
+        }
+    }
+
+    /// A key DeviceCheck no longer knows is dropped, so the next key id is a fresh key.
+    @Test func anInvalidKeyIsForgotten() throws {
+        let keychain = FakeKeychain()
+        let service = FakeAttestService()
+        let attester = PhoneAttester(items: keychain, service: "attest", attest: service)
+        _ = keychain.add(service: "attest", account: PhoneAttester.slot, value: Data("kept".utf8))
+        service.failure.withLock { $0 = AttestFailure.error(.assert, from: DCError(.invalidKey), text: "no") }
+        #expect(throws: PlatformError.self) { try attester.assert("kept", challenge: "c1") }
+        #expect(try attester.keyID() == "new-key")
+        _ = keychain.add(service: "attest", account: PhoneAttester.slot, value: Data("kept".utf8))
+        service.failure.withLock { $0 = AttestFailure.error(.attest, from: DCError(.invalidKey), text: "no") }
+        #expect(throws: PlatformError.self) { try attester.attest("new-key", challenge: "c1") }
+        #expect(service.generated.withLock { $0 } == 1)
+        #expect(try attester.keyID() == "new-key")
+        #expect(service.generated.withLock { $0 } == 2)
+    }
+
+    /// Any other failure keeps the key.
+    @Test func anotherFailureKeepsTheKey() throws {
+        let keychain = FakeKeychain()
+        let service = FakeAttestService()
+        let attester = PhoneAttester(items: keychain, service: "attest", attest: service)
+        _ = keychain.add(service: "attest", account: PhoneAttester.slot, value: Data("kept".utf8))
+        service.failure.withLock { $0 = AttestFailure.error(.assert, from: DCError(.serverUnavailable), text: "no") }
+        #expect(throws: PlatformError.self) { try attester.assert("kept", challenge: "c1") }
+        #expect(try attester.keyID() == "kept")
     }
 
     @Test func aForgottenKeyIsMadeAgain() throws {

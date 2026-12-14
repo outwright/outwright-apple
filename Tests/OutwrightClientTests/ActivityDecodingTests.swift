@@ -48,6 +48,14 @@ import Testing
         #expect(activity.work.map(\.opened) == [true, false])
     }
 
+    /// Work held for a refused sign-in says so.
+    @Test func decodesTheWaitForASignIn() throws {
+        let activity = try decode(AccountActivity.self, """
+            { "account": "a1", "work": [ { "kind": "watch", "waiting": "sign_in" } ] }
+            """)
+        #expect(activity.work == [EngineWork(kind: .watch, waiting: .signIn)])
+    }
+
     /// A kind or a wait a newer engine tells is kept, not dropped: the status line still shows the work.
     @Test func unknownKindIsKeptAsOther() throws {
         let activity = try decode(AccountActivity.self, """

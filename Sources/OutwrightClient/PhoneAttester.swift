@@ -14,6 +14,44 @@ public protocol AttestService: Sendable {
     func generateAssertion(_ keyID: String, clientDataHash: Data) async throws(PlatformError) -> Data
 }
 
+/// The call an App Attest failure came from, as its code names it.
+enum AttestCall: String, Sendable {
+    case key, attest, assert
+}
+
+/// An App Attest failure as the engine reads it: its text ends in its code, in square brackets,
+/// `attest.<call>.<reason>` (lower-case letters, digits, '_', '.' and '-', the diagnostics
+/// journal's code shape).
+enum AttestFailure {
+    /// The failure of call for reason, with text before its code.
+    static func error(_ call: AttestCall, _ reason: String, text: String) -> PlatformError {
+        PlatformError(text: "\(text) [attest.\(call.rawValue).\(reason)]")
+    }
+
+    /// DeviceCheck's error of call, by its code.
+    static func error(_ call: AttestCall, from error: any Error, text: String) -> PlatformError {
+        Self.error(call, reason(of: error), text: text)
+    }
+
+    /// The reason DeviceCheck's error gives; `other` for anything else.
+    static func reason(of error: any Error) -> String {
+        guard let error = error as? DCError else { return "other" }
+        switch error.code {
+        case .featureUnsupported: return "feature_unsupported"
+        case .invalidInput: return "invalid_input"
+        case .invalidKey: return "invalid_key"
+        case .serverUnavailable: return "server_unavailable"
+        case .unknownSystemFailure: return "unknown_system_failure"
+        @unknown default: return "other"
+        }
+    }
+
+    /// Whether the failure is DeviceCheck's word that the key is not one the system has.
+    static func isInvalidKey(_ error: PlatformError) -> Bool {
+        error.text.hasSuffix(".invalid_key]")
+    }
+}
+
 /// DeviceCheck's App Attest service.
 public struct SystemAttestService: AttestService {
     public init() {}
@@ -24,7 +62,7 @@ public struct SystemAttestService: AttestService {
         do {
             return try await DCAppAttestService.shared.generateKey()
         } catch {
-            throw PlatformError(text: "no App Attest key")
+            throw AttestFailure.error(.key, from: error, text: "no App Attest key")
         }
     }
 
@@ -32,7 +70,7 @@ public struct SystemAttestService: AttestService {
         do {
             return try await DCAppAttestService.shared.attestKey(keyID, clientDataHash: clientDataHash)
         } catch {
-            throw PlatformError(text: "the attestation failed")
+            throw AttestFailure.error(.attest, from: error, text: "the attestation failed")
         }
     }
 
@@ -40,7 +78,7 @@ public struct SystemAttestService: AttestService {
         do {
             return try await DCAppAttestService.shared.generateAssertion(keyID, clientDataHash: clientDataHash)
         } catch {
-            throw PlatformError(text: "the assertion failed")
+            throw AttestFailure.error(.assert, from: error, text: "the assertion failed")
         }
     }
 }
@@ -72,36 +110,65 @@ public final class PhoneAttester: Sendable {
         case .use(let id):
             return id
         case .refuse:
-            throw PlatformError(text: "the keychain answered \(status)")
+            throw AttestFailure.error(.key, "keychain_\(status)", text: "the keychain answered \(status)")
         case .make:
             break
         }
-        guard attest.isSupported else { throw PlatformError(text: "App Attest is not supported here") }
+        guard attest.isSupported else {
+            throw AttestFailure.error(.key, "unsupported", text: "App Attest is not supported here")
+        }
         let attest = attest
-        let id = try waited(within: Self.patience) { () throws(PlatformError) in try await attest.generateKey() }.get()
+        let id = try waited(within: Self.patience, timeout: Self.timeout(.key)) { () throws(PlatformError) in
+            try await attest.generateKey()
+        }.get()
         _ = items.delete(service: service, account: Self.slot)
         let added = items.add(service: service, account: Self.slot, value: Data(id.utf8))
         // A key not kept would be made again next time, and the relay would not know it.
-        guard added == errSecSuccess else { throw PlatformError(text: "the keychain answered \(added)") }
+        guard added == errSecSuccess else {
+            throw AttestFailure.error(.key, "keychain_\(added)", text: "the keychain answered \(added)")
+        }
         return id
     }
 
     public func attest(_ keyID: String?, challenge: String?) throws(PlatformError) -> Data {
-        guard let keyID, let challenge else { throw PlatformError(text: "the attestation failed") }
+        guard let keyID, let challenge else {
+            throw AttestFailure.error(.attest, "invalid_input", text: "the attestation failed")
+        }
         let attest = attest
         let hash = Self.hash(challenge)
-        return try waited(within: Self.patience) { () throws(PlatformError) in
-            try await attest.attestKey(keyID, clientDataHash: hash)
-        }.get()
+        return try forgettingAnInvalidKey(
+            waited(within: Self.patience, timeout: Self.timeout(.attest)) { () throws(PlatformError) in
+                try await attest.attestKey(keyID, clientDataHash: hash)
+            })
     }
 
     public func assert(_ keyID: String?, challenge: String?) throws(PlatformError) -> Data {
-        guard let keyID, let challenge else { throw PlatformError(text: "the assertion failed") }
+        guard let keyID, let challenge else {
+            throw AttestFailure.error(.assert, "invalid_input", text: "the assertion failed")
+        }
         let attest = attest
         let hash = Self.hash(challenge)
-        return try waited(within: Self.patience) { () throws(PlatformError) in
-            try await attest.generateAssertion(keyID, clientDataHash: hash)
-        }.get()
+        return try forgettingAnInvalidKey(
+            waited(within: Self.patience, timeout: Self.timeout(.assert)) { () throws(PlatformError) in
+                try await attest.generateAssertion(keyID, clientDataHash: hash)
+            })
+    }
+
+    /// The outcome's value, or its failure; a key the system no longer has (a restore to another
+    /// device) is dropped first, so the next `keyID` makes a new one.
+    private func forgettingAnInvalidKey(_ outcome: Result<Data, PlatformError>) throws(PlatformError) -> Data {
+        switch outcome {
+        case .success(let data):
+            return data
+        case .failure(let error):
+            if AttestFailure.isInvalidKey(error) { forgetKey() }
+            throw error
+        }
+    }
+
+    /// App Attest not answering call within `patience`.
+    private static func timeout(_ call: AttestCall) -> PlatformError {
+        AttestFailure.error(call, "timeout", text: "no answer")
     }
 
     public func forgetKey() {

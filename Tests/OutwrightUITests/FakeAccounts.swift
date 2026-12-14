@@ -42,7 +42,8 @@ struct FakeAccounts: Sendable {
         var useJMAP = true
     }
 
-    /// One account's push, as `push.status` answers it.
+    /// One account's push, as `push.status` answers it; `offered` is whether its server offers push,
+    /// which only `push.enable` asks.
     struct Push: Sendable {
         var offered = true
         var enabled = false
@@ -99,6 +100,11 @@ struct FakeAccounts: Sendable {
     var password = "secret"
     /// Commands that fail with this code, by name.
     var failing: [String: String] = [:]
+    /// The accounts being removed, as `accounts.list`'s `leaving` gives them.
+    var leaving: [(id: String, address: String, deleted: Int, total: Int)] = []
+    /// Accounts whose next `accounts.remove` is cut off (the app suspended): the account is left
+    /// leaving, a tenth of its mail deleted, and the command fails.
+    var cutRemovals: Set<String> = []
     /// The changes not on the server yet that blanking each account's calendars or contacts address
     /// loses, by account: `accounts.set` asks the owner first (`owner_choice`).
     var unsent: [String: (events: Int, contacts: Int)] = [:]
@@ -141,21 +147,37 @@ struct FakeAccounts: Sendable {
         let params = request.params
         switch request.command {
         case "accounts.list":
-            return result(["accounts": .array(list.map { account in
+            var answer: [String: JSONValue] = ["accounts": .array(list.map { account in
                 var row = Self.row(account).objectMembers
                 if listsAttention {
                     row["attention"] = .array(attention(of: account.id) + (extraAttention[account.id] ?? []))
                 }
                 return .object(row)
-            })])
+            })]
+            if !leaving.isEmpty {
+                answer["leaving"] = .array(leaving.map {
+                    .object(["id": .string($0.id), "address": .string($0.address),
+                        "deleted": .number(Double($0.deleted)), "total": .number(Double($0.total))])
+                })
+            }
+            return result(answer)
         case "accounts.get":
             guard let found = account(params["id"] ?? "") else { return [ScriptedEngine.error("not_found")] }
             return result(["account": Self.details(found)])
         case "accounts.set": return set(params, chosen: chosen)
         case "accounts.dav_confirm": return davConfirm(params)
         case "accounts.remove":
-            guard let id = params["id"], account(id) != nil else { return [ScriptedEngine.error("not_found")] }
+            guard let id = params["id"] else { return [ScriptedEngine.error("not_found")] }
+            if leaving.contains(where: { $0.id == id }) {
+                leaving.removeAll { $0.id == id }
+                return result(["id": .string(id)])
+            }
+            guard let found = account(id) else { return [ScriptedEngine.error("not_found")] }
             removed(id)
+            if cutRemovals.remove(id) != nil {
+                leaving.append((id: id, address: found.address, deleted: 100, total: 1000))
+                return [ScriptedEngine.error("accounts.remove_failed")]
+            }
             return result(["id": .string(id)])
         case "accounts.software":
             guard let id = params["account"], account(id) != nil else { return [ScriptedEngine.error("not_found")] }
@@ -385,7 +407,7 @@ struct FakeAccounts: Sendable {
         let rows = list.filter { only == nil || $0.id == only }.map { found -> JSONValue in
             let state = push[found.id] ?? Push()
             return .object([
-                "account": .string(found.id), "enabled": .bool(state.enabled), "offered": .bool(pushOffered && state.offered),
+                "account": .string(found.id), "enabled": .bool(state.enabled),
                 "guide": .string(state.guide), "address": .string(state.address),
                 "address_active": .bool(state.addressActive), "address_dropped": .bool(state.addressDropped)
             ])
@@ -400,6 +422,8 @@ struct FakeAccounts: Sendable {
         if on {
             if needsToken, token == nil { return [ScriptedEngine.error("no_device_token")] }
             if let code = enableFails[id] { return [ScriptedEngine.error(code)] }
+            // The servers are asked only here: none of the account's offers push.
+            if !(push[id] ?? Push()).offered { return [ScriptedEngine.error("push_unsupported")] }
         }
         push[id, default: Push()].enabled = on
         if !on, let code = disableFails[id] { return [ScriptedEngine.error(code)] }

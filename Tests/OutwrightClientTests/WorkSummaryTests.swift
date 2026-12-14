@@ -53,10 +53,19 @@ import Testing
         #expect(both?.state == .checking)
     }
 
+    /// A wait for the owner to sign in is named before any other: it is the owner's to end.
+    @Test func aWaitForASignInIsNamedFirst() {
+        let found = summary([
+            "a1": [EngineWork(kind: .watch, waiting: .signIn)],
+            "a2": [EngineWork(kind: .watch, waiting: .network)]
+        ])
+        #expect(found?.state == .waiting(.signIn))
+    }
+
     /// When every piece waits, the line says on what, the network before the rest.
     @Test func everyPieceWaitingSaysOnWhat() {
         let found = summary([
-            "a1": [EngineWork(kind: .fetchAhead, done: 1, total: 9, waiting: .connection)],
+            "a1": [EngineWork(kind: .fetchAhead, done: 1, total: 9, waiting: .server)],
             "a2": [EngineWork(kind: .watch, waiting: .network)]
         ])
         #expect(found?.state == .waiting(.network))
@@ -77,15 +86,29 @@ import Testing
     /// never shows "0 of 100" for mail that is not coming.
     @Test func aWaitingPieceIsNotCountedAsDownloading() {
         let found = summary(["a1": [
-            EngineWork(kind: .fetchAhead, done: 0, total: 100, waiting: .connection),
+            EngineWork(kind: .fetchAhead, done: 0, total: 100, waiting: .server),
             EngineWork(kind: .sync, folder: "f2")
         ]])
         #expect(found?.state == .checking)
         #expect(found?.fraction == nil)
         let sending = summary(["a1": [
-            EngineWork(kind: .fetchAhead, done: 0, total: 100, waiting: .connection),
+            EngineWork(kind: .fetchAhead, done: 0, total: 100, waiting: .server),
             EngineWork(kind: .queue, done: 1, total: 2)
         ]])
         #expect(sending?.state == .sending)
+    }
+
+    /// Work waiting its turn for one of the account's connections is work under way: the line shows
+    /// the downloads, never a wait for a connection.
+    @Test func aPieceWaitingForAConnectionIsShownAsItsWork() {
+        let alone = summary(["a1": [EngineWork(kind: .fetchAhead, done: 120, total: 3_788, waiting: .connection)]])
+        #expect(alone?.state == .downloading(done: 120, total: 3_788))
+        let beside = summary(["a1": [
+            EngineWork(kind: .fetchAhead, done: 20, total: 100, waiting: .connection),
+            EngineWork(kind: .sync, folder: "f2", waiting: .connection)
+        ]])
+        #expect(beside?.state == .downloading(done: 20, total: 100))
+        let checking = summary(["a1": [EngineWork(kind: .sync, folder: "f2", waiting: .connection)]])
+        #expect(checking?.state == .checking)
     }
 }

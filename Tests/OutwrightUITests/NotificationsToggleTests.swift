@@ -181,6 +181,23 @@ final class Counter: Sendable {
         #expect(await world.pushOn())
     }
 
+    /// An engine that offers no push (no relay) on a phone that could push: on is local notices at
+    /// once, with no wait for APNs and no `push.enable`.
+    @Test func anEngineWithoutPushUsesLocalOnAPhoneThatCouldPush() async throws {
+        let world = try await NotificationsWorld.make(offered: false)
+        let model = try world.model()
+        await model.load()
+        await model.set(true)
+        #expect(model.isOn)
+        #expect(model.isLocal)
+        #expect(model.message == nil)
+        #expect(await world.switched() == true)
+        #expect(await world.world.commands("push.enable").isEmpty)
+        #expect(await world.world.commands("push.token").isEmpty)
+    }
+
+    /// Whether the account's server offers push is asked by switching push on (`push.enable`), and
+    /// nowhere else; a server that offers none leaves the switch on with local notices, unsaid.
     @Test func anAccountPushIsNotOfferedForUsesLocal() async throws {
         let world = try await NotificationsWorld.make { accounts, anna in accounts.push[anna] = .init(offered: false) }
         let model = try world.model()
@@ -188,7 +205,9 @@ final class Counter: Sendable {
         await model.set(true)
         #expect(model.isOn)
         #expect(model.isLocal)
-        #expect(await world.world.commands("push.enable").isEmpty)
+        #expect(model.message == nil)
+        #expect(await world.switched() == true)
+        #expect(await world.world.commands("push.enable").count == 1)
     }
 
     @Test func deniedPermissionLeavesItOff() async throws {
@@ -217,7 +236,7 @@ final class Counter: Sendable {
 
     @Test func aRefusedSwitchOnTurnsItBackOffWithItsMessage() async throws {
         let cases: [(String, NotificationsMessage)] = [
-            ("push_limit", .limit), ("push_refused", .serverRefused), ("push_unsupported", .failed)
+            ("push_limit", .limit), ("push_refused", .serverRefused), ("push_failed", .failed)
         ]
         for (code, message) in cases {
             let world = try await NotificationsWorld.make { accounts, anna in accounts.enableFails[anna] = code }
@@ -255,9 +274,9 @@ final class Counter: Sendable {
         #expect(await world.switched() == false)
     }
 
-    @Test func theSwitchStaysOnWhilePushIsOnEvenWhereNotOfferedNow() async throws {
+    @Test func theSwitchStaysOnWhilePushIsOn() async throws {
         let world = try await NotificationsWorld.make { accounts, anna in
-            accounts.push[anna] = .init(offered: false, enabled: true)
+            accounts.push[anna] = .init(enabled: true)
         }
         let model = try world.model()
         await model.load()

@@ -143,7 +143,7 @@ private struct MacGeneralSettings: View {
     let app: AppModel
     @AppStorage(SettingsKeys.focusedInbox) private var focusedInbox = true
     @AppStorage(SettingsKeys.defaultAccount) private var defaultAccount = ""
-    @AppStorage(SettingsKeys.checkForUpdates) private var checkForUpdates = false
+    @AppStorage(SettingsKeys.checkForUpdates) private var checkForUpdates = true
 
     var body: some View {
         Section {
@@ -170,7 +170,7 @@ private struct MacGeneralSettings: View {
         } header: {
             Text(ui: "Updates")
         } footer: {
-            Text(ui: "Once a day Outwright asks GitHub whether a newer version is out. Nothing about you is sent.")
+            Text(ui: "Once a day Outwright checks whether a newer version is out.")
         }
     }
 }

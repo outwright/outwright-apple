@@ -30,9 +30,10 @@ public struct WorkSummary: Equatable, Sendable {
     public init?(_ activities: some Sequence<AccountActivity>) {
         let pieces = activities.flatMap(\.work).filter { $0.waiting != .setting }
         guard !pieces.isEmpty else { return nil }
-        let running = pieces.filter { $0.waiting == nil }
+        // Work waiting its turn for a connection is under way: the line shows it as its work.
+        let running = pieces.filter { $0.shownWait == nil }
         guard !running.isEmpty else {
-            let waits = pieces.compactMap(\.waiting)
+            let waits = pieces.compactMap(\.shownWait)
             let first = Self.waitOrder.first { waits.contains($0) } ?? waits.first ?? .server
             self.init(state: .waiting(first), fraction: nil)
             return
@@ -51,7 +52,7 @@ public struct WorkSummary: Equatable, Sendable {
     }
 
     /// Which wait the line names when several do: what the owner can act on first.
-    private static let waitOrder: [EngineWait] = [.network, .backoff, .server, .connection]
+    private static let waitOrder: [EngineWait] = [.signIn, .network, .backoff, .server]
 
     /// The pieces' done and total, each done held at its total, summed without overflowing; nil for
     /// no piece.

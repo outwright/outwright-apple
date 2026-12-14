@@ -35,9 +35,9 @@ Under each line are the folder, how far the work has got and how many it handles
 A line that waits says why:
 
 - **Waiting for the server:** the server has not answered yet.
-- **Waiting for a free connection:** the account's connections are in use by work that comes first, such as a message you opened.
 - **Waiting to try again:** the server asked Outwright to wait, or something failed and is tried again shortly.
 - **Waiting for the network:** there is no network, or only mobile data and your settings keep this work off it.
+- **Waiting for you to sign in:** the server refused the account's password or sign-in. Outwright asks it nothing more until you sign in again, change the password in the account's settings, or pull to refresh.
 - **Paused by your settings:** something you turned off in Settings stops it, such as downloading ahead in Mail sync. Work paused this way doesn't show in the status line.
 
 ## Last checked

@@ -103,10 +103,16 @@ public struct SetupNotices: Sendable {
     let anyOn: @Sendable () async -> Bool
     /// Asks the owner once; later calls answer as before.
     let ask: @Sendable () async -> Bool
+    /// Sets push up now for the accounts that came with their notices on, not at a later renewal.
+    let pushUp: @Sendable () async -> Void
 
-    public init(anyOn: @escaping @Sendable () async -> Bool, ask: @escaping @Sendable () async -> Bool) {
+    public init(
+        anyOn: @escaping @Sendable () async -> Bool, ask: @escaping @Sendable () async -> Bool,
+        pushUp: @escaping @Sendable () async -> Void = {}
+    ) {
         self.anyOn = anyOn
         self.ask = ask
+        self.pushUp = pushUp
     }
 
     public static let none = SetupNotices(anyOn: { false }, ask: { false })
