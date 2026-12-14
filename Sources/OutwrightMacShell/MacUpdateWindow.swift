@@ -155,6 +155,6 @@ extension MacUpdates {
                     }
                 }
             },
-            quit: { MacAppDelegate.quit(whateverIsOpen: $0) })
+            quit: { MacAppDelegate.quit(whateverIsOpen: $0) }, running: .live, device: InstallID.current())
     }
 }

@@ -61,6 +61,8 @@ final class FakeSetup: Sendable {
         /// How many jobs were cancelled (their session's cancel), and which: by job id, each job's session.
         var cancelled = 0
         var cancelledJobs: Set<String> = []
+        /// How many times the app renewed push.
+        var pushRenewals = 0
     }
 
     static let twoAccounts = [
@@ -97,6 +99,14 @@ final class FakeSetup: Sendable {
 
     /// A started client on this engine.
     func client() async throws -> EngineClient {
+        await answerCommands()
+        let client = EngineClient(connection: engine, name: "test", version: "1")
+        _ = try await client.start()
+        return client
+    }
+
+    /// The engine answers the setup commands, for a client started elsewhere (an app's).
+    func answerCommands() async {
         let engine = engine
         await engine.setSessionScript { [self] request, _, session in
             await self.answer(request, session: session)
@@ -107,9 +117,6 @@ final class FakeSetup: Sendable {
                 $0.cancelledJobs.insert(session)
             }
         }
-        let client = EngineClient(connection: engine, name: "test", version: "1")
-        _ = try await client.start()
-        return client
     }
 
     // MARK: - The commands
@@ -133,6 +140,10 @@ final class FakeSetup: Sendable {
             return await receive(request, session: session)
         case "setup.send":
             return await send(request, session: session)
+        case "push.renew":
+            // The app's own renewal, as an engine with push answers it: finished.
+            change { $0.pushRenewals += 1 }
+            return [ScriptedEngine.result(.object(["deferred": .bool(false)]))]
         default:
             return [ScriptedEngine.error("unknown_command")]
         }

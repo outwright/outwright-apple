@@ -74,6 +74,37 @@ public struct MacRelease: Equatable, Sendable {
         return MacRelease(version: version, page: page, installer: installer)
     }
 
+    /// The site's answer (`GET /api/mac`), read as hostile: a plain version, its page on
+    /// github.com over https, and the installer `Outwright-X.Y.Z.pkg` of that same version there.
+    public static func parseSite(_ data: Data) -> MacRelease? {
+        guard data.count <= maxAnswer, let answer = try? JSONDecoder().decode(SiteRelease.self, from: data),
+            let version = MacVersion(answer.version), let page = URL(string: answer.page),
+            page.scheme == "https", page.host() == "github.com"
+        else { return nil }
+        let name = "Outwright-\(version.text).pkg"
+        let installer = answer.url.flatMap { URL(string: $0) }.flatMap { url in
+            url.scheme == "https" && url.host() == "github.com" && url.lastPathComponent == name ? url : nil
+        }
+        return MacRelease(version: version, page: page, installer: installer)
+    }
+
+    /// The latest release against the running version: from the site when the build names it,
+    /// reporting what the app runs on, else from the repository on GitHub, reporting nothing.
+    public static func check(
+        current: String, settings: MacUpdateSettings, report: MacCheckReport, fetch: MacReleaseFetch
+    ) async -> MacUpdateCheck {
+        if let endpoint = settings.endpoint {
+            guard var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return .failed }
+            parts.queryItems = report.queryItems
+            guard let url = parts.url, let data = try? await fetch(url), let release = parseSite(data) else {
+                return .failed
+            }
+            return compare(current, release)
+        }
+        guard let repository = settings.repository else { return .failed }
+        return await check(current: current, repository: repository, fetch: fetch)
+    }
+
     /// The latest release of the repository (owner/name) against the running version.
     public static func check(
         current: String, repository: String, fetch: MacReleaseFetch
@@ -81,11 +112,16 @@ public struct MacRelease: Equatable, Sendable {
         guard let url = URL(string: "https://api.github.com/repos/\(repository)/releases/latest"),
             let data = try? await fetch(url), let release = parse(data)
         else { return .failed }
+        return compare(current, release)
+    }
+
+    private static func compare(_ current: String, _ release: MacRelease) -> MacUpdateCheck {
         guard let running = MacVersion(builtFrom: current) else { return .available(release) }
         return running < release.version ? .available(release) : .upToDate
     }
 
-    /// GitHub's API over https, with no cookies or cache, answered within 15 seconds.
+    /// The release's source (the site or GitHub's API) over https, with no cookies or cache,
+    /// answered within 15 seconds.
     public static let liveFetch: MacReleaseFetch = { url throws(MacReleaseError) in
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -100,7 +136,62 @@ public struct MacRelease: Equatable, Sendable {
     }
 }
 
-/// How GitHub is asked: a URL to the bytes it answers.
+/// Who asked for the check: the owner, with Check for Updates, or the app by itself.
+public enum MacCheckTrigger: String, Sendable {
+    case clicked
+    case automatic
+}
+
+/// What this Mac runs: the system's version and the processor.
+public struct MacRunningSystem: Equatable, Sendable {
+    public var osVersion: String
+    public var arch: String
+
+    public init(osVersion: String, arch: String) {
+        self.osVersion = osVersion
+        self.arch = arch
+    }
+
+    public static let unknown = MacRunningSystem(osVersion: "unknown", arch: "unknown")
+
+    /// This Mac: the system's version, and Apple silicon (arm64) or Intel (x86_64), Apple silicon
+    /// also when the app runs translated.
+    public static var live: MacRunningSystem {
+        let system = ProcessInfo.processInfo.operatingSystemVersion
+        var arm: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        let found = sysctlbyname("hw.optional.arm64", &arm, &size, nil, 0) == 0
+        return MacRunningSystem(
+            osVersion: "\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)",
+            arch: found && arm == 1 ? "arm64" : "x86_64")
+    }
+}
+
+/// What a check tells the site about the app: its version, the platform and its version, the
+/// processor, the install's random id and who asked.
+public struct MacCheckReport: Equatable, Sendable {
+    public var appVersion: String
+    public var system: MacRunningSystem
+    public var device: String
+    public var trigger: MacCheckTrigger
+
+    public init(appVersion: String, system: MacRunningSystem, device: String, trigger: MacCheckTrigger) {
+        self.appVersion = appVersion
+        self.system = system
+        self.device = device
+        self.trigger = trigger
+    }
+
+    var queryItems: [URLQueryItem] {
+        [
+            URLQueryItem(name: "version", value: appVersion), URLQueryItem(name: "platform", value: "macos"),
+            URLQueryItem(name: "os_version", value: system.osVersion), URLQueryItem(name: "arch", value: system.arch),
+            URLQueryItem(name: "device", value: device), URLQueryItem(name: "trigger", value: trigger.rawValue)
+        ]
+    }
+}
+
+/// How the release's source is asked: a URL to the bytes it answers.
 public typealias MacReleaseFetch = @Sendable (URL) async throws(MacReleaseError) -> Data
 
 /// What a check for updates found.
@@ -108,6 +199,13 @@ public enum MacUpdateCheck: Equatable, Sendable {
     case upToDate
     case available(MacRelease)
     case failed
+}
+
+/// The site's answer, the fields read; no `url` when the release carries no installer.
+private struct SiteRelease: Decodable {
+    let version: String
+    let url: String?
+    let page: String
 }
 
 /// GitHub's `releases/latest` answer, the fields read.

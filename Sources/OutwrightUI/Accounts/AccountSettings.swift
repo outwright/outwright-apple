@@ -105,10 +105,44 @@ extension SettingsModel {
     /// removal), then the engine removes it with everything kept of it and its password and token
     /// (the server keeps everything), and the contacts it saved to the iPhone's Contacts go. A
     /// folder of it in view gives way to every account's Inbox. While it runs, `removal` names it
-    /// and how far the deletion of its mail has got.
+    /// and how far the deletion of its mail has got. A removal cut off part way (the app suspended)
+    /// is no failure: the engine lists the account as leaving and finishes it (`finishRemovals`).
     public func removeAccount(_ id: String) async throws(AccountSettingsError) {
-        guard let app else { throw .notSaved }
+        guard let app, removal == nil else { throw .notSaved }
         let address = app.engineAccounts.first { $0.id == id }?.address
+        // Named from the start, so no removal cut off is finished beside it meanwhile.
+        removal = AccountRemoval(account: id)
+        if app.push.support != nil {
+            await onEngine { client throws(ClientError) in try await client.disablePush(account: id) }
+        }
+        if await remove(id, address: address) { return }
+        // Cut off by the app's suspension: the engine cannot be asked now, and the removal goes on
+        // once it answers again (`finishRemovals`).
+        if app.engineSuspended { return }
+        // Cut off otherwise part way: the account is leaving, and the engine finishes it; Settings
+        // lists it as being removed meanwhile.
+        await app.reloadEngineAccounts()
+        guard app.engineLeaving.contains(where: { $0.id == id }) else { throw .notSaved }
+    }
+
+    /// Finishes every removal the engine lists as cut off (the app suspended while it ran), one at a
+    /// time, showing each as `removal` while it runs; one cut off again goes on the next time. Each
+    /// removal finished reads the accounts again (`remove`); with none cut off nothing more is read.
+    public func finishRemovals() async {
+        guard removal == nil else { return }
+        guard let list = await onEngine({ client throws(ClientError) in try await client.accountList() }) else {
+            return
+        }
+        for leaving in list.leaving {
+            guard removal == nil else { return }
+            _ = await remove(leaving.id, address: leaving.address.isEmpty ? nil : leaving.address)
+        }
+    }
+
+    /// Has the engine remove the account (`accounts.remove`), named by `removal` with how far the
+    /// deletion of its mail has got, then the phone contacts made for it go and a folder of it in
+    /// view gives way to every account's Inbox. Whether the engine removed it.
+    private func remove(_ id: String, address: String?) async -> Bool {
         removal = AccountRemoval(account: id)
         let (steps, tell) = AsyncStream.makeStream(of: RemoveProgress.self, bufferingPolicy: .bufferingNewest(1))
         let shown = Task { for await step in steps { removal?.progress = step } }
@@ -117,13 +151,11 @@ extension SettingsModel {
             shown.cancel()
             removal = nil
         }
-        if app.push.support != nil {
-            await onEngine { client throws(ClientError) in try await client.disablePush(account: id) }
-        }
+        guard let app else { return false }
         let removed = await onEngineResult { client throws(ClientError) in
             try await client.removeAccount(id) { tell.yield($0) }
         }
-        if case .failure = removed { throw .notSaved }
+        if case .failure = removed { return false }
         // The phone contacts made for it go too; what fails now goes when its contacts next change.
         if let address, let phoneExport = app.phoneExport {
             phoneExport.setSaves(false, address)
@@ -137,6 +169,7 @@ extension SettingsModel {
         if case .folder(let folder) = app.scope, !app.engineFolders.contains(where: { $0.id == folder }) {
             app.openAllInboxes()
         }
+        return true
     }
 
     /// What would be lost by removing the account now: the engine's changes waiting for the server

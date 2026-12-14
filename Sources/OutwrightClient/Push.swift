@@ -3,12 +3,11 @@
 
 public import Foundation
 
-/// How push stands for one account (`push.status`).
+/// How push stands for one account (`push.status`), from what the device holds: whether its server
+/// offers push is asked only by switching it on.
 public struct PushAccountStatus: Sendable, Hashable, Decodable {
     public var account: String
     public var isEnabled: Bool
-    /// Push can be switched on: a method offers it, or an address was issued.
-    public var isOffered: Bool
     /// The setup guide of the method the last switch on tried; nil for none.
     public var guide: String?
     /// The account's push address, issued or on; nil for none. Untrusted text.
@@ -19,12 +18,11 @@ public struct PushAccountStatus: Sendable, Hashable, Decodable {
     public var isAddressDropped: Bool
 
     public init(
-        account: String, isEnabled: Bool, isOffered: Bool, guide: String?, address: String?,
+        account: String, isEnabled: Bool, guide: String?, address: String?,
         isAddressActive: Bool, isAddressDropped: Bool
     ) {
         self.account = account
         self.isEnabled = isEnabled
-        self.isOffered = isOffered
         self.guide = guide
         self.address = address
         self.isAddressActive = isAddressActive
@@ -32,7 +30,7 @@ public struct PushAccountStatus: Sendable, Hashable, Decodable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case account, isEnabled = "enabled", isOffered = "offered", guide, address
+        case account, isEnabled = "enabled", guide, address
         case isAddressActive = "address_active", isAddressDropped = "address_dropped"
     }
 
@@ -45,7 +43,6 @@ public struct PushAccountStatus: Sendable, Hashable, Decodable {
         let flag = { (key: CodingKeys) throws -> Bool in try row.decodeIfPresent(Bool.self, forKey: key) ?? false }
         account = try row.decode(String.self, forKey: .account)
         isEnabled = try flag(.isEnabled)
-        isOffered = try flag(.isOffered)
         guide = try text(.guide)
         address = try text(.address)
         isAddressActive = try flag(.isAddressActive)

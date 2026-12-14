@@ -166,6 +166,7 @@ actor FakeMailEngine {
     }
 
     /// Changes the engine's accounts, settings, push or journal.
+    @discardableResult
     func changeAccounts<Answer: Sendable>(_ body: @Sendable (inout FakeAccounts) -> Answer) -> Answer {
         let answer = body(&accountsFake)
         syncAccounts()

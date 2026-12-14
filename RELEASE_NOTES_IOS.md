@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-## 0.3.3 (2026-12-12)
+## 0.3.4 (2026-12-14)
 
-This is a third correction release for Alpha-2 of Outwright for iOS and iPadOS. 
+This is a correction release for Alpha-2 of Outwright for iOS and iPadOS. 
 
 A known fault is a rare crash while the app is in the background. This release adds better handling of crash reports and correction of possible reasons for that crash to happen.
 
@@ -14,7 +14,7 @@ The engine is new in 0.3.0 and more performant. Test it for performance, if poss
 
 Full support for encrypted mail. Please test it if possible towards other OpenPGP compatible software.
 
-Please report any issues in the app (Help › Report an Issue…) or by email to support@outwright.app
+Please report any issues in the app (Help › Report an Issue…) or by email to support@outwright.
 
 The beta is planned to commence before Christmas.
 
@@ -24,7 +24,13 @@ For more info see https://outwright.app
 
 The mac app is now available for alpha testing. For more info see https://outwright.app/mac
 
-### Changes
+## Changes
+
+- Push did not work after some time
+- Complete sync took long time
+- Various bug fixes
+
+## 0.3.3 (2026-12-12)
 
 - Crash reports are sent to support automatically
 - Bug fixes

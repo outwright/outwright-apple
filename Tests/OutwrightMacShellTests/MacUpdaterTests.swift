@@ -100,7 +100,7 @@ private let brew = URL(fileURLWithPath: "/opt/homebrew/bin/brew")
         let outcome = await MacUpdater(system: system, administrator: admin, installerTeam: "TEAM123456")
             .update(to: release, installation: .homebrew(brew: brew))
         #expect(outcome == .handedToTerminal)
-        #expect(system.log == ["terminal '/opt/homebrew/bin/brew' upgrade outwright"])
+        #expect(system.log == ["terminal '/opt/homebrew/bin/brew' upgrade -y outwright"])
         #expect(admin.asked.withLock { $0 }.isEmpty)
     }
 

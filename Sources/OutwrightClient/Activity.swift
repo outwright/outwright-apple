@@ -22,6 +22,8 @@ public enum EngineWorkKind: Equatable, Hashable, Sendable {
 /// What a piece of the engine's work waits on (protocol.md's activity `waiting`).
 public enum EngineWait: Equatable, Hashable, Sendable {
     case server, connection, backoff, network, setting
+    /// The server refused the account's sign-in: nothing is asked of it until the owner acts.
+    case signIn
     /// A wait a newer engine tells: kept, so the work still shows as waiting.
     case other(String)
 
@@ -32,6 +34,7 @@ public enum EngineWait: Equatable, Hashable, Sendable {
         case "backoff": self = .backoff
         case "network": self = .network
         case "setting": self = .setting
+        case "sign_in": self = .signIn
         default: self = .other(wire)
         }
     }
@@ -75,6 +78,12 @@ public struct EngineWork: Equatable, Hashable, Sendable, Decodable {
     public var waiting: EngineWait?
     /// The sync the owner's opening of the folder started, which the folder's list shows.
     public var opened: Bool
+
+    /// What the owner is shown it waits on: nil while it runs, and while it only waits its turn for
+    /// one of the account's connections, which is work under way to the owner.
+    public var shownWait: EngineWait? {
+        waiting == .connection ? nil : waiting
+    }
 
     public init(
         kind: EngineWorkKind, folder: String? = nil, area: EngineWorkArea? = nil, done: Int = 0, total: Int = 0,

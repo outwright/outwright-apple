@@ -27,6 +27,9 @@ struct MacAccountsSettings: View {
                         .attentionDot(!app.attention(for: account.id).isEmpty, ring: .clear)
                         .tag(account.id)
                     }
+                    ForEach(app.engineLeaving) { leaving in
+                        LeavingAccountRow(leaving, removal: app.settings.removal)
+                    }
                 }
                 .listStyle(.sidebar)
                 Divider()

@@ -339,6 +339,8 @@ public final class SetupModel {
     func askForNotices(after report: SetupReport) async {
         guard report.added.contains(where: { $0.kind == .account }), await notices.anyOn() else { return }
         _ = await notices.ask()
+        // Their switches came on with them: push is set up now, not at the next renewal.
+        await notices.pushUp()
     }
 
     /// The flow is over: an import still asking is stopped, the file made is removed, and so is the

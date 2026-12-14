@@ -161,6 +161,22 @@ import Testing
         }
     }
 
+    /// Accounts brought straight from another device with their notices on have push set up at once.
+    @Test func aMoveSetsPushUpForAccountsThatNotify() async throws {
+        let fake = FakeSetup()
+        let pushed = SetupModelTests.Asked()
+        let setup = SetupModel(
+            client: try await fake.client(), unlock: FakeUnlock(answer: true),
+            notices: SetupNotices(anyOn: { true }, ask: { true }, pushUp: { _ = pushed.ask() }))
+        let receiver = ReceiveSetupModel(setup: setup)
+        await receiver.start()
+        fake.arrive()
+        try await waitUntil { if case .choosing = receiver.state { true } else { false } }
+        await receiver.restoreChosen()
+        try await waitUntil { if case .report = receiver.state { true } else { false } }
+        try await waitUntil { pushed.times == 1 }
+    }
+
     // MARK: Sending
 
     @Test func sendingScansConfirmsAndSends() async throws {

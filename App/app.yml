@@ -20,8 +20,13 @@ settings:
     # The Mac app takes OUTWRIGHT_HOME and OUTWRIGHT_DAEMON from its environment only where this is
     # YES: a development build (make build, make mac); a shipped build never.
     OUTWRIGHT_DEVELOPMENT_OVERRIDES: "NO"
+    # A warning is an error in every build, the app's own code and the packages' alike.
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: "YES"
+    GCC_TREAT_WARNINGS_AS_ERRORS: "YES"
     # Where the Mac app's Check for Updates looks: the public repository's releases (both builds).
     OUTWRIGHT_RELEASE_REPOSITORY: outwright/outwright-apple
+    # Where Check for Updates asks, reporting what the app runs on; none here, so GitHub is asked.
+    OUTWRIGHT_UPDATE_ENDPOINT: ""
 packages:
   Outwright:
     path: ..
@@ -198,6 +203,7 @@ targets:
         # the app installs (none in the open build, which then only links to the release).
         OutwrightReleaseRepository: $(OUTWRIGHT_RELEASE_REPOSITORY)
         OutwrightInstallerTeam: $(OUTWRIGHT_INSTALLER_TEAM)
+        OutwrightUpdateEndpoint: $(OUTWRIGHT_UPDATE_ENDPOINT)
         # The setup file, as on the phone (Settings › Advanced › Back up and move), and messages
         # dragged onto a folder within the app: their ids only (MessageDrag), a type of the app's own
         # so no other app takes or gives it.

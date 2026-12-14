@@ -96,6 +96,14 @@ extension NotificationsModel {
         return renewal != nil
     }
 
+    /// Accounts a setup brought here came with their Notifications switches on: push is renewed now,
+    /// whenever it last was, and counts as not renewed until the engine finished it (before APNs's
+    /// token came, its arrival renews again).
+    func renewPushForAccountsBroughtHere() async {
+        lastRenewal = nil
+        await renewPush()
+    }
+
     /// Whether push was not renewed within the last 12 hours (by the app, or a background refresh
     /// that said so through `pushRenewed`).
     public func isPushRenewalDue(now: Date = Date()) -> Bool {

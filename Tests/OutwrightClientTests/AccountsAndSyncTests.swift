@@ -41,6 +41,31 @@ private func accountJSON(_ id: String, name: String, state: String?, pending: Do
         #expect(accounts[2].sync.state == nil)
     }
 
+    /// The accounts being removed come apart from the accounts, their counts kept within reason
+    /// whatever the engine says; an engine that sends none has none.
+    @Test func accountsBeingRemovedComeApart() async throws {
+        let engine = ScriptedEngine { _, _ in
+            [ScriptedEngine.result(.object([
+                "accounts": .array([accountJSON(accountID, name: "Work", state: "synced")]),
+                "leaving": .array([
+                    .object(["id": .string("b"), "address": .string("b@example.org"), "deleted": .number(5), "total": .number(9)]),
+                    .object(["id": .string("c"), "deleted": .number(-3), "total": .number(-1)]),
+                    .object(["id": .string("d"), "deleted": .number(12), "total": .number(4)])
+                ])
+            ]))]
+        }
+        let list = try await started(engine).accountList()
+        #expect(list.accounts.map(\.id) == [accountID])
+        #expect(list.leaving.map(\.id) == ["b", "c", "d"])
+        #expect(list.leaving.map(\.progress) == [
+            RemoveProgress(deleted: 5, total: 9), RemoveProgress(deleted: 0, total: 0), RemoveProgress(deleted: 4, total: 4)
+        ])
+        let none = ScriptedEngine { _, _ in
+            [ScriptedEngine.result(.object(["accounts": .array([accountJSON(accountID, name: "Work", state: "synced")])]))]
+        }
+        #expect(try await started(none).accountList().leaving.isEmpty)
+    }
+
     /// Each account carries what needs the owner's attention, as the engine holds it; none is none.
     @Test func accountsCarryTheirAttention() async throws {
         let engine = ScriptedEngine { _, _ in

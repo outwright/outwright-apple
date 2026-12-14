@@ -297,6 +297,54 @@ import Testing
         #expect(model.state == .unreadable)
     }
 
+    /// Restored accounts that notify have push set up at once, whatever the owner answers the ask;
+    /// accounts that don't leave push alone.
+    @Test func restoredAccountsThatNotifySetPushUpAtOnce() async throws {
+        let pushed = Asked()
+        let fake = FakeSetup()
+        let url = try Self.file(fake)
+        defer { Self.remove(url) }
+        let model = try await Self.model(
+            fake, notices: SetupNotices(anyOn: { true }, ask: { false }, pushUp: { _ = pushed.ask() }))
+        await model.open(url)
+        await model.enter(Self.typed)
+        await model.restore()
+        #expect(pushed.times == 1)
+
+        let untouched = Asked()
+        let silent = try await Self.model(
+            FakeSetup(), notices: SetupNotices(anyOn: { false }, ask: { false }, pushUp: { _ = untouched.ask() }))
+        await silent.open(url)
+        await silent.enter(Self.typed)
+        await silent.restore()
+        guard case .report = silent.state else {
+            Issue.record("no report: \(silent.state)")
+            return
+        }
+        #expect(untouched.times == 0)
+    }
+
+    /// The app's own setup screens renew push on the engine once restored accounts that notify came.
+    @Test func theAppsSetupRenewsPushForAccountsThatNotify() async throws {
+        let fake = FakeSetup()
+        let url = try Self.file(fake)
+        defer { Self.remove(url) }
+        await fake.answerCommands()
+        let switchOn: [String: JSONValue] = [
+            "key": .string("notifications.pat"), "title": .string("Notifications"), "group": .string("Accounts"),
+            "account": .string("pat"), "control": .string("toggle"), "choices": .array([]), "value": .bool(true)
+        ]
+        await fake.engine.setSettingsAnswer(.object(["snapshot": .object(["fields": .array([.object(switchOn)])])]))
+        let app = AppModel(client: AppModel.engineClient(fake.engine), host: FakeEngineHost())
+        app.push.notifyPermission = { true }
+        await app.startEngine()
+        let model = try #require(app.setup.setupModel())
+        await model.open(url)
+        await model.enter(Self.typed)
+        await model.restore()
+        try await waitUntil { fake.state.pushRenewals > 0 }
+    }
+
     /// A file the engine finds damaged, or of a newer version, says it cannot be opened.
     @Test func aDamagedFileIsUnreadable() async throws {
         let fake = FakeSetup()

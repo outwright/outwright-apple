@@ -92,6 +92,17 @@ import Testing
         #expect(await world.world.commands("push.disable").isEmpty)
     }
 
+    /// A renewal before the engine was told push is included (the app coming to the front at
+    /// launch) restored nothing: push is renewed again right after it is told.
+    @Test func pushIsRenewedOnceTheEngineIsTold() async throws {
+        let world = try await NotificationsWorld.make()
+        world.app.modules.offering = FakeOffering(pushIncluded: true)
+        await world.app.push.renewPush()
+        #expect(await world.world.commands("push.renew").count == 1)
+        await world.app.push.movePushToLocalWhereNotIncluded()
+        #expect(await world.world.commands("push.renew").count == 2)
+    }
+
     @Test func accountWithoutPushIsLeft() async throws {
         let world = try await world(included: false, pushed: false)
         #expect(await world.switched() == nil)

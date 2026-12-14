@@ -9,10 +9,15 @@ import OutwrightUI
 /// When the automatic check runs and what it offers.
 public enum MacAutoCheck {
     static let interval: TimeInterval = 24 * 3600
-    /// The defaults key of the setting (off unless the owner turns it on).
+    /// The defaults key of the setting (on unless the owner turns it off).
     public static let enabledKey = SettingsKeys.checkForUpdates
     static let lastCheckKey = "lastUpdateCheck"
     static let lastOfferedKey = "lastOfferedVersion"
+
+    /// Whether the owner has the automatic check on.
+    public static func isEnabled(_ defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: enabledKey) as? Bool ?? true
+    }
 
     /// Whether a check is due: on, and none in the last day.
     public static func isDue(enabled: Bool, last: Date?, now: Date) -> Bool {
@@ -32,13 +37,17 @@ public enum MacAutoCheck {
 public struct MacUpdateSettings: Equatable, Sendable {
     public var repository: String?
     public var installerTeam: String?
+    /// The site's `GET /api/mac`, which the full build checks with; none in the open build.
+    public var endpoint: URL?
 
-    public init(repository: String?, installerTeam: String?) {
+    public init(repository: String?, installerTeam: String?, endpoint: URL? = nil) {
         self.repository = repository
         self.installerTeam = installerTeam
+        self.endpoint = endpoint
     }
 
-    /// From `OutwrightReleaseRepository` (owner/name) and `OutwrightInstallerTeam`.
+    /// From `OutwrightReleaseRepository` (owner/name), `OutwrightInstallerTeam` and
+    /// `OutwrightUpdateEndpoint` (https).
     public init(build: BuildSettings) {
         let name: (Substring) -> Bool = { part in
             !part.isEmpty && part != "." && part != ".."
@@ -46,8 +55,20 @@ public struct MacUpdateSettings: Equatable, Sendable {
         }
         let parts = build.value("OutwrightReleaseRepository")?.split(separator: "/", omittingEmptySubsequences: false)
         repository = parts.flatMap { $0.count == 2 && $0.allSatisfy(name) ? $0.joined(separator: "/") : nil }
+        endpoint = build.value("OutwrightUpdateEndpoint").flatMap(Self.endpoint)
         installerTeam = build.value("OutwrightInstallerTeam")
             .flatMap { team in team.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } ? team : nil }
+    }
+}
+
+extension MacUpdateSettings {
+    /// An https address with a host and nothing else (no query, user or fragment).
+    static func endpoint(_ text: String) -> URL? {
+        guard let url = URL(string: text), url.scheme == "https", let host = url.host(), !host.isEmpty else {
+            return nil
+        }
+        guard url.query() == nil, url.user() == nil, url.fragment() == nil else { return nil }
+        return url
     }
 }
 
@@ -85,14 +106,20 @@ public final class MacUpdates {
     /// Quits the app; true quits whatever is open (after an uninstall, the daemon gone, nothing can
     /// be kept).
     let quit: @MainActor (_ whateverIsOpen: Bool) -> Void
+    /// What this Mac runs and the install's random id, which a check reports to the site.
+    let running: MacRunningSystem
+    let device: String
 
     public init(
         version: String, settings: MacUpdateSettings, fetch: @escaping MacReleaseFetch, system: any MacSystem,
         administrator: any AdministratorRunning, home: URL,
         installation: @escaping @MainActor () async -> MacInstallation,
         unlink: @escaping @MainActor () throws(MacUpdateError) -> String?,
-        quit: @escaping @MainActor (_ whateverIsOpen: Bool) -> Void = { _ in }
+        quit: @escaping @MainActor (_ whateverIsOpen: Bool) -> Void = { _ in },
+        running: MacRunningSystem = .unknown, device: String = ""
     ) {
+        self.running = running
+        self.device = device
         self.version = version
         self.settings = settings
         self.fetch = fetch
@@ -105,7 +132,7 @@ public final class MacUpdates {
     }
 
     /// Whether this build knows where its releases are.
-    public var canCheck: Bool { settings.repository != nil }
+    public var canCheck: Bool { settings.repository != nil || settings.endpoint != nil }
 
     /// Whether an update or uninstall is under way: nothing else starts meanwhile.
     public var isWorking: Bool { phase == .working }
@@ -115,10 +142,11 @@ public final class MacUpdates {
     /// The running version.
     public var currentVersion: String { version }
 
-    public func check() async {
-        guard let repository = settings.repository, !isWorking else { return }
+    public func check(trigger: MacCheckTrigger = .clicked) async {
+        guard canCheck, !isWorking else { return }
         phase = .checking
-        switch await MacRelease.check(current: version, repository: repository, fetch: fetch) {
+        let report = MacCheckReport(appVersion: version, system: running, device: device, trigger: trigger)
+        switch await MacRelease.check(current: version, settings: settings, report: report, fetch: fetch) {
         case .upToDate: phase = .upToDate
         case .available(let release): phase = .available(release)
         case .failed: phase = .failed
@@ -168,15 +196,15 @@ public final class MacUpdates {
         if quitsOnDismiss { quit(true) }
     }
 
-    /// Checks at launch and then every hour whether a day has passed, while the owner has the
-    /// automatic check on; a new version is offered once.
+    /// Checks at launch and then every hour whether a day has passed, unless the owner has turned
+    /// the automatic check off; a new version is offered once.
     public func runAutomaticChecks(defaults: UserDefaults = .standard) async {
         while !Task.isCancelled {
             let last = defaults.object(forKey: MacAutoCheck.lastCheckKey) as? Date
-            let enabled = defaults.bool(forKey: MacAutoCheck.enabledKey)
+            let enabled = MacAutoCheck.isEnabled(defaults)
             if canCheck, MacAutoCheck.isDue(enabled: enabled, last: last, now: .now), phase == .idle {
                 defaults.set(Date.now, forKey: MacAutoCheck.lastCheckKey)
-                await check()
+                await check(trigger: .automatic)
                 let offered = defaults.string(forKey: MacAutoCheck.lastOfferedKey)
                 if case .available(let release) = phase, MacAutoCheck.shouldOffer(release, lastOffered: offered) {
                     defaults.set(release.version.text, forKey: MacAutoCheck.lastOfferedKey)

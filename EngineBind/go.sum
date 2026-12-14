@@ -26,8 +26,8 @@ github.com/modelcontextprotocol/go-sdk v1.8.0 h1:KIvahhYqwtbeniWVPs3TcXEA7b8jEtw
 github.com/modelcontextprotocol/go-sdk v1.8.0/go.mod h1:dL7u98E/zjJTGzEq+j30jQ8K2k1mb6LeAH4inEcSGts=
 github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL47Hk=
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
-github.com/outwright/outwright-engine v0.3.3 h1:8aFRi85aZG2HOfP5ngjiPWlQDCL6L2nwvu+UirxiBxo=
-github.com/outwright/outwright-engine v0.3.3/go.mod h1:D2ip3c0LtVcIeDNo3SQSyaLpyMIpIRgIABwVNfZ/3us=
+github.com/outwright/outwright-engine v0.3.4 h1:nycNoMa9dJfeA4GearZqfszw2dwYO86oSuOa67PDo24=
+github.com/outwright/outwright-engine v0.3.4/go.mod h1:D2ip3c0LtVcIeDNo3SQSyaLpyMIpIRgIABwVNfZ/3us=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=

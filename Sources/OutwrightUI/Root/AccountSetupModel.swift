@@ -40,7 +40,10 @@ public final class AccountSetupModel: AppDomain {
         guard let app else { return nil }
         let client = app.client
         let ask = app.push.support?.askPermission ?? app.push.notifyPermission
-        let notices = SetupNotices(anyOn: { await NotificationsModel.anyNotificationsOn(client) }, ask: ask)
+        let push = app.push
+        let notices = SetupNotices(
+            anyOn: { await NotificationsModel.anyNotificationsOn(client) }, ask: ask,
+            pushUp: { [weak push] in await push?.renewPushForAccountsBroughtHere() })
         return SetupModel(
             client: client, unlock: SystemDeviceUnlock(), notices: notices, phoneContacts: phoneContactsForSetup())
     }

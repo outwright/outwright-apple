@@ -71,7 +71,7 @@ struct ActivityDetails: View {
             if !facts.isEmpty {
                 Text(verbatim: facts.joined(separator: " · ")).font(.footnote).foregroundStyle(.secondary)
             }
-            if let waiting = work.waiting {
+            if let waiting = work.shownWait {
                 Label { Text(verbatim: Self.why(waiting)) } icon: { Image(systemName: Icons.workWaits) }
                     .font(.footnote).foregroundStyle(Theme.warning)
             }
@@ -123,10 +123,12 @@ struct ActivityDetails: View {
     nonisolated static func why(_ wait: EngineWait) -> String {
         switch wait {
         case .server: L10n.string("Waiting for the server")
-        case .connection: L10n.string("Waiting for a free connection")
+        // Never shown: a wait for a connection is work under way to the owner (`shownWait`).
+        case .connection: L10n.string("Working")
         case .backoff: L10n.string("Waiting to try again")
         case .network: L10n.string("Waiting for the network")
         case .setting: L10n.string("Paused by your settings")
+        case .signIn: L10n.string("Waiting for you to sign in")
         case .other: L10n.string("Waiting")
         }
     }

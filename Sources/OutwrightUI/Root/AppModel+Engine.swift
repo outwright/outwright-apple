@@ -114,6 +114,8 @@ extension AppModel {
     /// asked in vain, and the screens keyed on `engineAnswers` load.
     func engineAnsweredAgain() {
         engineAnswers &+= 1
+        // A removal the suspension cut off goes on.
+        Task { await settings.finishRemovals() }
         mailListeners.removeAll { $0.listener == nil }
         for entry in mailListeners { entry.listener?.engineStarted() }
     }
@@ -127,10 +129,12 @@ extension AppModel {
     /// Reads the engine's accounts again, and each one's settings; with none, and the app on
     /// screen, Add account opens. The account in view, removed, gives way to every Inbox.
     public func reloadEngineAccounts() async {
-        guard let accounts = await onEngine({ client throws(ClientError) in try await client.accounts() }) else {
+        guard let list = await onEngine({ client throws(ClientError) in try await client.accountList() }) else {
             return
         }
+        let accounts = list.accounts
         engineAccounts = accounts
+        engineLeaving = list.leaving
         engineAccountsRead = true
         for account in accounts where Self.hasSynced(account.sync.state) {
             syncedOnce.insert(account.id)

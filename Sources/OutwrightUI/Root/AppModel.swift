@@ -23,6 +23,9 @@ public final class AppModel {
     public internal(set) var engineAccounts: [EngineAccount] = [] { didSet { keepCalendarReads() } }
     /// The engine has answered which accounts there are at least once: none before is not taken for no account.
     public internal(set) var engineAccountsRead = false
+    /// The accounts being removed, apart from `engineAccounts`: a removal cut off (the app
+    /// suspended) that the engine finishes (`SettingsModel.finishRemovals`).
+    public internal(set) var engineLeaving: [EngineLeavingAccount] = []
     /// Each account's settings as the engine last gave them (`accounts.get`), by its id.
     public internal(set) var accountDetails: [String: EngineAccountDetails] = [:]
     /// What Settings changes on the engine: accounts' settings, subscriptions, the default signature.

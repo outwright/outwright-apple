@@ -4,6 +4,7 @@
 import Foundation
 import OutwrightClient
 import OutwrightClientFakes
+import Synchronization
 import Testing
 
 @testable import OutwrightUI
@@ -79,6 +80,40 @@ private func renewing(deferred: Bool, retryAt: String? = nil) -> ScriptedEngine 
         await finished.startEngine()
         await finished.push.renewPushIfDue(now: now)
         #expect(!finished.push.isPushRenewalDue(now: now.addingTimeInterval(60)))
+    }
+
+    /// Accounts a setup brought here renew push at once, though it was just renewed.
+    @Test func accountsBroughtHereRenewPushAtOnce() async throws {
+        let now = Date()
+        let engine = renewing(deferred: false)
+        let app = try newApp(engine)
+        await app.startEngine()
+        await app.push.renewPushIfDue(now: now)
+        #expect(!app.push.isPushRenewalDue(now: now.addingTimeInterval(60)))
+        await app.push.renewPushForAccountsBroughtHere()
+        #expect(await engine.commands.filter { $0.command == "push.renew" }.count == 2)
+    }
+
+    /// Accounts brought here before APNs's token came (their renewal deferred) renew push again when
+    /// it comes, though push was renewed earlier this launch.
+    @Test func accountsBroughtHereBeforeTheTokenRenewPushWhenItComes() async throws {
+        let renewals = Mutex(0)
+        let engine = ScriptedEngine { request, _ in
+            switch request.command {
+            case "push.renew":
+                // The first finishes (no account yet), the next waits for the token.
+                let count = renewals.withLock { $0 += 1; return $0 }
+                return [ScriptedEngine.result(.object(["deferred": .bool(count == 2)]))]
+            case "accounts.list": return [ScriptedEngine.result(.object(["accounts": .array([])]))]
+            default: return [ScriptedEngine.result(.object([:]))]
+            }
+        }
+        let app = try newApp(engine)
+        await app.startEngine()
+        await app.push.renewPushIfDue()
+        await app.push.renewPushForAccountsBroughtHere()
+        await app.push.pushTokenArrived(Data("apns-token".utf8))
+        #expect(renewals.withLock { $0 } == 3)
     }
 
     /// A renewal that names when an account waiting after a failure may be tried again is due again
