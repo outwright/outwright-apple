@@ -23,8 +23,16 @@ public final class NotificationsModel: AppDomain {
     /// The device token APNs gave, and whether the engine has it on this connection.
     @ObservationIgnored public internal(set) var token: Data?
     @ObservationIgnored var tokenHanded = false
+    /// The token being handed, which the next hand follows (#305).
+    @ObservationIgnored var tokenHanding: Task<Task<Void, Never>?, Never>?
     /// When push was last renewed on the engine.
     @ObservationIgnored var lastRenewal: Date?
+    /// The renewal under way, on the engine connection it was started on, and its number: one at a
+    /// time, the next asked for meanwhile waits for it (#302).
+    @ObservationIgnored var renewal: PushRenewing?
+    /// How many renewals were started; how many were asked for (a test waits on it).
+    @ObservationIgnored var renewalsStarted = 0
+    @ObservationIgnored var renewalsAsked = 0
     /// Do Not Disturb as the bell shows it; the value itself is kept in the app group's defaults.
     public internal(set) var doNotDisturbValue = DoNotDisturb()
     @ObservationIgnored var doNotDisturbEnd: Task<Void, Never>?
@@ -51,16 +59,41 @@ extension NotificationsModel {
     /// start of the engine.
     public func pushTokenArrived(_ token: Data) async {
         self.token = token
-        await handPushToken()
+        await handPushTokenInTurn().value?.value
     }
 
-    /// Hands the engine the token APNs gave, once per connection.
-    func handPushToken() async {
-        guard app?.capabilities.pushRegistration == true, let token else { return }
+    /// Hands the token (`handPushToken`) beside the caller, after the hand under way: the engine
+    /// takes it only once a renewal under way there ends, so the start never waits for it (#305),
+    /// and hands in turn keep the token's renewal to one. Answers the hand, which answers the
+    /// renewal it started.
+    @discardableResult
+    func handPushTokenInTurn() -> Task<Task<Void, Never>?, Never> {
+        let previous = tokenHanding
+        let hand = Task { [weak self] () -> Task<Void, Never>? in
+            _ = await previous?.value
+            return await self?.handPushToken()
+        }
+        tokenHanding = hand
+        return hand
+    }
+
+    /// Hands the engine the token APNs gave, once per connection; the renewal it starts, if any,
+    /// which runs on its own: it brings every account in step and may take long (#302).
+    @discardableResult
+    func handPushToken() async -> Task<Void, Never>? {
+        guard app?.capabilities.pushRegistration == true, let token else { return nil }
+        let handedBefore = tokenHanded
         let handed: Void? = await onEngine { client throws(ClientError) in try await client.setPushToken(token) }
-        if handed != nil { tokenHanded = true }
-        // A renewal before the token could set nothing up: renewed now, once this launch.
-        if handed != nil, lastRenewal == nil { await renewPush() }
+        guard handed != nil else { return nil }
+        tokenHanded = true
+        // A renewal before the token could set nothing up: renewed now, once this launch. The token
+        // handed again on this connection joins a renewal under way, which already had it.
+        guard lastRenewal == nil else { return nil }
+        return Task { [weak self] in
+            // A renewal that finished meanwhile already had the token.
+            guard let self, lastRenewal == nil else { return }
+            _ = await renew(after: !handedBefore)
+        }
     }
 
     /// Waits until the engine has the device token, for `limit` at most: switching push on right
@@ -78,15 +111,44 @@ extension NotificationsModel {
     /// to the front.
     public func renewPushIfDue(now: Date = Date()) async {
         guard app?.capabilities.pushRegistration == true, isPushRenewalDue(now: now) else { return }
-        await renewPush(now: now)
+        _ = await renew(now: now, after: false)
     }
 
     /// Renews push on the engine now, whenever it last was (the relay's wake while the app's engine
     /// runs); false when the engine is suspended or the renewal failed.
     @discardableResult
     public func renewPush(now: Date = Date()) async -> Bool {
-        guard app?.capabilities.pushRegistration == true else { return false }
-        let renewal: PushRenewal? = await onEngine { client throws(ClientError) in try await client.renewPush() }
+        await renew(now: now, after: true)
+    }
+
+    /// A renewal on this engine connection, one at a time: with `after`, one started after this was
+    /// asked (what changed since the one under way began is set up too), else the one under way.
+    private func renew(now: Date = Date(), after: Bool) async -> Bool {
+        guard let app, app.capabilities.pushRegistration else { return false }
+        renewalsAsked += 1
+        let connection = ObjectIdentifier(app.client)
+        let asked = renewalsStarted
+        var renewal: PushRenewal?
+        while true {
+            if let current = self.renewal, current.connection == connection {
+                // The task clears `self.renewal` before it ends, so waiting never spins.
+                let answer = await current.task.value
+                guard after, current.number <= asked else { renewal = answer; break }
+                continue
+            }
+            renewalsStarted += 1
+            let number = renewalsStarted
+            let task = Task { [weak self] () -> PushRenewal? in
+                let answer: PushRenewal? = await self?.onEngine { client throws(ClientError) in
+                    try await client.renewPush()
+                }
+                if self?.renewal?.number == number { self?.renewal = nil }
+                return answer
+            }
+            self.renewal = PushRenewing(connection: connection, number: number, task: task)
+            renewal = await task.value
+            break
+        }
         // A renewal the engine deferred (no token from APNs yet) is not counted as made: asked again soon.
         if renewal?.finished == true { lastRenewal = now }
         // An account waiting after a failure makes renewal due again when it may be tried.
@@ -170,4 +232,11 @@ public final class NotifyAtStart {
     var task: Task<Void, Never>?
 
     public init() {}
+}
+
+/// A push renewal under way on one engine connection (`NotificationsModel.renewal`).
+struct PushRenewing {
+    let connection: ObjectIdentifier
+    let number: Int
+    let task: Task<PushRenewal?, Never>
 }

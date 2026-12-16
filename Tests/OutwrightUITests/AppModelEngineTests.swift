@@ -208,6 +208,91 @@ private func renewing(deferred: Bool, retryAt: String? = nil) -> ScriptedEngine 
         #expect(await engine.commands.count == asked)
     }
 
+    /// The engine's start reads the accounts and lists without waiting for push's renewal, which
+    /// brings every account in step and may take long (#302); the renewal ends on its own, once.
+    @Test func theStartDoesNotWaitForPushsRenewal() async throws {
+        let gate = CommandGate()
+        defer { Task { await gate.release() } }
+        let held = ScriptedEngine { request, _ in
+            switch request.command {
+            case "push.renew":
+                await gate.wait()
+                return [ScriptedEngine.result(.object(["deferred": .bool(false)]))]
+            case "accounts.list": return [ScriptedEngine.result(.object(["accounts": .array([account(work, "Work")])]))]
+            default: return [ScriptedEngine.result(.object([:]))]
+            }
+        }
+        let app = try newApp(held)
+        app.push.token = Data("apns-token".utf8)
+        let started = Task { await app.startEngine() }
+        try await waitUntilAsync("the renewal asked for") { await held.commands.contains { $0.command == "push.renew" } }
+        _ = try await finished(started, "the start, the renewal held")
+        #expect(app.engineAccounts.map(\.id) == [work])
+        // APNs's token arriving meanwhile joins the renewal under way instead of asking another.
+        let arrived = Task { await app.push.pushTokenArrived(Data("apns-token".utf8)) }
+        try await waitUntilAsync("the token handed again") {
+            await held.commands.filter { $0.command == "push.token" }.count == 2
+        }
+        try await waitUntil("the token's renewal asked for") { app.push.renewalsAsked == 2 }
+        await gate.release()
+        _ = try await finished(arrived, "the token's arrival, the renewal done")
+        #expect(await held.commands.filter { $0.command == "push.renew" }.count == 1)
+        #expect(!app.push.isPushRenewalDue())
+    }
+
+    /// Renewals asked for while one runs never run beside it: one due joins it, and those that
+    /// must follow a change (push included, accounts brought here) share one renewal after it.
+    @Test func renewalsNeverRunBesideEachOther() async throws {
+        let gate = CommandGate()
+        defer { Task { await gate.release() } }
+        let running = Mutex((now: 0, most: 0))
+        let held = ScriptedEngine { request, _ in
+            switch request.command {
+            case "push.renew":
+                running.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
+                await gate.wait()
+                running.withLock { $0.now -= 1 }
+                return [ScriptedEngine.result(.object(["deferred": .bool(false)]))]
+            case "accounts.list": return [ScriptedEngine.result(.object(["accounts": .array([])]))]
+            default: return [ScriptedEngine.result(.object([:]))]
+            }
+        }
+        let app = try newApp(held)
+        await app.startEngine()
+        let first = Task { await app.push.renewPushForAccountsBroughtHere() }
+        try await waitUntilAsync("the first renewal asked for") { await held.commands.contains { $0.command == "push.renew" } }
+        let due = Task { await app.push.renewPushIfDue() }
+        let brought = Task { await app.push.renewPushForAccountsBroughtHere() }
+        let broughtToo = Task { await app.push.renewPushForAccountsBroughtHere() }
+        try await waitUntil("every renewal asked for") { app.push.renewalsAsked == 4 }
+        await gate.release()
+        for task in [first, due, brought, broughtToo] { _ = try await finished(task, "a renewal") }
+        #expect(running.withLock { $0.most } == 1)
+        #expect(await held.commands.filter { $0.command == "push.renew" }.count == 2)
+    }
+
+    /// An engine started again while the last one's renewal still ran is renewed on its own.
+    @Test func anEngineStartedAgainIsRenewedOnItsOwn() async throws {
+        let gate = CommandGate()
+        defer { Task { await gate.release() } }
+        let first = ScriptedEngine { request, _ in
+            if request.command == "push.renew" { await gate.wait() }
+            return [ScriptedEngine.result(.object(["accounts": .array([])]))]
+        }
+        let second = renewing(deferred: false)
+        let app = try newApp(first, host: FakeEngineHost(connections: [second]))
+        app.push.token = Data("apns-token".utf8)
+        await app.startEngine()
+        try await waitUntilAsync("the first engine's renewal asked for") {
+            await first.commands.contains { $0.command == "push.renew" }
+        }
+        await first.close()
+        try await waitUntil("the first engine gone") { app.engineStatus == .gone }
+        await app.sceneChanged(toActive: true).value
+        try await waitUntil("the second engine renewed") { !app.push.isPushRenewalDue() }
+        #expect(await second.commands.filter { $0.command == "push.renew" }.count == 1)
+    }
+
     @Test func testEngineGoneShowsError() async throws {
         let gate = CommandGate()
         let first = ScriptedEngine { request, _ in
@@ -233,5 +318,92 @@ private func renewing(deferred: Bool, retryAt: String? = nil) -> ScriptedEngine 
         #expect(await host.connectionsGiven == 1)
         #expect(app.engineStatus == .ready)
         #expect(app.engineAccounts.map(\.id) == [work])
+    }
+
+    /// The engine's start reads the accounts without waiting for the push token to be taken, which
+    /// waits for a renewal under way on the engine and may call the relay (#305).
+    @Test func theStartDoesNotWaitForThePushToken() async throws {
+        let gate = CommandGate()
+        defer { Task { await gate.release() } }
+        let held = ScriptedEngine { request, _ in
+            switch request.command {
+            case "push.token": await gate.wait()
+            case "accounts.list": return [ScriptedEngine.result(.object(["accounts": .array([account(work, "Work")])]))]
+            default: break
+            }
+            return [ScriptedEngine.result(.object([:]))]
+        }
+        let app = try newApp(held)
+        app.push.token = Data("apns-token".utf8)
+        let started = Task { await app.startEngine() }
+        try await waitUntilAsync("the token handed") { await held.commands.contains { $0.command == "push.token" } }
+        _ = try await finished(started, "the start, the token held")
+        #expect(app.engineAccounts.map(\.id) == [work])
+        // Taken at last, the token's renewal follows it.
+        await gate.release()
+        try await waitUntilAsync("the token's renewal") { await held.commands.contains { $0.command == "push.renew" } }
+    }
+
+    /// The engine's start reads the accounts and lets the lists list before it tells the engine
+    /// what they do not depend on (the bell, the signature), each a round trip of its own (#311).
+    @Test func theStartReadsTheAccountsBeforeTellingTheRest() async throws {
+        let gate = CommandGate()
+        defer { Task { await gate.release() } }
+        let held = engine([account(work, "Work")])
+        // Every settings request (the bell's, the signature's) waits at the gate.
+        await held.setSettingsScript { _ in
+            await gate.wait()
+            return .null
+        }
+        let app = try newApp(held)
+        let started = Task { await app.startEngine() }
+        try await waitUntil("the accounts read and the lists listing, the settings held") {
+            app.engineAccounts.map(\.id) == [work] && app.engineAnswers > 0
+        }
+        await gate.release()
+        _ = try await finished(started, "the start")
+    }
+
+    /// The engine lays the events out in the phone's zone, which it keeps only while it runs: the
+    /// calendar reads nothing until the start has told it, so no event shows at a wrong time (#311).
+    @Test func theCalendarReadsOnlyOnceTheEngineKnowsTheZone() async throws {
+        let held = engine([account(work, "Work")])
+        held.hold("sync.zone_changed")
+        defer { held.release("sync.zone_changed") }
+        let app = try newApp(held)
+        let started = Task { await app.startEngine() }
+        try await held.whenHeld("sync.zone_changed")
+        #expect(!app.calendarReads.ready, "the calendar waits for the zone")
+        held.release("sync.zone_changed")
+        try await waitUntil("the calendar reads once the zone is told") { app.calendarReads.ready }
+        _ = try await finished(started, "the start")
+    }
+
+    /// At launch the badge is counted once the engine has started, never after push's work, which
+    /// may wait long on a renewal (#306).
+    @Test func theLaunchCountsTheBadgeWithoutWaitingForPush() async throws {
+        let gate = CommandGate()
+        defer { Task { await gate.release() } }
+        let held = ScriptedEngine { request, _ in
+            switch request.command {
+            case "push.renew": await gate.wait()
+            case "push.included": return [ScriptedEngine.result(.object(["included": .bool(true)]))]
+            case "accounts.list": return [ScriptedEngine.result(.object(["accounts": .array([])]))]
+            default: break
+            }
+            return [ScriptedEngine.result(.object([:]))]
+        }
+        let app = try newApp(held)
+        app.push.support = PushSupport(askPermission: { false }, registerForRemote: {})
+        app.setBadge = { _ in }
+        let launched = Task { await app.launchOnEngine(token: { nil }, defaults: freshDefaults()) }
+        try await waitUntilAsync("push renewed after it is told included") {
+            await held.commands.contains { $0.command == "push.renew" }
+        }
+        try await waitUntilAsync("the badge counted, the renewal held") {
+            await held.commands.contains { $0.command == "mail.unread_count" }
+        }
+        await gate.release()
+        _ = try await finished(launched, "the launch")
     }
 }

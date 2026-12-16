@@ -111,8 +111,10 @@ struct FakeAccounts: Sendable {
     /// What changed, in order: `set <key>` for a setting, `push.enable <account>` and
     /// `push.disable <account>` for push.
     private(set) var log: [String] = []
-    /// What `push.included` was last told (`yes` or `no`), nil when never.
-    private(set) var pushIncluded: String?
+    /// What `push.included` was last told (`yes` or `no`), nil when never (a fresh store).
+    var pushIncluded: String?
+    /// Whether `push.included` answers `changed`; false is an engine older than it.
+    var includedAnswersChanged = true
     /// Settings whose change the engine refuses with this code, by key.
     var refusedSettings: [String: String] = [:]
     /// The gate's timed leaves, as the snapshot gives them (RFC 3339), by rule key; setting the
@@ -219,8 +221,11 @@ struct FakeAccounts: Sendable {
             return result([:])
         case "push.included":
             guard pushOffered else { return [ScriptedEngine.error("push_not_offered")] }
+            let changed = pushIncluded != params["included"]
             pushIncluded = params["included"]
-            return result(["included": .bool(params["included"] == "yes")])
+            var answer: [String: JSONValue] = ["included": .bool(params["included"] == "yes")]
+            if includedAnswersChanged { answer["changed"] = .bool(changed) }
+            return result(answer)
         case "push.enable": return pushSwitch(params["account"] ?? "", on: true)
         case "push.disable": return pushSwitch(params["account"] ?? "", on: false)
         case "push.renew":

@@ -104,6 +104,7 @@ struct OutwrightApp: App {
         let engine = PhoneEngine.phone(
             build: EngineBuild.values { settings.value($0) ?? ($0 == "OutwrightVersion" ? EngineBuild.version : nil) },
             home: { () throws(EngineHostError) in try EngineHost.home(appGroup: appGroup) },
+            homeRequests: appGroup.map { DarwinHomeRequests(appGroup: $0) as any HomeRequests } ?? NoHomeRequests(),
             binding: { syncing in
                 EngineServices.make(browser: SignInBrowser.shared, neighbours: syncing).map(GoBinding.init)
             })
@@ -132,10 +133,7 @@ struct OutwrightApp: App {
         let engineHooks = hooks.hooks.compactMap { $0 as? any EngineLaunchHooks }
         Task {
             for hook in engineHooks { await hook.engineReady(engine) }
-            await model.startEngine()
-            await model.push.movePushToLocalWhereNotIncluded()
-            model.showBadge()
-            if let token = AppPush.deviceToken { await model.push.pushTokenArrived(token) }
+            await model.launchOnEngine(token: { AppPush.deviceToken })
         }
         NetworkWatch.start({ [weak model] in model?.networkChanged() }, path: { [weak model] expensive, constrained in
             model?.networkPath(expensive: expensive, constrained: constrained)
@@ -176,7 +174,7 @@ struct OutwrightApp: App {
         return PhoneBackground(
             app: app, oneShot: { await engine.oneShot() },
             inBackground: { UIApplication.shared.applicationState == .background },
-            post: { await NewMailPosting.post($0) })
+            post: { await NewMailPosting.post($0) }, tasks: { UIKitGraceTasks() })
     }
 
     /// A background refresh (`PhoneBackground.refresh`).

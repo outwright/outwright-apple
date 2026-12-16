@@ -103,6 +103,50 @@ import Testing
         #expect(await world.world.commands("push.renew").count == 2)
     }
 
+    /// Renewals this launch: the app coming to the front renews, then the engine is told whether
+    /// push is included.
+    private func launch(_ world: NotificationsWorld) async -> Int {
+        let before = await world.world.commands("push.renew").count
+        await world.app.push.renewPush()
+        await world.app.push.movePushToLocalWhereNotIncluded()
+        return await world.world.commands("push.renew").count - before
+    }
+
+    /// Told as the engine already held it, what the launch's renewal set up was right: push is
+    /// not renewed again (#306).
+    @Test func pushIsNotRenewedAgainWhenTheEngineAnswersUnchanged() async throws {
+        let world = try await NotificationsWorld.make { accounts, _ in accounts.pushIncluded = "yes" }
+        world.app.modules.offering = FakeOffering(pushIncluded: true)
+        #expect(await launch(world) == 1)
+    }
+
+    /// Told otherwise than the engine held, the launch's renewal set nothing up: renewed again.
+    @Test func pushIsRenewedWhenTheEngineAnswersChanged() async throws {
+        let world = try await NotificationsWorld.make { accounts, _ in accounts.pushIncluded = "no" }
+        world.app.modules.offering = FakeOffering(pushIncluded: true)
+        #expect(await launch(world) == 2)
+    }
+
+    /// An engine older than the answer's `changed` (the Mac's daemon) is renewed again, as before.
+    @Test func pushIsRenewedWhenTheEngineDoesNotSayWhetherItChanged() async throws {
+        let world = try await NotificationsWorld.make { accounts, _ in
+            accounts.pushIncluded = "yes"
+            accounts.includedAnswersChanged = false
+        }
+        world.app.modules.offering = FakeOffering(pushIncluded: true)
+        #expect(await launch(world) == 2)
+    }
+
+    /// An engine whose store started afresh (a rebuilt or new home) since the app last told it has
+    /// forgotten: renewed again, whatever the app told before.
+    @Test func pushIsRenewedWhenTheEngineForgotWhatItWasTold() async throws {
+        let world = try await NotificationsWorld.make()
+        world.app.modules.offering = FakeOffering(pushIncluded: true)
+        _ = await launch(world)
+        await world.mail.changeAccounts { $0.pushIncluded = nil }
+        #expect(await launch(world) == 2)
+    }
+
     @Test func accountWithoutPushIsLeft() async throws {
         let world = try await world(included: false, pushed: false)
         #expect(await world.switched() == nil)

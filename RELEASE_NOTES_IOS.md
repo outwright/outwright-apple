@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.3.4 (2026-12-14)
+## 0.3.5 (2026-12-16)
 
 This is a correction release for Alpha-2 of Outwright for iOS and iPadOS. 
 
@@ -26,6 +26,12 @@ The mac app is now available for alpha testing. For more info see https://outwri
 
 ## Changes
 
+- Notifications could stop working
+- Outwright was not ready after opening it from background
+- App crash intermitent when in background
+
+## 0.3.4 (2026-12-14)
+
 - Push did not work after some time
 - Complete sync took long time
 - Various bug fixes
@@ -36,7 +42,7 @@ The mac app is now available for alpha testing. For more info see https://outwri
 - Bug fixes
 
 ## 0.3.2 (2026-12-12)
-
+1
 - Crash report improvments
 
 ## 0.3.1 (2026-12-11)

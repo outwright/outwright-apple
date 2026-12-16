@@ -76,19 +76,28 @@ func oneShotEngine(notices: Int) -> ScriptedEngine {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     func background(
-        steps: Steps, inBackground: Bool, opening: @escaping @Sendable () -> OneShotOpening
+        steps: Steps, inBackground: Bool, tasks: StepTasks? = nil, deadline: TestGate? = nil,
+        openGate: TestGate? = nil, opening: @escaping @Sendable () -> OneShotOpening
     ) -> (PhoneBackground, AppModel) {
         let app = AppModel(client: AppModel.engineClient(ScriptedEngine()), host: StepHost(steps: steps))
         let now = now
         let work = PhoneBackground(
             app: app,
             oneShot: {
+                await openGate?.wait()
                 steps.note("open")
                 return opening()
             },
             inBackground: { inBackground },
             post: { notices in steps.posted.withLock { $0.append(contentsOf: notices) } },
-            defaults: scratchDefaults(), now: { now })
+            defaults: scratchDefaults(), now: { now },
+            tasks: { tasks ?? StepTasks(steps: nil) },
+            wait: { _ in
+                // Without a gate the deadline never comes in the test: the wait ends with its task.
+                guard let deadline else { return await untilCancelled() }
+                await deadline.wait()
+                steps.note("deadline")
+            })
         return (work, app)
     }
 
@@ -96,7 +105,11 @@ func oneShotEngine(notices: Int) -> ScriptedEngine {
         .opened(OneShotEngine(
             connection: engine,
             refresh: { _, deadline in steps.deadlines.withLock { $0.append(deadline) } },
-            close: { steps.note("close") }))
+            close: {
+                await engine.close()
+                steps.note("close")
+            },
+            interrupt: { steps.note("interrupt") }))
     }
 
     @Test func aRefreshInTheBackgroundSuspendsTheAppsEngineFirst() async {
@@ -134,7 +147,10 @@ func oneShotEngine(notices: Int) -> ScriptedEngine {
         await work.refresh()
         let deadlines = steps.deadlines.withLock { $0 }
         #expect(!deadlines.isEmpty)
-        #expect(deadlines.allSatisfy { $0 <= now.addingTimeInterval(BackgroundRefresh.time) })
+        // The engine's close still fits in the refresh's time after the last account's deadline.
+        #expect(deadlines.allSatisfy {
+            $0 <= now.addingTimeInterval(BackgroundRefresh.time - BackgroundRefresh.closeReserve)
+        })
     }
 
     @Test func aRefreshAnnouncesTheNewMail() async {
@@ -179,5 +195,124 @@ func oneShotEngine(notices: Int) -> ScriptedEngine {
         let (work, app) = background(steps: steps, inBackground: true) { .held }
         #expect(!(await work.renewPushOnWake()))
         #expect(app.push.isPushRenewalDue(now: now))
+    }
+
+    // MARK: - #301: the work's window
+
+    /// The one-shot engine is held under a background task of its own, begun before the engine
+    /// opens and ended only once it has closed, for a refresh and the relay's wake alike.
+    @Test func theOneShotEngineIsHeldUnderABackgroundTask() async {
+        for wake in [false, true] {
+            let steps = Steps()
+            let engine = oneShotEngine(notices: 0)
+            let tasks = StepTasks(steps: steps)
+            let (work, _) = background(steps: steps, inBackground: true, tasks: tasks) {
+                self.opened(engine, steps: steps)
+            }
+            if wake { _ = await work.renewPushOnWake() } else { await work.refresh() }
+            #expect(steps.all == ["begin", "suspend", "open", "close", "end"], "wake: \(wake)")
+        }
+    }
+
+    /// An engine that never answers is interrupted and closed at the work's deadline, and the
+    /// background task ends after the close, for a refresh and the relay's wake alike.
+    @Test func anEngineThatNeverAnswersIsClosedAtTheDeadline() async throws {
+        for wake in [false, true] {
+            let steps = Steps()
+            let engine = oneShotEngine(notices: 0)
+            await engine.answerNoHandshake()
+            let deadline = TestGate()
+            defer { deadline.open() }
+            let tasks = StepTasks(steps: steps)
+            let (work, _) = background(steps: steps, inBackground: true, tasks: tasks, deadline: deadline) {
+                self.opened(engine, steps: steps)
+            }
+            let running = Task { @MainActor in
+                if wake { _ = await work.renewPushOnWake() } else { await work.refresh() }
+            }
+            try await waitUntil("the work waiting for its deadline") { deadline.arrived > 0 && steps.all.contains("open") }
+            deadline.open()
+            _ = try await finished(running, "the work, past its deadline")
+            #expect(steps.all == ["begin", "suspend", "open", "deadline", "interrupt", "close", "end"], "wake: \(wake)")
+        }
+    }
+
+    /// iOS ending the background task closes the engine under way at once.
+    @Test func iOSEndingTheTaskClosesTheEngine() async throws {
+        let steps = Steps()
+        let engine = oneShotEngine(notices: 0)
+        await engine.answerNoHandshake()
+        let tasks = StepTasks(steps: steps)
+        let (work, _) = background(steps: steps, inBackground: true, tasks: tasks) { self.opened(engine, steps: steps) }
+        let running = Task { @MainActor in await work.renewPushOnWake() }
+        try await waitUntil("the engine open") { steps.all.contains("open") && tasks.expired != nil }
+        tasks.expired?()
+        #expect(try await finished(running, "the wake, its task ended") == .success(false))
+        #expect(steps.all.contains("close"))
+        #expect(steps.all.firstIndex(of: "interrupt") ?? .max < steps.all.firstIndex(of: "close") ?? 0)
+        // The task ends only once the engine has closed: iOS may suspend the app the moment it ends.
+        #expect(steps.all.firstIndex(of: "close") ?? .max < steps.all.firstIndex(of: "end") ?? 0)
+    }
+
+    /// iOS ending the task while the engine is still opening: the open is waited for and the
+    /// engine closed before the task ends.
+    @Test func iOSEndingTheTaskWhileTheEngineOpensClosesItFirst() async throws {
+        let steps = Steps()
+        let engine = oneShotEngine(notices: 0)
+        let opening = TestGate()
+        defer { opening.open() }
+        let tasks = StepTasks(steps: steps)
+        let (work, _) = background(steps: steps, inBackground: true, tasks: tasks, openGate: opening) {
+            self.opened(engine, steps: steps)
+        }
+        let running = Task { @MainActor in await work.renewPushOnWake() }
+        try await waitUntil("the engine opening") { opening.arrived > 0 && tasks.expired != nil }
+        tasks.expired?()
+        opening.open()
+        #expect(try await finished(running, "the wake, its task ended") == .success(false))
+        #expect(steps.all.firstIndex(of: "close") ?? .max < steps.all.firstIndex(of: "end") ?? 0, "\(steps.all)")
+    }
+
+    /// An engine whose open finishes after iOS ended the task, before the window's end has run, is
+    /// closed and never handed to the work: iOS's time is up from its expiry handler on.
+    @Test func anEngineOpenedAfterIOSEndedTheTaskIsClosedNotHandedOn() async throws {
+        let steps = Steps()
+        let engine = oneShotEngine(notices: 0)
+        let gate = TestGate()
+        defer { gate.open() }
+        let window = OneShotWindow {
+            await gate.wait()
+            return self.opened(engine, steps: steps)
+        }
+        let opening = Task { await window.opening() }
+        try await waitUntil("the engine opening") { gate.arrived > 0 }
+        window.interrupt()
+        gate.open()
+        let opened = try await finished(opening, "the open, after iOS ended the task")
+        if case .success(.failed) = opened {} else { Issue.record("handed on: \(opened)") }
+        #expect(steps.all == ["interrupt", "close"])
+    }
+}
+
+/// UIKit's background task as a test sees it: its begin and end noted, and its expiry fired by hand.
+@MainActor
+final class StepTasks: GraceTasks {
+    let steps: Steps?
+    private(set) var expired: (@MainActor () -> Void)?
+
+    init(steps: Steps?) {
+        self.steps = steps
+    }
+
+    var remaining: TimeInterval { 30 }
+
+    func begin(expired: @escaping @MainActor () -> Void) -> Bool {
+        steps?.note("begin")
+        self.expired = expired
+        return true
+    }
+
+    func end() {
+        steps?.note("end")
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import Foundation
+public import Foundation
 public import OutwrightClient
 
 /// Why the engine's host could not do what it was asked; its words carry no secret.
@@ -54,6 +54,7 @@ extension AppModel {
     /// engine is told the phone's zone first. A failure leaves the engine `gone`.
     public func startEngine() async {
         engineStatus = .starting
+        engineKnowsZone = false
         let client = client
         let hello: Handshake
         do throws(ClientError) {
@@ -80,26 +81,45 @@ extension AppModel {
         await engineAnswered()
     }
 
-    /// What the app reads and tells once the engine answers: the zone, the signature and the push
-    /// token told, an upgrade's handover, the accounts and folders read, the lists listing. A
-    /// suspension meanwhile (the app started in the background, or left soon after) makes most of
-    /// it do nothing: it is marked to run again at the next return to the front.
+    /// The phone's launch on its engine: started, the badge counted, push moved over where the
+    /// offering leaves it out, and APNs's `token` handed when it has come by then. The badge never
+    /// waits for push's work, which may wait long on a renewal (#306).
+    public func launchOnEngine(token: () -> Data?, defaults: UserDefaults = .standard) async {
+        await startEngine()
+        showBadge(defaults: defaults)
+        await push.movePushToLocalWhereNotIncluded()
+        if let token = token() { await push.pushTokenArrived(token) }
+    }
+
+    /// What the app reads and tells once the engine answers: an upgrade's handover, the accounts
+    /// and folders read, the lists listing; then what they do not depend on told (the connection,
+    /// the bell, the signature), each a round trip the lists never wait for (#311), and the push
+    /// token handed beside it all (#305). A suspension meanwhile (the app started in the
+    /// background, or left soon after) makes most of it do nothing: it is marked to run again at
+    /// the next return to the front.
     func engineAnswered() async {
         let suspensions = engineSuspensions
         engineStartCutShort = false
-        await tellEngineTheZone()
-        await tellEngineTheConnection(again: true)
-        await push.tellEngineTheBell()
-        await settings.tellEngineTheDefaultSignature()
-        await push.handPushToken()
+        // Taking the token waits for a renewal under way on the engine, which may call the relay.
+        push.handPushTokenInTurn()
         // An upgrade's handover first: the accounts it brings are the ones read next.
         await handover.run()
         // Another reading is still handing over: it reads the accounts once they are all here.
-        guard !handover.running else { return }
-        await reloadEngineAccounts()
-        await reloadEngineFolders()
+        let readingNow = !handover.running
+        // The engine keeps the phone's zone only while it runs, and lays the events out in it: told
+        // before the accounts are read, which the calendar reads on, and before the screens load.
+        await tellEngineTheZone()
+        engineKnowsZone = true
+        if readingNow {
+            await reloadEngineAccounts()
+            await reloadEngineFolders()
+        }
         // A list made before the engine answered (at launch) lists now.
-        engineAnsweredAgain()
+        if readingNow { engineAnsweredAgain() }
+        await tellEngineTheConnection(again: true)
+        await push.tellEngineTheBell()
+        await settings.tellEngineTheDefaultSignature()
+        guard readingNow else { return }
         // Once shown, the badge is counted on the engine that answers now: a daemon reached late
         // or restarted counted nothing meanwhile, and may have lost the Focused setting.
         countBadge(tellingFocus: true)

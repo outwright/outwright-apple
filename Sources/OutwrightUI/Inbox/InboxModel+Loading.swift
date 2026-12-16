@@ -100,6 +100,15 @@ extension InboxModel {
         }
     }
 
+    /// The end of the list stayed in view while the list grew, the owner not scrolling: it reads on
+    /// by itself only while the list holds less than a page, which a screen may show whole, and never
+    /// so far that a page is let go of above. So a list never pages itself down past its newest mail.
+    public func loadMoreInView() async {
+        await settled()
+        guard list.count < Self.page, heldPages.count < Self.pagesHeld else { return }
+        await loadMore()
+    }
+
     /// How many times a read at an end of the list is begun again when reloads keep overtaking it.
     nonisolated static let overtakenReads = 3
 

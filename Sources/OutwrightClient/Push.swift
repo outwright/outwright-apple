@@ -115,9 +115,10 @@ public struct PushReceived: Sendable, Equatable, Decodable {
 /// An answer this client reads nothing of.
 private struct PushDone: Decodable, Sendable {}
 
-/// `push.included`'s answer.
+/// `push.included`'s answer: `changed` is left out by an engine older than it.
 private struct PushIncluded: Decodable, Sendable {
     let included: Bool
+    let changed: Bool?
 }
 
 /// What `push.renew` answers: `deferred` when something could not be checked or restored yet,
@@ -158,9 +159,12 @@ extension EngineClient {
     }
 
     /// Tells the engine whether push is included for the owner (`push.included`): its renewal sets
-    /// push up again for a switched-on account only where it is.
-    public func setPushIncluded(_ included: Bool) async throws(ClientError) {
-        _ = try await call("push.included", ["included": included ? "yes" : "no"], as: PushIncluded.self)
+    /// push up again for a switched-on account only where it is. Answers whether that changed what
+    /// the engine kept; an older engine that does not say counts as changed.
+    @discardableResult
+    public func setPushIncluded(_ included: Bool) async throws(ClientError) -> Bool {
+        try await call("push.included", ["included": included ? "yes" : "no"], as: PushIncluded.self).value
+            .changed ?? true
     }
 
     /// Switches the account's push on (`push.enable`); answers whether it is on.
