@@ -11,16 +11,18 @@ public import OutwrightClient
 public typealias PhoneEngine = EngineLifecycle
 
 extension EngineLifecycle {
-    /// The phone's engine on `home`: `binding` gives the bound engine with the phone's services
+    /// The phone's engine on `home`, asking the notification extension for it through
+    /// `homeRequests` when it holds it: `binding` gives the bound engine with the phone's services
     /// (with Bonjour while `syncing`, for the app), nil when they cannot be made.
     public static func phone(
         build: Data, home: @escaping @Sendable () throws(EngineHostError) -> URL, patience: Duration = .seconds(30),
+        homeRequests: any HomeRequests = NoHomeRequests(),
         binding: @escaping @Sendable (_ syncing: Bool) -> (any EngineBinding)?
     ) -> EngineLifecycle {
         EngineLifecycle(
             start: { await HostedEngine.open(build: build, home: home, syncing: true, binding: binding) },
             once: { await HostedEngine.open(build: build, home: home, syncing: false, binding: binding) },
-            patience: patience)
+            patience: patience, askHome: { homeRequests.ask() })
     }
 }
 

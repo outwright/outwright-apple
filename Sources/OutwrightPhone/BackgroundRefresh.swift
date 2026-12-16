@@ -19,6 +19,10 @@ public enum BackgroundRefresh {
     public static let interval: TimeInterval = 15 * 60
     /// The refresh's time: iOS gives a background refresh about 30 s.
     public static let time: TimeInterval = 25
+    /// What the work's deadline keeps back of `time` for the one-shot engine's close: the Go
+    /// engine's close may take a few seconds (the reminders' hand-over, the work behind the answers
+    /// and the journal's flush, each bounded), and must end before iOS's time does (#301).
+    public static let closeReserve: TimeInterval = 7
     /// The grace a cold background launch's engine gets to be suspended in (it may be replaying its
     /// queue), before the one-shot engine takes the home.
     public static let launchGrace = Duration.seconds(3)

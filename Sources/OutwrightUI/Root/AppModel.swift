@@ -64,6 +64,9 @@ public final class AppModel {
     @ObservationIgnored var mailListeners: [WeakMailListener] = []
     /// In the background with the engine suspended: nothing is asked of it until the return.
     @ObservationIgnored var engineSuspended = false { didSet { keepCalendarReads() } }
+    /// The engine answering now has been told the phone's zone, which it lays the events out in
+    /// and keeps only while it runs: the calendar reads nothing before (#311).
+    @ObservationIgnored var engineKnowsZone = false { didSet { keepCalendarReads() } }
     /// How often the engine was suspended, and whether a suspension cut `engineAnswered` short.
     @ObservationIgnored var engineSuspensions = 0
     /// The last suspension still held a file: work outliving its grace keeps a store connection

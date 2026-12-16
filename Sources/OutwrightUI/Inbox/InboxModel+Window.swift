@@ -95,7 +95,8 @@ extension InboxModel {
     /// pages at the window's end let go of. They are read on for one page less than the window holds,
     /// so its top page (what is shown) stays: when even that many do not meet it (much mail came
     /// above), the list starts again at its top, as the rows between could not be held at once.
-    /// A reload that overtakes the read makes it read again.
+    /// A reload, or a page let go of above by the end of the list, that overtakes the read makes it
+    /// read again.
     public func loadAbove() async {
         for _ in 0..<Self.overtakenReads {
             await settled()
@@ -125,8 +126,10 @@ extension InboxModel {
             }
             return .pages(pages)
         }
-        guard shown == switches, pagesAbove.last == page else { return .done }
-        guard wanted == loads else { return .overtaken }
+        guard shown == switches else { return .done }
+        // The end of the list let go of more pages above, or a reload read the list meanwhile: what
+        // was read may not meet what is held now, so it is read again for that.
+        guard pagesAbove.last == page, wanted == loads else { return .overtaken }
         guard case .success(let read) = found else { return .done }
         take(read, for: page)
         return .done

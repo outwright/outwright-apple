@@ -133,6 +133,9 @@ struct MailListEdge: View {
     let style: MailListStyle
     /// The edge's height on the roomy list, growing with the text.
     @ScaledMetric(relativeTo: .body) private var height: CGFloat = 44
+    /// The end has stayed in view since it came into view: the list growing under it is no reach of
+    /// the owner's.
+    @State private var inView = false
 
     var body: some View {
         HStack {
@@ -148,9 +151,14 @@ struct MailListEdge: View {
         .task(id: edge == .top ? inbox.aboveReads : inbox.limit) {
             switch edge {
             case .top: await inbox.loadAbove()
-            case .end: await inbox.loadMore()
+            case .end where inView: await inbox.loadMoreInView()
+            case .end:
+                inView = true
+                await inbox.loadMore()
             }
         }
+        // Reached again after it left the view, the end reads a page more.
+        .onDisappear { inView = false }
     }
 
     private var isWaiting: Bool {

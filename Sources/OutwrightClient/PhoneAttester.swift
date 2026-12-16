@@ -45,11 +45,6 @@ enum AttestFailure {
         @unknown default: return "other"
         }
     }
-
-    /// Whether the failure is DeviceCheck's word that the key is not one the system has.
-    static func isInvalidKey(_ error: PlatformError) -> Bool {
-        error.text.hasSuffix(".invalid_key]")
-    }
 }
 
 /// DeviceCheck's App Attest service.
@@ -136,10 +131,9 @@ public final class PhoneAttester: Sendable {
         }
         let attest = attest
         let hash = Self.hash(challenge)
-        return try forgettingAnInvalidKey(
-            waited(within: Self.patience, timeout: Self.timeout(.attest)) { () throws(PlatformError) in
-                try await attest.attestKey(keyID, clientDataHash: hash)
-            })
+        return try waited(within: Self.patience, timeout: Self.timeout(.attest)) { () throws(PlatformError) in
+            try await attest.attestKey(keyID, clientDataHash: hash)
+        }.get()
     }
 
     public func assert(_ keyID: String?, challenge: String?) throws(PlatformError) -> Data {
@@ -148,22 +142,9 @@ public final class PhoneAttester: Sendable {
         }
         let attest = attest
         let hash = Self.hash(challenge)
-        return try forgettingAnInvalidKey(
-            waited(within: Self.patience, timeout: Self.timeout(.assert)) { () throws(PlatformError) in
-                try await attest.generateAssertion(keyID, clientDataHash: hash)
-            })
-    }
-
-    /// The outcome's value, or its failure; a key the system no longer has (a restore to another
-    /// device) is dropped first, so the next `keyID` makes a new one.
-    private func forgettingAnInvalidKey(_ outcome: Result<Data, PlatformError>) throws(PlatformError) -> Data {
-        switch outcome {
-        case .success(let data):
-            return data
-        case .failure(let error):
-            if AttestFailure.isInvalidKey(error) { forgetKey() }
-            throw error
-        }
+        return try waited(within: Self.patience, timeout: Self.timeout(.assert)) { () throws(PlatformError) in
+            try await attest.generateAssertion(keyID, clientDataHash: hash)
+        }.get()
     }
 
     /// App Attest not answering call within `patience`.
@@ -171,6 +152,8 @@ public final class PhoneAttester: Sendable {
         AttestFailure.error(call, "timeout", text: "no answer")
     }
 
+    /// Drops the key, so the next `keyID` makes a new one: the engine's call, when App Attest
+    /// refuses the key (its code says which failures do).
     public func forgetKey() {
         _ = items.delete(service: service, account: Self.slot)
     }

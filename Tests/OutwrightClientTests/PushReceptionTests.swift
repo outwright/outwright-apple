@@ -34,6 +34,39 @@ func push(_ info: [AnyHashable: Any] = ["s": "sub-1"]) -> UNNotificationContent 
     return content
 }
 
+/// The app's requests for the home, asked by the test: every watch not ended hears each ask.
+private final class AskedHome: HomeRequests {
+    private let watchers = Mutex<[Int: @Sendable () -> Void]>([:])
+    private let next = Mutex(0)
+    /// The home is asked for the moment a watch begins: the app's ask landing as the push starts.
+    private let asksAsItWatches: Bool
+
+    init(asksAsItWatches: Bool = false) {
+        self.asksAsItWatches = asksAsItWatches
+    }
+
+    var watching: Int { watchers.withLock { $0.count } }
+
+    func ask() {
+        for asked in watchers.withLock({ Array($0.values) }) { asked() }
+    }
+
+    func watch(_ asked: @escaping @Sendable () -> Void) -> any HomeRequestWatch {
+        let key = next.withLock { next in
+            next += 1
+            return next
+        }
+        watchers.withLock { $0[key] = asked }
+        if asksAsItWatches { asked() }
+        return Watch { self.watchers.withLock { _ = $0.removeValue(forKey: key) } }
+    }
+
+    private struct Watch: HomeRequestWatch {
+        let ending: @Sendable () -> Void
+        func end() { ending() }
+    }
+}
+
 private let receptionWords = PushWords(protectedBody: "Encrypted") { "\($0) new messages" }
 
 @Suite struct PushReceptionTests {
@@ -104,6 +137,93 @@ private let receptionWords = PushWords(protectedBody: "Encrypted") { "\($0) new 
         reception.timeWillExpire()
         _ = try await handed.first()
         reception.timeWillExpire()
+        try await settled(reception)
+        #expect(handed.all.count == 1)
+    }
+
+    /// The app comes to the front while the extension fetches (a fetch far from its deadline): it
+    /// asks for the home, and the extension closes its engine and hands over the push as it came at
+    /// once, rather than holding the home until its deadline (#310).
+    @Test func theAppAskingForTheHomeClosesTheEngineAndDeliversAtOnce() async throws {
+        let handed = Handed()
+        let asked = AskedHome()
+        let engine = ScriptedEngine()
+        engine.hold("push.received")
+        defer { engine.release("push.received") }
+        let closed = Mutex(false)
+        let reception = PushReception(
+            words: receptionWords, budget: .seconds(3600), deadline: .seconds(3600), quietNow: { false },
+            hasContainer: { _ in true }, homeRequests: asked,
+            open: { _ in
+                .opened(engine) {
+                    closed.withLock { $0 = true }
+                    await engine.close()
+                }
+            })
+        reception.receive(push(), appGroup: "group.example", deliver: handed.hand)
+        try await engine.whenHeld("push.received")
+        asked.ask()
+        let content = try await handed.first()
+        #expect(content?.body == "New mail")
+        #expect(closed.withLock { $0 })
+        try await settled(reception)
+        #expect(handed.all.count == 1)
+        #expect(asked.watching == 0, "the watch ends with the push")
+    }
+
+    /// A reception whose engine is the one given the first time it opens, the home held by it after.
+    private func holdingReception(
+        _ asked: AskedHome, engine: ScriptedEngine, closed: @escaping @Sendable () -> Void = {}
+    ) -> PushReception {
+        let opened = Mutex(false)
+        return PushReception(
+            words: receptionWords, budget: .seconds(3600), deadline: .seconds(3600), quietNow: { false },
+            hasContainer: { _ in true }, homeRequests: asked,
+            open: { _ in
+                let first = opened.withLock { opened -> Bool in
+                    defer { opened = true }
+                    return !opened
+                }
+                guard first else { return .held }
+                return .opened(engine) {
+                    closed()
+                    await engine.close()
+                }
+            })
+    }
+
+    /// A second push comes while the first one's engine holds the home: the app's ask reaches both,
+    /// the first one's engine closes and both go out at once (#310).
+    @Test func anAskEndsEveryPushAtWork() async throws {
+        let handed = Handed()
+        let asked = AskedHome()
+        let engine = ScriptedEngine()
+        engine.hold("push.received")
+        defer { engine.release("push.received") }
+        let closed = Mutex(false)
+        let reception = holdingReception(asked, engine: engine) { closed.withLock { $0 = true } }
+        reception.receive(push(), appGroup: "group.example", deliver: handed.hand)
+        try await engine.whenHeld("push.received")
+        reception.receive(push(), appGroup: "group.example", deliver: handed.hand)
+        asked.ask()
+        try await waitUntilAsync("both pushes handed over") { handed.all.count == 2 }
+        #expect(closed.withLock { $0 })
+        try await settled(reception)
+        #expect(handed.all.count == 2)
+        #expect(asked.watching == 0, "the watch ends with the last push")
+    }
+
+    /// The app asks as the push's watch begins: the push is already at work, so the ask ends it (#310).
+    @Test func anAskAsTheWatchBeginsEndsThePush() async throws {
+        let handed = Handed()
+        let asked = AskedHome(asksAsItWatches: true)
+        let engine = ScriptedEngine()
+        engine.hold("push.received")
+        defer { engine.release("push.received") }
+        let reception = holdingReception(asked, engine: engine)
+        reception.receive(push(), appGroup: "group.example", deliver: handed.hand)
+        let content = try await handed.first()
+        #expect(content?.body == "New mail")
         try await settled(reception)
         #expect(handed.all.count == 1)
     }

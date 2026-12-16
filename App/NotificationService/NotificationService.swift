@@ -6,13 +6,17 @@ import OutwrightClient
 import UserNotifications
 
 /// Runs when a push comes: what it does is OutwrightClient's `PushReception`; this is its principal
-/// class, its words, and the one-shot engine of this build's composition on the app group's home.
+/// class, its words, the app's requests for the home (a Darwin notification under the app group), and
+/// the one-shot engine of this build's composition on the app group's home.
 final class NotificationService: UNNotificationServiceExtension {
     private let reception = PushReception(
         words: PushWords(protectedBody: String(localized: "push.encrypted")) { count in
             String(localized: "push.newMessages \(count)")
         },
         hasContainer: { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil },
+        homeRequests: EngineBuild.value("OutwrightAppGroup").map {
+            DarwinHomeRequests(appGroup: $0) as any HomeRequests
+        } ?? NoHomeRequests(),
         open: { appGroup in await NotificationService.open(appGroup: appGroup) })
 
     override func didReceive(

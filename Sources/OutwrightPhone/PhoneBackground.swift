@@ -15,13 +15,19 @@ public struct PhoneBackground {
     private let post: @Sendable ([PlannedNotice]) async -> Void
     private let defaults: UserDefaults
     private let now: @Sendable () -> Date
+    private let tasks: @MainActor () -> any GraceTasks
+    private let wait: (@Sendable (Date) async -> Void)?
 
     /// `oneShot` opens the one-shot engine (the app's engine's), `inBackground` says whether iOS
-    /// has the app in the background, `post` posts the new-mail notices.
+    /// has the app in the background, `post` posts the new-mail notices. `tasks` makes the
+    /// background task each piece of work runs in; `wait` returns at a date (nil: the system's
+    /// clock).
     public init(
         app: AppModel, oneShot: @escaping @Sendable () async -> OneShotOpening,
         inBackground: @escaping @MainActor () -> Bool, post: @escaping @Sendable ([PlannedNotice]) async -> Void,
-        defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = Date.init
+        defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = Date.init,
+        tasks: @escaping @MainActor () -> any GraceTasks = { NoGraceTasks() },
+        wait: (@Sendable (Date) async -> Void)? = nil
     ) {
         self.app = app
         self.oneShot = oneShot
@@ -29,6 +35,8 @@ public struct PhoneBackground {
         self.post = post
         self.defaults = defaults
         self.now = now
+        self.tasks = tasks
+        self.wait = wait
     }
 
     /// A background refresh on the one-shot engine: every account brought in step within the
@@ -36,12 +44,17 @@ public struct PhoneBackground {
     /// suspended first (a launch into the background started it running); while it still runs (the
     /// owner came back meanwhile) the home is held and it is left to sync and announce.
     public func refresh() async {
-        await suspendIfInBackground()
+        // The refresh's time counts from its start: the app's engine's suspension is part of it.
+        let deadline = now().addingTimeInterval(BackgroundRefresh.time - BackgroundRefresh.closeReserve)
         let renew = app.push.isPushRenewalDue(now: now())
         let focusedOnly = defaults.object(forKey: SettingsKeys.focusedInbox) as? Bool ?? true
-        let outcome = await BackgroundWork.refresh(
-            open: oneShot, until: now().addingTimeInterval(BackgroundRefresh.time), focusedOnly: focusedOnly,
-            renewPush: renew, token: app.push.token, now: now)
+        let token = app.push.token
+        let now = now
+        let outcome = await inWindow(until: deadline, tasks: tasks(), wait: deadlineWait, oneShot: oneShot) { open in
+            await suspendIfInBackground()
+            return await BackgroundWork.refresh(
+                open: open, until: deadline, focusedOnly: focusedOnly, renewPush: renew, token: token, now: now)
+        }
         switch outcome {
         case .done(let batches):
             if renew { app.push.pushRenewed(at: now()) }
@@ -59,10 +72,22 @@ public struct PhoneBackground {
         if app.isEngineRunning, !inBackground() {
             return await app.push.renewPush(now: now())
         }
-        await suspendIfInBackground()
-        guard await BackgroundWork.renewPush(open: oneShot, token: app.push.token) == .renewed else { return false }
+        let deadline = now().addingTimeInterval(BackgroundRefresh.time - BackgroundRefresh.closeReserve)
+        let token = app.push.token
+        let outcome = await inWindow(until: deadline, tasks: tasks(), wait: deadlineWait, oneShot: oneShot) { open in
+            await suspendIfInBackground()
+            return await BackgroundWork.renewPush(open: open, token: token)
+        }
+        guard outcome == .renewed else { return false }
         app.push.pushRenewed(at: now())
         return true
+    }
+
+    /// Returns at a date: the test's, or the system clock's.
+    private var deadlineWait: @Sendable (Date) async -> Void {
+        if let wait { return wait }
+        let now = now
+        return { date in try? await Task.sleep(for: .seconds(max(0, date.timeIntervalSince(now())))) }
     }
 
     /// A launch into the background (iOS woke the app for a refresh or a push) starts the engine
@@ -72,4 +97,12 @@ public struct PhoneBackground {
         guard inBackground() else { return }
         await app.sceneChanged(toActive: false, grace: BackgroundRefresh.launchGrace).value
     }
+}
+
+/// No background task: where there is no UIKit to give one (a test, a preview).
+public final class NoGraceTasks: GraceTasks {
+    public init() {}
+    public var remaining: TimeInterval { 0 }
+    public func begin(expired: @escaping @MainActor () -> Void) -> Bool { false }
+    public func end() {}
 }

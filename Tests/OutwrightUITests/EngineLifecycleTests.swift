@@ -17,6 +17,7 @@ private final class MemoryEngine: StartedEngine {
         var resumes = 0
         var heldResumes = 0
         var closed = false
+        var interrupted = false
     }
 
     private let state = Mutex(State())
@@ -29,6 +30,8 @@ private final class MemoryEngine: StartedEngine {
 
     var suspended: Bool { state.withLock { $0.suspended } }
     var resumes: Int { state.withLock { $0.resumes } }
+    var closed: Bool { state.withLock { $0.closed } }
+    var interrupted: Bool { state.withLock { $0.interrupted } }
 
     func connection() throws(EngineHostFailure) -> any EngineConnection {
         ScriptedEngine()
@@ -53,7 +56,9 @@ private final class MemoryEngine: StartedEngine {
     }
 
     func refresh(account: String, deadline: Date) async {}
-    func interrupt() {}
+    func interrupt() {
+        state.withLock { $0.interrupted = true }
+    }
 
     func close() {
         state.withLock { $0.closed = true }
@@ -122,10 +127,21 @@ private final class Starts: Sendable {
     }
 }
 
-private func lifecycle(_ starts: Starts, patience: Duration = .seconds(5)) -> EngineLifecycle {
+/// How often the lifecycle asked the notification extension for the home.
+private final class Asks: Sendable {
+    private let count = Mutex(0)
+    var made: Int { count.withLock { $0 } }
+    func ask() { count.withLock { $0 += 1 } }
+}
+
+private func lifecycle(
+    _ starts: Starts, patience: Duration = .seconds(5), asks: Asks? = nil,
+    once: @escaping EngineLifecycle.Opening = { .failure(EngineHostFailure(reason: "no one-shot")) }
+) -> EngineLifecycle {
     EngineLifecycle(
-        start: { starts.start() }, once: { .failure(EngineHostFailure(reason: "no one-shot")) },
-        retry: .milliseconds(5), patience: patience, clock: starts.clock.lifecycle)
+        start: { starts.start() }, once: once,
+        retry: .milliseconds(5), patience: patience, clock: starts.clock.lifecycle,
+        askHome: { asks?.ask() })
 }
 
 @Suite struct EngineLifecycleTests {
@@ -182,5 +198,47 @@ private func lifecycle(_ starts: Starts, patience: Duration = .seconds(5)) -> En
         _ = try await connected.value
         try await resumed.value
         #expect(!starts.engine.suspended)
+    }
+
+    /// Background work on the one-shot engine that never ends of itself (a refresh far from its
+    /// deadline): the return to the front ends it at once, interrupted and closed, rather than
+    /// waiting for it (#304).
+    @Test func aResumeEndsTheOneShotEngineOpenRatherThanWaitingForIt() async throws {
+        let starts = Starts(held: 0)
+        let oneShot = MemoryEngine()
+        let engine = lifecycle(starts) { .success(oneShot) }
+        _ = try await engine.connection()
+        try await engine.suspend(grace: .zero)
+        guard case .opened = await engine.oneShot() else {
+            Issue.record("the one-shot engine did not open")
+            return
+        }
+        // The work holds the engine and never closes it itself.
+        let resumed = Task { try await engine.resume() }
+        _ = try await finished(resumed, "the resume").get()
+        #expect(oneShot.interrupted)
+        #expect(oneShot.closed)
+        #expect(!starts.engine.suspended)
+    }
+
+    /// The start finds the home held (the extension at work on a push): it asks the extension for
+    /// the home each time it finds it held, so the extension lets go rather than fetching on (#310).
+    @Test func aStartOnAHeldHomeAsksForIt() async throws {
+        let asks = Asks()
+        let starts = Starts(held: 2)
+        let engine = lifecycle(starts, asks: asks)
+        _ = try await engine.connection()
+        #expect(asks.made == 2)
+    }
+
+    /// The return to the front finds the home held: it asks for it likewise (#310).
+    @Test func aResumeOnAHeldHomeAsksForIt() async throws {
+        let asks = Asks()
+        let starts = Starts(held: 0, engine: MemoryEngine(heldResumes: 2))
+        let engine = lifecycle(starts, asks: asks)
+        _ = try await engine.connection()
+        try await engine.suspend(grace: .zero)
+        try await engine.resume()
+        #expect(asks.made == 2)
     }
 }

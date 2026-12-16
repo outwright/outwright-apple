@@ -3,7 +3,7 @@
 
 /// What the calendar's screens read on: they read again whenever it moves.
 public struct CalendarReads: Hashable, Sendable {
-    /// The engine answers and is not suspended.
+    /// The engine answers, is not suspended and knows the phone's zone.
     public var ready: Bool
     /// The times it answered again (its start, each resume).
     public var answers: Int
@@ -19,7 +19,7 @@ extension AppModel {
     /// calendar broadcast.
     func keepCalendarReads() {
         let reads = CalendarReads(
-            ready: engineStatus == .ready && !engineSuspended, answers: engineAnswers,
+            ready: engineStatus == .ready && !engineSuspended && engineKnowsZone, answers: engineAnswers,
             accounts: engineAccounts.map(\.id), changes: calendarChanges)
         if reads != calendarReads { calendarReads = reads }
     }

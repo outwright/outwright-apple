@@ -290,6 +290,65 @@ import Testing
         #expect(count(model) <= InboxModel.page * InboxModel.pagesHeld)
     }
 
+    /// The end of the list staying in view as the list grows (no scroll of the owner's) reads on by
+    /// itself only while the list holds less than a page: it never pages itself down, letting go of
+    /// the newest mail at its top.
+    @Test func theEndStayingInViewNeverPagesTheListDown() async throws {
+        var added: [String] = []
+        let world = try await MailWorld.make { mail in
+            let anna = await mail.addAccount("anna@example.org")
+            for _ in 0..<(InboxModel.page * 5) { added.append(await mail.add(anna)) }
+        }
+        let newestFirst = Array(added.reversed())
+        let model = try await inbox(world)
+        await model.loadMore()
+        for _ in 0..<(InboxModel.pagesHeld * 2) { await model.loadMoreInView() }
+        #expect(!model.hasMoreAbove, "no page let go of above")
+        #expect(shown(model).first == newestFirst.first, "the newest mail is still shown")
+    }
+
+    /// A list shorter than a page, its end still in view, reads on by itself while it grows: older
+    /// mail from the servers fills it.
+    @Test func aShortListInViewReadsOnWhileItGrows() async throws {
+        let world = try await MailWorld.make { mail in
+            let anna = await mail.addAccount("anna@example.org")
+            await mail.add(anna, date: Date(timeIntervalSince1970: 1_800_000_000))
+            await mail.add(anna, date: Date(timeIntervalSince1970: 1_700_000_000), onServer: true)
+            await mail.add(anna, date: Date(timeIntervalSince1970: 1_600_000_000), onServer: true)
+        }
+        let model = try await inbox(world)
+        await model.loadMore()
+        #expect(count(model) == 2)
+        await model.loadMoreInView()
+        #expect(count(model) == 3)
+    }
+
+    /// The end of the list lets go of a page above while the nearest page above is read again: the
+    /// read is not dropped, it reads again for the pages held now, so the newest rows come back and
+    /// the top's spinner does not stay.
+    @Test func aReadAboveOvertakenByTheEndsPagingReadsAgain() async throws {
+        var added: [String] = []
+        let world = try await MailWorld.make { mail in
+            let anna = await mail.addAccount("anna@example.org")
+            for _ in 0..<(InboxModel.page * 5) { added.append(await mail.add(anna)) }
+        }
+        let newestFirst = Array(added.reversed())
+        let model = try await inbox(world)
+        for _ in 0..<3 { await model.loadMore() }
+        #expect(model.hasMoreAbove)
+        let reads = model.aboveReads
+        await world.mail.hold("mail.list") { $0.cursor == nil }
+        let above = Task { await model.loadAbove() }
+        try await world.mail.whenHeld("mail.list")
+        await model.loadMore()
+        await world.mail.release("mail.list")
+        await above.value
+        #expect(model.aboveReads != reads, "the top follows what was read")
+        #expect(shown(model).first == newestFirst[InboxModel.page], "the page let go of meanwhile came back")
+        #expect(isRun(shown(model), of: newestFirst))
+        #expect(count(model) <= InboxModel.page * InboxModel.pagesHeld)
+    }
+
     /// Mail that came above while far down is read on until the pages above meet the window, each
     /// page held on its own so the window stays bounded.
     @Test func newMailAboveIsReadUntilItMeetsTheWindow() async throws {

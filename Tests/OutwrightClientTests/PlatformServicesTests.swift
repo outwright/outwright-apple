@@ -244,34 +244,6 @@ final class FakeAttestService: AttestService {
         }
     }
 
-    /// A key DeviceCheck no longer knows is dropped, so the next key id is a fresh key.
-    @Test func anInvalidKeyIsForgotten() throws {
-        let keychain = FakeKeychain()
-        let service = FakeAttestService()
-        let attester = PhoneAttester(items: keychain, service: "attest", attest: service)
-        _ = keychain.add(service: "attest", account: PhoneAttester.slot, value: Data("kept".utf8))
-        service.failure.withLock { $0 = AttestFailure.error(.assert, from: DCError(.invalidKey), text: "no") }
-        #expect(throws: PlatformError.self) { try attester.assert("kept", challenge: "c1") }
-        #expect(try attester.keyID() == "new-key")
-        _ = keychain.add(service: "attest", account: PhoneAttester.slot, value: Data("kept".utf8))
-        service.failure.withLock { $0 = AttestFailure.error(.attest, from: DCError(.invalidKey), text: "no") }
-        #expect(throws: PlatformError.self) { try attester.attest("new-key", challenge: "c1") }
-        #expect(service.generated.withLock { $0 } == 1)
-        #expect(try attester.keyID() == "new-key")
-        #expect(service.generated.withLock { $0 } == 2)
-    }
-
-    /// Any other failure keeps the key.
-    @Test func anotherFailureKeepsTheKey() throws {
-        let keychain = FakeKeychain()
-        let service = FakeAttestService()
-        let attester = PhoneAttester(items: keychain, service: "attest", attest: service)
-        _ = keychain.add(service: "attest", account: PhoneAttester.slot, value: Data("kept".utf8))
-        service.failure.withLock { $0 = AttestFailure.error(.assert, from: DCError(.serverUnavailable), text: "no") }
-        #expect(throws: PlatformError.self) { try attester.assert("kept", challenge: "c1") }
-        #expect(try attester.keyID() == "kept")
-    }
-
     @Test func aForgottenKeyIsMadeAgain() throws {
         let service = FakeAttestService()
         let attester = PhoneAttester(items: FakeKeychain(), service: "attest", attest: service)
