@@ -57,13 +57,7 @@ struct OutwrightApp: App {
                 }
             case .background:
                 Self.scheduleRefresh()
-                EngineGrace.suspendEngine(tasks: UIKitGraceTasks()) { grace in
-                    let change = app.sceneChanged(toActive: false, grace: grace)
-                    return Task {
-                        await change.value
-                        return !app.engineHeldFiles
-                    }
-                }
+                Self.engineToBackground(app)
                 app.setup.sweepSetupFiles()
             default:
                 break
@@ -133,7 +127,10 @@ struct OutwrightApp: App {
         let engineHooks = hooks.hooks.compactMap { $0 as? any EngineLaunchHooks }
         Task {
             for hook in engineHooks { await hook.engineReady(engine) }
-            await model.launchOnEngine(token: { AppPush.deviceToken })
+            await model.launchOnEngine(
+                token: { AppPush.deviceToken }, inBackground: { Self.inBackground() },
+                // A launch's engine gets a cold launch's grace, so a refresh it was launched for keeps its time.
+                toBackground: { Self.engineToBackground($0, atMost: BackgroundRefresh.launchGrace) })
         }
         NetworkWatch.start({ [weak model] in model?.networkChanged() }, path: { [weak model] expensive, constrained in
             model?.networkPath(expensive: expensive, constrained: constrained)
@@ -149,6 +146,22 @@ struct OutwrightApp: App {
 
     /// The model a background refresh works on: the app's own, never the sample's.
     @MainActor static var shared: AppModel?
+    /// The app's trip to the background: its engine suspended under a background task of its own, so
+    /// what runs gets the time iOS gives to end before the files are let go (`EngineGrace`), at most
+    /// `atMost`.
+    @MainActor static func engineToBackground(_ app: AppModel, atMost: Duration = AppModel.engineGrace) {
+        EngineGrace.suspendEngine(tasks: UIKitGraceTasks()) { grace in
+            let change = app.sceneChanged(toActive: false, grace: min(grace, atMost))
+            return Task {
+                await change.value
+                return !app.engineHeldFiles
+            }
+        }
+    }
+
+    /// iOS has the app in the background (launched there, or gone there).
+    @MainActor static func inBackground() -> Bool { UIApplication.shared.applicationState == .background }
+
     /// The app's engine, which background work opens the one-shot engine beside.
     @MainActor static var phoneEngine: PhoneEngine?
 
@@ -173,7 +186,7 @@ struct OutwrightApp: App {
         guard let app = shared, let engine = phoneEngine else { return nil }
         return PhoneBackground(
             app: app, oneShot: { await engine.oneShot() },
-            inBackground: { UIApplication.shared.applicationState == .background },
+            inBackground: { Self.inBackground() },
             post: { await NewMailPosting.post($0) }, tasks: { UIKitGraceTasks() })
     }
 

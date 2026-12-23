@@ -83,6 +83,12 @@ extension AppModel {
             // What went wrong while away, and what the modules see now.
             frontFollowUps = Task {
                 await change.value
+                // A launch in the background left the badge and push's work for this return; a trip
+                // to the background meanwhile waits for none of it.
+                if !engineSuspended, let followUps = launchFollowUps {
+                    launchFollowUps = nil
+                    await followUps()
+                }
                 await updateAttention()
             }
         }

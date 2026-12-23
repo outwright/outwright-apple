@@ -53,6 +53,14 @@ extension AppModel {
     /// Opens the protocol on the engine and reads what the screens on it show: the accounts. The
     /// engine is told the phone's zone first. A failure leaves the engine `gone`.
     public func startEngine() async {
+        _ = await startEngine(inBackground: { false }, toBackground: { _ in })
+    }
+
+    /// As above; with the app in the background (`inBackground`), no change of scene suspends the
+    /// engine (#332), so `toBackground` sends it there (the app's trip to the background) as soon as
+    /// it answers, or fails to: what a start reads is read on the return to the front. True when an
+    /// engine that answered was sent.
+    func startEngine(inBackground: () -> Bool, toBackground: @MainActor (AppModel) -> Void) async -> Bool {
         engineStatus = .starting
         engineKnowsZone = false
         let client = client
@@ -61,10 +69,12 @@ extension AppModel {
             hello = try await client.start()
         } catch {
             engineLost(client)
-            return
+            // The engine the connection started may run all the same.
+            if inBackground() { toBackground(self) }
+            return false
         }
         // The client may have been replaced while it started.
-        guard client === self.client, engineStatus == .starting else { return }
+        guard client === self.client, engineStatus == .starting else { return false }
         engineTakesAppForOwner = hello.owner
         modules.usage?.engineStarted(version: hello.version)
         let events = await client.broadcasts()
@@ -78,72 +88,35 @@ extension AppModel {
         }
         engineStatus = .ready
         push.tokenHanded = false
+        let sent = inBackground()
+        if sent { toBackground(self) }
         await engineAnswered()
+        return sent
     }
 
     /// The phone's launch on its engine: started, the badge counted, push moved over where the
     /// offering leaves it out, and APNs's `token` handed when it has come by then. The badge never
     /// waits for push's work, which may wait long on a renewal (#306).
-    public func launchOnEngine(token: () -> Data?, defaults: UserDefaults = .standard) async {
-        await startEngine()
-        showBadge(defaults: defaults)
-        await push.movePushToLocalWhereNotIncluded()
-        if let token = token() { await push.pushTokenArrived(token) }
-    }
-
-    /// What the app reads and tells once the engine answers: an upgrade's handover, the accounts
-    /// and folders read, the lists listing; then what they do not depend on told (the connection,
-    /// the bell, the signature), each a round trip the lists never wait for (#311), and the push
-    /// token handed beside it all (#305). A suspension meanwhile (the app started in the
-    /// background, or left soon after) makes most of it do nothing: it is marked to run again at
-    /// the next return to the front.
-    func engineAnswered() async {
-        let suspensions = engineSuspensions
-        engineStartCutShort = false
-        // Taking the token waits for a renewal under way on the engine, which may call the relay.
-        push.handPushTokenInTurn()
-        // An upgrade's handover first: the accounts it brings are the ones read next.
-        await handover.run()
-        // Another reading is still handing over: it reads the accounts once they are all here.
-        let readingNow = !handover.running
-        // The engine keeps the phone's zone only while it runs, and lays the events out in it: told
-        // before the accounts are read, which the calendar reads on, and before the screens load.
-        await tellEngineTheZone()
-        engineKnowsZone = true
-        if readingNow {
-            await reloadEngineAccounts()
-            await reloadEngineFolders()
+    /// A launch with the app in the background (`inBackground`, whatever iOS launched it for) sends
+    /// the engine there with `toBackground` as soon as it answers, so no file stays locked when iOS
+    /// suspends the app (#332). The badge and push's work then wait for the return to the front, as
+    /// a suspended engine answers none of it.
+    public func launchOnEngine(
+        token: @escaping () -> Data?, defaults: UserDefaults = .standard,
+        inBackground: () -> Bool = { false }, toBackground: @MainActor (AppModel) -> Void = { _ in }
+    ) async {
+        let sent = await startEngine(inBackground: inBackground, toBackground: toBackground)
+        let followUps: @MainActor () async -> Void = { [weak self] in
+            guard let self else { return }
+            showBadge(defaults: defaults)
+            await push.movePushToLocalWhereNotIncluded()
+            if let token = token() { await push.pushTokenArrived(token) }
         }
-        // A list made before the engine answered (at launch) lists now.
-        if readingNow { engineAnsweredAgain() }
-        await tellEngineTheConnection(again: true)
-        await push.tellEngineTheBell()
-        await settings.tellEngineTheDefaultSignature()
-        guard readingNow else { return }
-        // Once shown, the badge is counted on the engine that answers now: a daemon reached late
-        // or restarted counted nothing meanwhile, and may have lost the Focused setting.
-        countBadge(tellingFocus: true)
-        await followPhoneExports()
-        // What needs the owner's attention, read once here; then on the engine's `attention`.
-        lookAgainAtAttention()
-        push.askToNotifyIfAnyOn()
-        engineStartCutShort = engineSuspended || engineSuspensions != suspensions
-    }
-
-    /// The engine answers again (started, or resumed): every list reads again what it may have
-    /// asked in vain, and the screens keyed on `engineAnswers` load.
-    func engineAnsweredAgain() {
-        engineAnswers &+= 1
-        // A removal the suspension cut off goes on.
-        Task { await settings.finishRemovals() }
-        mailListeners.removeAll { $0.listener == nil }
-        for entry in mailListeners { entry.listener?.engineStarted() }
-    }
-
-    /// Whether a return to the front reads again what a start reads: that reading was cut short,
-    /// or an upgrade's handover has not gone through yet.
-    var engineStartedAgainOnResume: Bool {
-        engineStartCutShort || handover.outstanding
+        if sent && engineSuspended {
+            launchFollowUps = followUps
+        } else {
+            await followUps()
+        }
     }
 
     /// Reads the engine's accounts again, and each one's settings; with none, and the app on

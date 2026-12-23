@@ -7,8 +7,8 @@ to your mail server. It follows a familiar Outlook-style workflow, without sendi
 through anyone else's servers.
 Website: [outwright.app](https://outwright.app).
 
-**Alpha.** To join, sign up on [outwright.app](https://outwright.app/ios#join) and install it
-straight away with TestFlight. It is an alpha: expect rough edges, and keep another way to
+**The beta starts after New Year.** To join, sign up on [outwright.app](https://outwright.app/ios#join) and install it
+straight away with TestFlight. You get the last alpha version, and the beta arrives as an update. It is a beta: expect rough edges, and keep another way to
 reach your mail while you try it. What each release brings is in
 [RELEASE_NOTES_IOS.md](RELEASE_NOTES_IOS.md) for iPhone and iPad and
 [RELEASE_NOTES_MAC.md](RELEASE_NOTES_MAC.md) for the Mac.
@@ -17,7 +17,7 @@ reach your mail while you try it. What each release brings is in
 `brew install -y outwright/tap/outwright`, or from the installer (a `.pkg`) on this repository's
 [releases](../../releases).
 
-## What works in the alpha
+## What works today
 
 - **Accounts:** as many as you have, each with its own inbox, and All inboxes for all of them
   at once.
@@ -139,7 +139,7 @@ specification Outwright follows is listed in [STANDARDS.md](STANDARDS.md).
 
 ## Free and open source
 
-The alpha is free. Outwright will be available in free and paid versions, with different levels
+The beta is free. Outwright will be available in free and paid versions, with different levels
 of support. Both versions connect directly to your servers. The core is open source, in this
 repository, so you can also build it yourself. OpenPGP encryption is in the App Store app only,
 where it is free; a build of your own does not have it.
