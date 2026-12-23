@@ -2,24 +2,33 @@
 
 ## Unreleased
 
+## 0.3.6 (2026-12-23)
 
-This is a correction release for the Alpha-1 version of Outwright for Mac.
+Merry Christmas from Outwright!
 
-### Alpha testing
+We planned to start the beta before Christmas, but Christmas got in the way. It will start after New Year instead. This update has no other changes.
 
-Help › Report an Issue… sends a message to support, with a diagnostics report or a screenshot if you want, even when your mail account cannot send mail.
+### Outwright Vault: encrypted mail on every device
 
-Sync setup between your devices.
+We believe encrypted mail should be easy for anyone to use, without big tech companies being involved. That is why we built the Outwright Vault.
 
-Do send encrypted mail, if possible to and from other apps than Outwright.
+The vault seamlessly syncs all your devices, so you can always read and send encrypted mail on any of them. It doesn't sync your mail, which is handled as usual by your own mail server. It syncs your encryption keys, along with your accounts and calendars.
 
-The beta is planned to commence before Christmas.
+Each device has its own key, protected by state-of-the-art post-quantum encryption. If a device is ever lost, you can lock it out at any time from another one.
 
-For more info see https://outwright.app
+That is what we mean by Simple Digital Independence.
 
-### Changes
+Here is more of what's new in the beta:
 
-- Bugfix mostly conserning ios version
+- Unsubscribe from a mailing list in one tap, right from the message.
+- Automatic replies when you're away, sent by your own server.
+- Join online meetings from the invitation, and propose a new time when the one you got doesn't suit you.
+
+By the way, did you know that Outwright can be connected to your AI agent and read and send mails on your behalf?
+
+Which feature do you want the most? Tell us at support@outwright.app, and we will try to prioritize it in our future releases.
+
+Thank you for testing Outwright. We wish you a merry Christmas and a happy New Year!
 
 ## 0.3.4 (2026-12-14)
 

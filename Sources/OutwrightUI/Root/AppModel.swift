@@ -222,6 +222,8 @@ public final class AppModel {
     @ObservationIgnored var hasAppeared = false
     /// The last change of scene phase, which the next one waits for.
     @ObservationIgnored var phaseChange: Task<Void, Never>?
+    /// What a launch in the background leaves for the next return to the front (the badge, push's work).
+    @ObservationIgnored var launchFollowUps: (@MainActor () async -> Void)?
     /// The time a trip to the background's grace is counted in (a test gives a clock it moves).
     @ObservationIgnored var graceClock: () -> ContinuousClock.Instant = { ContinuousClock.now }
     /// Reaching a daemon that went again, and what Quit asks about and waits for (`MacWork`).

@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+## 0.3.6 (2026-12-23)
+
+Merry Christmas from Outwright!
+
+We planned to start the beta before Christmas, but Christmas got in the way. It will start after New Year instead. This update also fixes a crash that could happen while the app was in the background.
+
+### Outwright Vault: encrypted mail on every device
+
+We believe encrypted mail should be easy for anyone to use, without big tech companies being involved. That is why we built the Outwright Vault.
+
+The vault seamlessly syncs all your devices, so you can always read and send encrypted mail on any of them. It doesn't sync your mail, which is handled as usual by your own mail server. It syncs your encryption keys, along with your accounts and calendars.
+
+Each device has its own key, protected by state-of-the-art post-quantum encryption. If a device is ever lost, you can lock it out at any time from another one.
+
+That is what we mean by Simple Digital Independence.
+
+Here is more of what's new in the beta:
+
+- App lock with Face ID or your passcode.
+- Unsubscribe from a mailing list in one tap, right from the message.
+- Automatic replies when you're away, sent by your own server.
+- Join online meetings from the invitation, and propose a new time when the one you got doesn't suit you.
+
+By the way, did you know that the Mac version of Outwright can be connected to your AI agent and read and send mails on your behalf?
+
+Which feature do you want the most? Tell us at support@outwright.app, and we will try to prioritize it in our future releases.
+
+Thank you for testing Outwright. We wish you a merry Christmas and a happy New Year!
+
 ## 0.3.5 (2026-12-16)
 
 This is a correction release for Alpha-2 of Outwright for iOS and iPadOS. 

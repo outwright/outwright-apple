@@ -125,6 +125,49 @@ func oneShotEngine(notices: Int) -> ScriptedEngine {
         })
     }
 
+    /// iOS launches the app into the background for more than a refresh or the relay's wake: no scene
+    /// says so, and the engine is suspended as soon as it answers, or fails to, so no file stays locked
+    /// when iOS suspends the app (#332). Push's work waits for the return to the front.
+    @Test func aLaunchIntoTheBackgroundSuspendsTheAppsEngine() async throws {
+        let trip: @MainActor (AppModel) -> Void = { app in
+            app.sceneChanged(toActive: false, grace: BackgroundRefresh.launchGrace)
+        }
+        let steps = Steps()
+        let engine = oneShotEngine(notices: 0)
+        let app = AppModel(client: AppModel.engineClient(engine), host: StepHost(steps: steps))
+        await app.launchOnEngine(
+            token: { Data([0xAB]) }, defaults: scratchDefaults(), inBackground: { true }, toBackground: trip)
+        try await waitUntil("the engine suspended") { steps.all == ["suspend"] }
+        #expect(steps.suspensions.withLock { $0 }.allSatisfy { $0 <= BackgroundRefresh.launchGrace })
+        #expect(!(await engine.commands.contains { $0.command == "push.token" }))
+
+        // The return to the front reads what the launch could not, and hands the token.
+        await app.sceneChanged(toActive: true).value
+        try await waitUntilAsync("the token handed and the accounts read on the return") {
+            let asked = await engine.commands.map(\.command)
+            return asked.contains("push.token") && asked.contains("accounts.list")
+        }
+        #expect(steps.all == ["suspend", "resume"])
+
+        // A start that fails may have started the engine all the same.
+        let failing = Steps()
+        let closed = oneShotEngine(notices: 0)
+        await closed.close()
+        let failed = AppModel(client: AppModel.engineClient(closed), host: StepHost(steps: failing))
+        await failed.launchOnEngine(
+            token: { nil }, defaults: scratchDefaults(), inBackground: { true }, toBackground: trip)
+        try await waitUntil("the engine whose start failed suspended") { failing.all == ["suspend"] }
+
+        // A launch in front suspends nothing and hands the token at once.
+        let front = Steps()
+        let shown = oneShotEngine(notices: 0)
+        let inFront = AppModel(client: AppModel.engineClient(shown), host: StepHost(steps: front))
+        await inFront.launchOnEngine(
+            token: { Data([0xAB]) }, defaults: scratchDefaults(), inBackground: { false }, toBackground: trip)
+        #expect(front.all.isEmpty)
+        #expect(await shown.commands.contains { $0.command == "push.token" })
+    }
+
     /// The one-shot engine gets this launch's device token, for the refresh and the relay's wake
     /// alike: push lost on the way is made again with it.
     @Test func theOneShotEngineGetsThisLaunchsToken() async {
