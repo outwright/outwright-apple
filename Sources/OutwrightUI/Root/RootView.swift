@@ -12,6 +12,8 @@ public struct RootView: View {
     @State private var drawer: DrawerModel
     @State private var calendar: CalendarModel
     @State private var contacts: ContactsModel
+    /// The Inbox showed its mail once: the contacts are read from then on.
+    @State private var inboxShown = false
     @State private var path: [String] = []
     /// Which columns of a wide tab show.
     @State private var sidebarState = SidebarState()
@@ -109,12 +111,16 @@ public struct RootView: View {
         .onAppear {
             app.appeared()
             app.usage.rootShown()
+            // The owner's yes to the question the first reminder asks hands the reminders over again.
+            let push = app.push
+            SystemNoticeCenter.permission.whenGranted { Task { @MainActor in push.notificationsGranted() } }
             // A message's body and the editor then show at once, not after WebKit has started.
             ReadingRuleLists.warmUp()
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active {
                 app.usage.foreground(true)
+                app.push.cameToFront()
                 // A spare whose process the system ended while the app was away is made again.
                 SpareWebViews.shared.warmUp()
             }
@@ -126,14 +132,7 @@ public struct RootView: View {
             app.modules.usagePresentation?.consentPage().sheetSize(.card)
         })
         .whatsNewSheet(app)
-        .alert(
-            Text(ui: "Not signed in"), isPresented: .constant(app.signInFailure != nil),
-            presenting: app.signInFailure
-        ) { _ in
-            Button { app.signInFailure = nil } label: { Text(ui: "OK") }
-        } message: { text in
-            Text(text)
-        }
+        .signInFailureAlert(app)
         .onChange(of: app.isDrawerOpen, initial: true) { _, open in
             if open {
                 drawer.selected = app.engineAccountInView?.id
@@ -145,6 +144,16 @@ public struct RootView: View {
             } else {
                 app.drawerClosed()
             }
+        }
+        // The calendar and the contacts read as the app starts, kept current after: their tabs open
+        // on what they hold, the first time too.
+        // Read once the Inbox has shown its mail, so it never competes with the first screen.
+        .onChange(of: inbox.sections.isEmpty, initial: true) { _, empty in if !empty { inboxShown = true } }
+        .task(id: inboxShown) { if inboxShown { await contacts.observe() } }
+        // A perf run driven from inside (perf builds launched with --perf-drive only).
+        .task { await PerfDriver.run(app: app, inbox: inbox) }
+        .onChange(of: app.calendarReads, initial: true) { _, reads in
+            if reads.ready { calendar.reload() }
         }
         .onChange(of: app.scope) { _, _ in path = [] }
         // A message pushed: the tabs go as it slides in.
@@ -229,6 +238,8 @@ public struct RootView: View {
         .screenCover(
             isPresented: Binding(get: { app.handover.screen != nil }, set: { if !$0 { app.handover.seen() } }),
             content: { MovingToNewEngineView(app: app).sheetSize(.card) })
+        // The setup brought back at the first run, before any Add account.
+        .firstRunRestoreCover(app)
         // The first account is added on a screen of its own that cannot be cancelled.
         .screenCover(
             isPresented: Binding(
@@ -238,7 +249,8 @@ public struct RootView: View {
         .sheet(isPresented: $app.isShowingSettings) {
             app.openPending()
         } content: {
-            SettingsView(app: app).sheetSize(.form)
+            // A switch to the server's sign-in from an account's settings fails while they are open.
+            SettingsView(app: app).sheetSize(.form).signInFailureAlert(app)
         }
         .sheet(
             isPresented: $app.isShowingHelp, onDismiss: { app.openPending() },
@@ -253,9 +265,13 @@ public struct RootView: View {
         .sheet(
             isPresented: Bindable(app.setup).isBringingSetup, onDismiss: { app.openPending() },
             content: { NavigationStack { ReceiveSetupView(app: app, cancellable: true) }.sheetSize(.form) })
-        // A setup file opened from AirDrop, Files or a mail.
+        // A setup file opened from AirDrop, Files or a mail; a mailto link another app opened.
         .onOpenURL { url in
-            if url.isFileURL { app.setup.openSetupFile(url) }
+            if url.isFileURL {
+                app.setup.openSetupFile(url)
+            } else if url.scheme?.lowercased() == "mailto" {
+                app.compose(.mailto(url.absoluteString))
+            }
         }
     }
 }

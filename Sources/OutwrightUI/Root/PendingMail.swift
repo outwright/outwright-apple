@@ -85,14 +85,18 @@ public final class PendingMail {
     /// Stages `changes`, committing any earlier batch first; that batch's failure stays shown.
     public func stage(
         _ changes: [MailChange], hiding: Set<String>, text: String, unread: [String: Int] = [:],
-        prepared: Set<String> = [], restore: Restore? = nil
+        prepared: Set<String> = [], restore: Restore? = nil, putAside: Restore? = nil
     ) {
         preparing.subtract(prepared)
         failed = false
+        undone = nil
+        undoneOn = nil
+        putAside?(Set(changes.flatMap(\.ids)))
         commitNow(notifying: false)
         let batch = Batch(id: UUID(), changes: changes, hidden: hiding, text: text, unreadTaken: unread)
         current = batch
         if let restore { restorers[batch.id] = restore }
+        if let putAside { putAsides[batch.id] = putAside }
         let sleep = sleep
         let window = Self.window
         timer = Task { [weak self] in
@@ -114,7 +118,10 @@ public final class PendingMail {
         timer = nil
         current = nil
         failed = false
-        restorers.removeValue(forKey: batch.id)?(Set(batch.changes.flatMap(\.ids)))
+        let restore = restorers.removeValue(forKey: batch.id)
+        restore?(Set(batch.changes.flatMap(\.ids)))
+        undone = Undone(batch: batch, restore: restore, putAside: putAsides.removeValue(forKey: batch.id))
+        undoneOn = nil
         notify()
     }
 
@@ -122,6 +129,28 @@ public final class PendingMail {
     /// refused: the lists say so, as they do for a batch.
     func changeFailed() {
         failed = true
+    }
+
+    /// The batch the last undo dropped, while nothing has been staged since: Redo stages it again.
+    @ObservationIgnored private var undone: Undone?
+    private struct Undone {
+        let batch: Batch
+        let restore: Restore?
+        let putAside: Restore?
+    }
+    /// What a batch puts aside at once beyond its rows (a warning taken away), done again on Redo.
+    @ObservationIgnored private var putAsides: [UUID: Restore] = [:]
+    public var canRedo: Bool { undone != nil }
+    /// The undo manager that undid it (`followUndo`), which alone keeps the redo.
+    @ObservationIgnored var undoneOn: ObjectIdentifier?
+
+    /// Stages again the batch the last undo dropped, as it was staged.
+    public func redo() {
+        guard let undone else { return }
+        let batch = undone.batch
+        stage(
+            batch.changes, hiding: batch.hidden, text: batch.text, unread: batch.unreadTaken, restore: undone.restore,
+            putAside: undone.putAside)
     }
 
     /// Hands the batch to the engine now, and waits until every commit so far has reached it.
@@ -137,6 +166,7 @@ public final class PendingMail {
             timer?.cancel()
             timer = nil
             current = nil
+            putAsides.removeValue(forKey: batch.id)
             inFlight[batch.id] = batch.hidden
             let previous = committing
             let commitChanges = commitChanges

@@ -80,8 +80,7 @@ public final class DrawerModel {
 
     /// The unread mail of every account's Inbox, for All inboxes (a favourite Inbox counted once).
     var inboxUnread: Int {
-        sections.filter { $0.kind != .favorites }.flatMap(\.folders).filter { $0.kind == .inbox }
-            .reduce(0) { $0 + $1.unread }
+        trees.flatMap(\.folders).filter { $0.kind == .inbox }.reduce(0) { $0 + $1.unread }
     }
 
     /// When the account's last sync with the server ended; nil before the first.

@@ -54,32 +54,53 @@ final class FakeSetup: Sendable {
         var failAfterConnecting: String?
         /// The other device waits after connecting until this is false, as one whose owner confirms.
         var holdAfterConnecting = false
+        /// The sending side holds once it has shown the confirmation code, until the test lets it go on.
+        var holdAfterCode = false
         /// The receiving device's name, as the sending side's question has it.
         var receiver = "New phone"
+        /// The engine's error code `setup.send` is refused with; nil: it is not.
+        var refuseSend: String?
         /// The failure the sending side ends with once the setup went; nil sends.
         var failAfterSending: String?
+        /// The vault's presence is asked (another module's ask): sending, after the go-ahead;
+        /// receiving, once connected. Declined, the move fails as the engine's does.
+        var presenceAfterUse = false
         /// How many jobs were cancelled (their session's cancel), and which: by job id, each job's session.
         var cancelled = 0
         var cancelledJobs: Set<String> = []
         /// How many times the app renewed push.
         var pushRenewals = 0
+        /// The confirmation code of a direct move: the sending side tells it once connected, the
+        /// receiving side is asked for it; nil asks none (an engine before the code).
+        var confirmationCode: String?
+        /// The failure the sending side ends with after it showed the code: the code typed on the
+        /// other device was wrong.
+        var failAfterConfirm: String?
+        /// The sign-in the other device asks to be approved here once the setup went (page, user
+        /// code, account), or the receiving side waits for once it is brought here.
+        var approve: (page: String, userCode: String, account: String)?
+        /// The accounts the list fixes, and those that fail to restore.
+        var fixed: [String] = []
+        var failToRestore: [String] = []
     }
 
     static let twoAccounts = [
         SetupItem(kind: .account, label: "pat@example.org"), SetupItem(kind: .account, label: "lee@example.org")
     ]
-    static let passphrase = "abacus-abdomen-abdominal-abide-abiding-ability"
+    static let passphrase = "abacus-abdomen-abdominal-abide-abiding-ability-ablaze-able"
     /// The codes the fake reads: one a receiving device shows, one a sending device shows, one of a
     /// newer version.
     static let receivingCode = "OWSETUP:receiving"
     static let sendingCode = "OWSETUP:sending"
     static let newerCode = "OWSETUP:newer"
+    static let olderCode = "OWSETUP:older"
     static let shownCode = "OWSETUP:shown"
     /// The code a device that sends shows (what `setup.send` without a code makes).
     static let shownSendingCode = "OWSETUP:shown-sending"
 
     let held: Mutex<State>
     let engine = ScriptedEngine()
+    private let started = Mutex<EngineClient?>(nil)
 
     init(_ state: State = State()) {
         held = Mutex(state)
@@ -99,9 +120,11 @@ final class FakeSetup: Sendable {
 
     /// A started client on this engine.
     func client() async throws -> EngineClient {
+        if let client = started.withLock({ $0 }) { return client }
         await answerCommands()
         let client = EngineClient(connection: engine, name: "test", version: "1")
         _ = try await client.start()
+        started.withLock { $0 = client }
         return client
     }
 
@@ -130,6 +153,12 @@ final class FakeSetup: Sendable {
             let prefix = (request.params["prefix"] ?? "").lowercased()
             let words = Self.passphrase.split(separator: "-").map(String.init).filter { $0.hasPrefix(prefix) }
             return [ScriptedEngine.result(.object(["words": .array(words.prefix(4).map { .string($0) })]))]
+        case "setup.strength":
+            // Seven words or more are enough, as a sentence is for the engine; each word gets further.
+            let words = (request.params["passphrase"] ?? "").split(whereSeparator: { $0 == " " || $0 == "-" }).count
+            return [ScriptedEngine.result(.object([
+                "share": .number(Double(min(100, words * 100 / 7))), "enough": .bool(words >= 7)
+            ]))]
         case "setup.export":
             return export(request)
         case "transfer.download":
@@ -149,17 +178,17 @@ final class FakeSetup: Sendable {
         }
     }
 
-    /// A passphrase given is the owner's own: the engine makes none, and refuses one it finds too easy
-    /// to guess (here, one of fewer than ten characters).
+    /// The passphrase is the owner's own: the engine makes none, refuses none given, and refuses one
+    /// it finds too easy to guess (here, one of fewer than ten characters).
     private func export(_ request: CommandRequest) -> [JSONValue] {
         change { $0.exports.append(request.params) }
         let state = state
         if let failure = state.exportFailure { return [Self.failed("setup.export", failure)] }
-        let given = request.params["passphrase"]
-        if let given, given.count < 10 { return [Self.refused("weakPassphrase")] }
+        let given = request.params["passphrase"] ?? ""
+        if given.isEmpty { return [Self.refused("notAPassphrase")] }
+        if given.count < 10 { return [Self.refused("weakPassphrase")] }
         return [ScriptedEngine.result(.object([
-            "download": .string("d1"), "size": .number(Double(state.file.count)),
-            "passphrase": .string(given == nil ? state.passphrase : ""), "items": Self.json(state.items)
+            "download": .string("d1"), "size": .number(Double(state.file.count)), "items": Self.json(state.items)
         ]))]
     }
 
@@ -176,11 +205,11 @@ final class FakeSetup: Sendable {
     private func importFile(_ request: CommandRequest, session: String) async -> [JSONValue] {
         change { $0.imports.append(request.params) }
         let state = state
-        // Six words are read in any case and spacing; anything else as typed.
+        // Eight words (six from an older file) are read in any case and spacing; anything else as typed.
         let typed = (request.params["passphrase"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty else { return [Self.refused("notAPassphrase")] }
         let parts = typed.lowercased().split(whereSeparator: { $0 == "-" || $0.isWhitespace })
-        let words = parts.count == 6 ? parts.joined(separator: "-") : typed
+        let words = [6, 8].contains(parts.count) ? parts.joined(separator: "-") : typed
         guard words == state.passphrase else { return [Self.failed("setup.import", "wrongPassphrase")] }
         guard Data(base64Encoded: request.params["data"] ?? "") == state.file else {
             return [Self.failed("setup.import", "malformed")]
@@ -202,6 +231,7 @@ final class FakeSetup: Sendable {
                 "created": .string(state.created), "items": Self.json(state.items),
                 "leftOff": .array(state.leftOff.map { .string($0) }),
                 "notInThisBuild": .array(state.notInThisBuild.map { .string($0) }),
+                "fixed": .array(state.fixed.map { .string($0) }),
                 "title": Self.wording("Import", "Läs in")
             ])
             guard list.text == "use" else { return [Self.declined(command)] }
@@ -225,9 +255,11 @@ final class FakeSetup: Sendable {
             default: return [Self.declined(command)]
             }
         }
-        let added = state.items.filter { !leaving.contains($0.label) }
+        let added = state.items.filter { !leaving.contains($0.label) && !state.failToRestore.contains($0.label) }
         let skipped = state.items.filter { leaving.contains($0.label) }
             .map { JSONValue.object(["item": Self.json($0), "reason": .string("leftOff")]) }
+            + state.items.filter { state.failToRestore.contains($0.label) }
+            .map { JSONValue.object(["item": Self.json($0), "reason": .string("failed")]) }
         let saving = added.filter { state.savesContactsToPhone.contains($0.label) }
         return [finish(.object([
             "added": Self.json(added), "skipped": .array(skipped), "replaced": Self.json(replaced),
@@ -242,6 +274,7 @@ final class FakeSetup: Sendable {
             case Self.shownSendingCode: break
             case Self.receivingCode: return [Self.refused("notThisWay")]
             case Self.newerCode: return [Self.refused("newerCode")]
+            case Self.olderCode: return [Self.refused("olderCode")]
             default: return [Self.refused("notACode")]
             }
             await engine.emit(Self.job(Self.step("finding", device: "Lee's Mac"), session), session: session)
@@ -260,6 +293,24 @@ final class FakeSetup: Sendable {
             !self.state.holdAfterConnecting || self.state.cancelledJobs.contains(session)
         }
         if let failure = state.failAfterConnecting { return [Self.failed("setup.pair", failure)] }
+        if state.presenceAfterUse {
+            let reply = await engine.ask(
+                .object(["id": .string("p"), "kind": .string("presence"), "text": .string("…"), "report": .object([:])]),
+                session: session)
+            if reply["text"]?.string == "cancel" || reply == .null {
+                // The other device's move ends with it: a new code waits for it to scan again.
+                change { $0.arrived = false }
+                return [Self.failed("setup.pair", "")]
+            }
+        }
+        if let expected = state.confirmationCode {
+            let typed = await ask(session, [
+                "kind": .string("code"), "source": .string("device"),
+                "title": Self.wording("Enter the code shown on your other device", "Ange koden som visas på din andra enhet")
+            ])
+            guard typed.text != "cancel" else { return [Self.declined("setup.pair")] }
+            guard typed.text == expected else { return [Self.failed("setup.pair", "wrongCode")] }
+        }
         let device = state.device
         // The other device leaving while the owner is asked ends the move: a failure set meanwhile.
         let asking = Task { await self.bringHere(session: session, source: "device", command: "setup.pair") { $0 } }
@@ -268,10 +319,16 @@ final class FakeSetup: Sendable {
             return [Self.failed("setup.pair", state.failure ?? "")]
         }
         guard let end = report.first, end["type"] == nil else { return report }
+        if state.approve != nil {
+            await engine.emit(Self.step("approving"), session: session)
+            // Until the test lets it go on: the other device's owner approves meanwhile.
+            _ = try? await waitUntilAsync("the approval") { self.state.approve == nil || self.state.cancelledJobs.contains(session) }
+        }
         return [ScriptedEngine.result(.object(["sent": .bool(false), "device": .string(device), "report": end]))]
     }
 
     private func send(_ request: CommandRequest, session: String) async -> [JSONValue] {
+        if let code = state.refuseSend { return [ScriptedEngine.error(code)] }
         switch request.params["code"] {
         case nil:
             // No code: this device shows one, which says it sends.
@@ -282,11 +339,21 @@ final class FakeSetup: Sendable {
             await engine.emit(Self.job(Self.step("finding", device: "Lee's iPad"), session), session: session)
         case Self.sendingCode?: return [Self.refused("notThisWay")]
         case Self.newerCode?: return [Self.refused("newerCode")]
+        case Self.olderCode?: return [Self.refused("olderCode")]
         default: return [Self.refused("notACode")]
         }
         guard await waitForTheOtherDevice(session) else { return [Self.failed("setup.send", state.failure ?? "")] }
         await engine.emit(Self.step("connected"), session: session)
         let state = state
+        if let code = state.confirmationCode {
+            await engine.emit(
+                ScriptedEngine.progress("Type the code", payload: .object(["step": .string("confirm"), "code": .string(code)])),
+                session: session)
+            if let failure = state.failAfterConfirm { return [Self.failed("setup.send", failure)] }
+            _ = try? await waitUntilAsync("the code let go") {
+                !self.state.holdAfterCode || self.state.cancelledJobs.contains(session)
+            }
+        }
         let asking = Task {
             await self.ask(session, [
                 "kind": .string("send"), "source": .string("device"), "device": .string(state.receiver),
@@ -297,9 +364,25 @@ final class FakeSetup: Sendable {
             return [Self.failed("setup.send", self.state.failure ?? "")]
         }
         guard answer.text == "use" else { return [Self.declined("setup.send")] }
+        if state.presenceAfterUse {
+            let reply = await engine.ask(
+                .object(["id": .string("p"), "kind": .string("presence"), "text": .string("…"), "report": .object([:])]),
+                session: session)
+            if reply["text"]?.string == "cancel" || reply == .null { return [Self.failed("setup.send", "")] }
+        }
         if let failure = state.exportFailure { return [Self.failed("setup.send", failure)] }
         await engine.emit(Self.step("sent"), session: session)
         if let failure = state.failAfterSending { return [Self.failed("setup.send", failure)] }
+        if let approve = state.approve {
+            await engine.emit(
+                ScriptedEngine.progress("Approve", payload: .object([
+                    "step": .string("approve"), "uri": .string(approve.page), "userCode": .string(approve.userCode),
+                    "account": .string(approve.account)
+                ])),
+                session: session)
+            // Until the test lets it go on: the other device's owner approves meanwhile.
+            _ = try? await waitUntilAsync("the approval") { self.state.approve == nil || self.state.cancelledJobs.contains(session) }
+        }
         return [ScriptedEngine.result(.object([
             "sent": .bool(true), "device": .string(state.receiver), "restored": .bool(true)
         ]))]
@@ -427,3 +510,25 @@ final class Gate: DeviceUnlock {
     }
 }
 
+
+/// A device lock that answers in the order given (the last answer repeating), counts the asks, and,
+/// when held, keeps each ask waiting until the test lets it go.
+final class QueuedUnlock: DeviceUnlock {
+    private let state: Mutex<(answers: [UnlockOutcome], asks: Int, held: Bool, ended: Int)>
+    init(_ answers: [UnlockOutcome], held: Bool = false) { state = Mutex((answers, 0, held, 0)) }
+    var asks: Int { state.withLock { $0.asks } }
+    /// The asks that have answered.
+    var ended: Int { state.withLock { $0.ended } }
+    func release() { state.withLock { $0.held = false } }
+
+    func unlock(reason: String) async -> UnlockOutcome {
+        state.withLock { $0.asks += 1 }
+        _ = try? await waitUntilAsync("the device lock let go") { !self.state.withLock { $0.held } }
+        return state.withLock { state in
+            state.ended += 1
+            guard let first = state.answers.first else { return .failed }
+            if state.answers.count > 1 { state.answers.removeFirst() }
+            return first
+        }
+    }
+}

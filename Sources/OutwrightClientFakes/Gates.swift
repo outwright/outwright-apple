@@ -9,7 +9,7 @@ import Foundation
 public final class TestGate: @unchecked Sendable {
     private let lock = NSLock()
     private var opened = false
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
     private var came = 0
 
     public init() {}
@@ -20,28 +20,50 @@ public final class TestGate: @unchecked Sendable {
     /// How many waits have come to the gate, open or not.
     public var arrived: Int { lock.withLock { came } }
 
-    /// Returns once the gate is open.
-    public func wait() async {
+    /// Returns once the gate is open. A gate the test forgot to open lets the wait go on when
+    /// `waitLimit` has passed, with the failure recorded at the waiting line: the test fails there
+    /// and does not hang. Cancellation of the waiting task does not end the wait.
+    public func wait(fileID: String = #fileID, line: Int = #line) async {
+        let expired = Expired()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let goesOn = lock.withLock { () -> Bool in
+            let id = lock.withLock { () -> Int? in
                 came += 1
-                if opened { return true }
-                waiting.append(continuation)
-                return false
+                if opened { return nil }
+                waiting[came] = continuation
+                return came
             }
-            if goesOn { continuation.resume() }
+            guard let id else { continuation.resume(); return }
+            Task.detached { [self] in
+                try? await Task.sleep(for: waitLimit)
+                let late = lock.withLock { waiting.removeValue(forKey: id) }
+                if let late {
+                    expired.set()
+                    late.resume()
+                }
+            }
         }
+        if expired.value { reportRanOut(WaitRanOut(what: "a gate opened", fileID: fileID, line: line)) }
     }
 
     /// Opens the gate: every wait goes on, and every later one at once.
     public func open() {
         let letGo = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
             opened = true
-            defer { waiting = [] }
-            return waiting
+            defer { waiting = [:] }
+            return Array(waiting.values)
         }
         for continuation in letGo { continuation.resume() }
     }
+}
+
+/// Set once by the guard of a wait that ran out.
+final class Expired: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isSet = false
+
+    var value: Bool { lock.withLock { isSet } }
+
+    func set() { lock.withLock { isSet = true } }
 }
 
 /// How a task ended, once it has; throws `WaitRanOut` when it has not within `waitLimit` (the task

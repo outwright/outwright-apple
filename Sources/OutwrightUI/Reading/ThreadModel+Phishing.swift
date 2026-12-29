@@ -11,12 +11,14 @@ extension ThreadModel {
     public func notPhishing(_ id: String) {
         guard let item = items.first(where: { $0.id == id }), item.content?.phishing == true else { return }
         let leavesJunk = app.engineFolders.first { $0.id == item.row.folder }?.kind == .junk
-        setPhishing(false, id)
         pending.stage(
             [.report([id], .notJunk)], hiding: leavesJunk ? [id] : [],
             text: leavesJunk ? UndoText.reported(.notJunk)(1) : UndoText.notPhishing,
             restore: { [weak self] ids in
                 for id in ids { self?.setPhishing(true, id) }
+            },
+            putAside: { [weak self] ids in
+                for id in ids { self?.setPhishing(false, id) }
             })
     }
 

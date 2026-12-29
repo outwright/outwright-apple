@@ -96,46 +96,11 @@ struct MacMailSidebar: View {
     let app: AppModel
     @Bindable var drawer: DrawerModel
     let commands: MacMailCommands
-    @State var folderSheet: FolderSheet?
-    @State var deleting: (folder: MailFolder, warning: DeleteWarning)?
-    @State var folderProblem: String?
+    @State var folderEdit = FolderEditFlow()
     @AppStorage(SettingsKeys.macSidebarFolded) private var folded = ""
 
     var body: some View {
-        list
-            .sheet(item: $folderSheet) { folderSheetView($0).sheetSize(.card) }
-            .closesForEvents(isOpen: folderSheet != nil) { folderSheet = nil }
-            .closesForQuit($folderSheet)
-            .closesForQuit($folderProblem)
-            .alert(
-                Text(ui: "The folder couldn't be changed."),
-                isPresented: Binding(
-                    get: { folderProblem != nil || drawer.problem != nil },
-                    set: { if !$0 { folderProblem = nil; drawer.problem = nil } }),
-                presenting: folderProblem ?? drawer.problem
-            ) { _ in
-                Button { folderProblem = nil; drawer.problem = nil } label: { Text(ui: "OK") }
-            } message: { problem in
-                Text(problem)
-            }
-            .closesForQuit($deleting)
-            .confirmationDialog(
-                Text(ui: "Delete folder?"),
-                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                titleVisibility: .visible, presenting: deleting
-            ) { chosen in
-                Button(role: .destructive) {
-                    let folder = chosen.folder
-                    Task {
-                        folderProblem = await app.deleteFolder(folder)
-                        drawer.reload()
-                    }
-                } label: {
-                    Text(ui: "Delete")
-                }
-            } message: { chosen in
-                Text(chosen.warning.message(FolderNames.name(chosen.folder)))
-            }
+        list.folderEditing(folderEdit, app: app, drawer: drawer)
     }
 
     /// A section of the sidebar open or folded, as kept across launches.
@@ -220,7 +185,7 @@ struct MacMailSidebar: View {
         }
             .contextMenu {
                 Button {
-                    folderSheet = .create(parent: nil, account: account.id)
+                    folderEdit.sheet = .create(parent: nil, account: account.id)
                 } label: {
                     Label(L10n.string("New folder"), systemImage: Icons.newFolder)
                 }

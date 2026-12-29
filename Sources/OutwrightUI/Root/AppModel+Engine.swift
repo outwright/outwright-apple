@@ -22,6 +22,13 @@ public protocol EngineHosting: Sendable {
     func suspend(grace: Duration) async throws(EngineHostFailure)
     /// Undoes `suspend`.
     func resume() async throws(EngineHostFailure)
+    /// The engine ended its connection by itself: closes and drops it, so the next connection asked
+    /// for starts a new one. False where the host starts none of its own.
+    func discard() async -> Bool
+}
+
+extension EngineHosting {
+    public func discard() async -> Bool { false }
 }
 
 /// Whether the engine answers.
@@ -58,8 +65,8 @@ extension AppModel {
 
     /// As above; with the app in the background (`inBackground`), no change of scene suspends the
     /// engine (#332), so `toBackground` sends it there (the app's trip to the background) as soon as
-    /// it answers, or fails to: what a start reads is read on the return to the front. True when an
-    /// engine that answered was sent.
+    /// it answers, or fails to: the reading runs beside the trip and is cut short, read again on the
+    /// return to the front. True when an engine that answered was sent.
     func startEngine(inBackground: () -> Bool, toBackground: @MainActor (AppModel) -> Void) async -> Bool {
         engineStatus = .starting
         engineKnowsZone = false
@@ -76,7 +83,6 @@ extension AppModel {
         // The client may have been replaced while it started.
         guard client === self.client, engineStatus == .starting else { return false }
         engineTakesAppForOwner = hello.owner
-        modules.usage?.engineStarted(version: hello.version)
         let events = await client.broadcasts()
         engineWatch?.cancel()
         engineWatch = Task { [weak self] in
@@ -84,7 +90,7 @@ extension AppModel {
                 self?.engineBroadcast(event)
             }
             // The broadcasts end only with the connection.
-            self?.engineLost(client)
+            self?.engineEnded(client)
         }
         engineStatus = .ready
         push.tokenHanded = false
@@ -122,12 +128,9 @@ extension AppModel {
     /// Reads the engine's accounts again, and each one's settings; with none, and the app on
     /// screen, Add account opens. The account in view, removed, gives way to every Inbox.
     public func reloadEngineAccounts() async {
-        guard let list = await onEngine({ client throws(ClientError) in try await client.accountList() }) else {
-            return
-        }
-        let accounts = list.accounts
-        engineAccounts = accounts
-        engineLeaving = list.leaving
+        guard let (accounts, leaving) = await readAccounts() else { return }
+        heldAccounts = accounts
+        engineLeaving = leaving
         engineAccountsRead = true
         for account in accounts where Self.hasSynced(account.sync.state) {
             syncedOnce.insert(account.id)
@@ -136,24 +139,32 @@ extension AppModel {
         accountDetails = accountDetails.filter { ids.contains($0.key) }
         syncedOnce.formIntersection(ids)
         if let id = settingsAccount, !ids.contains(id) { settingsPlace = nil }
-        if case .folder(let folder) = scope, let account = engineFolders.first(where: { $0.id == folder })?.account,
-            !ids.contains(account) {
-            openAllInboxes()
-        }
+        leaveAccountsNotShown()
         showFirstRunIfNoAccount()
         await reloadAccountDetails()
-        usage.feed()
+    }
+
+    /// The folder in view, of an account removed or turned off here, gives way to every Inbox.
+    func leaveAccountsNotShown() {
+        let shown = Set(engineAccounts.map(\.id))
+        if case .folder(let folder) = scope, let account = engineFolders.first(where: { $0.id == folder })?.account,
+            !shown.contains(account) {
+            openAllInboxes()
+        }
     }
 
     /// Reads each account's settings again (`accounts.get`); `only` one account's. An account
     /// whose read fails keeps what was read before.
     public func reloadAccountDetails(only id: String? = nil) async {
-        let ids = id.map { [$0] } ?? engineAccounts.map(\.id)
-        for account in ids {
-            let read = await onEngine { client throws(ClientError) in try await client.accountDetails(account) }
-            guard let details = read else { continue }
-            accountDetails[account] = details
+        let ids = id.map { [$0] } ?? heldAccounts.map(\.id)
+        // Together: a slow account never holds the others back.
+        let reads = ids.map { account in
+            Task {
+                let read = await onEngine { client throws(ClientError) in try await client.accountDetails(account) }
+                if let read { accountDetails[account] = read }
+            }
         }
+        for read in reads { await read.value }
     }
 
     /// Whether a sync state says a sync has ended (well or not).
@@ -175,18 +186,19 @@ extension AppModel {
         EngineReach(app: self)
     }
 
-    /// Runs `body` on the engine while it answers and is not suspended; nil when it is not, or the
-    /// call failed. A closed connection leaves the engine `gone`.
+    /// Runs `body` on the engine once it answers (a call made before that waits for it, one made
+    /// during a change of mode is held by the engine); nil when the call failed or its task was
+    /// cancelled. A closed connection leaves the engine `gone`.
     @discardableResult
     func onEngine<Answer: Sendable>(
         _ body: @Sendable (EngineClient) async throws(ClientError) -> Answer
     ) async -> Answer? {
-        guard engineStatus == .ready, !engineSuspended else { return nil }
+        guard await engineThere() else { return nil }
         let client = client
         do throws(ClientError) {
             return try await body(client)
         } catch {
-            if error == .closed { engineLost(client) }
+            if error == .closed { engineEnded(client) }
             return nil
         }
     }
@@ -203,10 +215,12 @@ extension AppModel {
         } catch {
             // Still suspended, every command would wait: the screens say the engine is gone.
             engineSuspended = false
+            await client.pauseAnswers(false)
             engineLost(client)
             return
         }
         engineSuspended = false
+        await client.pauseAnswers(false)
         guard engineStatus == .gone else {
             guard engineStatus == .ready else { return }
             // A change of the connection while suspended reached no engine.
@@ -230,12 +244,40 @@ extension AppModel {
 
     /// The trip to the background: the engine suspended within `grace`, so no file stays locked when
     /// iOS suspends the app, whether or not it was answering.
-    func engineToBackground(grace: Duration) async {
+    func engineToBackground(grace: Duration, generation: Int? = nil) async {
+        // A return since this trip was queued has already resumed the engine: suspending it now
+        // would stop what that return started.
+        let generation = generation ?? phaseGeneration
+        guard generation == phaseGeneration else { return }
         engineSuspended = true
+        await client.pauseAnswers(true)
+        guard generation == phaseGeneration else { return }
         engineSuspensions &+= 1
+        engineRestarts = 0
         // Work outliving its grace may still hold a store connection, let go as it ends.
         engineHeldFiles = (try? await host.suspend(grace: grace)) == nil
     }
+
+    /// The connection of an engine that answered ended. The one in the app ends it only by closing
+    /// itself (a removed device's, for its next start to erase it): it is dropped and, in front, a
+    /// new one started at once, else at the return to the front.
+    func engineEnded(_ client: EngineClient) {
+        guard client === self.client else { return }
+        let answered = engineStatus == .ready
+        engineLost(client)
+        guard answered, !capabilities.reachesDaemon, !usage.view.quitting, engineRestarts < Self.engineRestartLimit
+        else { return }
+        engineRestarts += 1
+        let host = host
+        Task {
+            guard await host.discard(), !engineSuspended, engineStatus == .gone else { return }
+            await returnToFront().value
+        }
+    }
+
+    /// How often an engine that closed itself is started again before the app next goes to the
+    /// background: one that keeps closing is left gone.
+    static let engineRestartLimit = 3
 
     /// The connection of `client` ended; a later client's does not count.
     func engineLost(_ client: EngineClient) {
@@ -261,13 +303,7 @@ extension AppModel {
                 guard let self, !Task.isCancelled, !self.usage.view.quitting, self.engineStatus == .gone else { return }
                 self.engineReconnects &+= 1
                 // In turn with the returns to the front, which reach it too.
-                let previous = self.phaseChange
-                let change = Task {
-                    await previous?.value
-                    await self.engineToFront()
-                }
-                self.phaseChange = change
-                await change.value
+                await self.returnToFront().value
                 if self.engineStatus != .gone { return }
             }
         }
@@ -299,27 +335,36 @@ extension AppModel {
             cardsChanged(.events)
             return
         }
-        if event.type == "contacts" {
-            contactsBroadcast(event)
-            return
-        }
-        if event.type == "activity" {
-            activityBroadcast(event)
-            return
-        }
-        if event.type == "attention" {
-            // Read again, one look at a time: a burst of them is one look more.
-            lookAgainAtAttention()
-            return
-        }
+        if otherBroadcast(event) { return }
         guard event.type == "sync", let id = event.payload?["account"]?.string,
             let sync = event.payload?.decode(AccountSync.self)
         else { return }
-        guard let index = engineAccounts.firstIndex(where: { $0.id == id }) else {
+        reloads.toldSync(sync, account: id)
+        guard let index = heldAccounts.firstIndex(where: { $0.id == id }) else {
             Task { await reloadEngineAccounts() }
             return
         }
         syncMoved(index, to: sync)
+    }
+
+    /// A broadcast of the contacts, the work, the blocked senders or what wants attention; false for
+    /// any other.
+    private func otherBroadcast(_ event: EngineEvent) -> Bool {
+        switch event.type {
+        case "contacts": contactsBroadcast(event)
+        case "activity": activityBroadcast(event)
+        case "blocked_senders": blockedSendersChanges &+= 1
+        case "push": push.pushBroadcast(event.pushChanges)
+        // A fault of ours the engine found: reported like the app's own.
+        case "fault":
+            if let fault = event.faultBroadcast {
+                modules.faults?.report(Fault(kind: fault.kind, detail: fault.detail))
+            }
+        // Read again, one look at a time: a burst of them is one look more.
+        case "attention": lookAgainAtAttention()
+        default: return false
+        }
+        return true
     }
 
     /// The engine's work changed: the status line and the lists follow it.
@@ -338,11 +383,19 @@ extension AppModel {
         }
     }
 
+    /// An account synced anew from nothing (reset): the mail it brings back is not told as new mail,
+    /// so every list reads what it shows now, and again once its next sync ends (a first sync again).
+    func syncedAnew(_ id: String) {
+        syncedOnce.remove(id)
+        mailListeners.removeAll { $0.listener == nil }
+        for entry in mailListeners { entry.listener?.firstSyncEnded(account: id) }
+    }
+
     /// An account's sync state moved: shown, and what its ending may change is read again.
     private func syncMoved(_ index: Int, to sync: AccountSync) {
-        let id = engineAccounts[index].id
-        let before = engineAccounts[index].sync.state
-        engineAccounts[index].sync = sync
+        let id = heldAccounts[index].id
+        let before = heldAccounts[index].sync.state
+        heldAccounts[index].sync = sync
         let firstSync = Self.hasSynced(sync.state) && !syncedOnce.contains(id)
         if Self.hasSynced(sync.state) { syncedOnce.insert(id) }
         if firstSync {

@@ -6,7 +6,8 @@ public import Observation
 public import OutwrightClient
 
 /// Sending the setup straight to another device, through the engine (`setup.send`): scan the code it
-/// shows, connect, confirm and send.
+/// shows, connect and show the code typed there; then, moving the setup, confirm what goes, unlock and
+/// send, or, adding the device to keeping on here, unlock and send.
 @MainActor @Observable
 public final class SendSetupModel {
     /// Why a scanned code is not one to send to.
@@ -17,6 +18,8 @@ public final class SendSetupModel {
         case sendsToo
         /// A code of a newer version of the app.
         case newerVersion
+        /// A code of an older version of the app: the other device updates.
+        case olderVersion
     }
 
     /// Why sending ended.
@@ -40,6 +43,8 @@ public final class SendSetupModel {
         case expired
         /// This device could not listen on the local network for the device that scans the code shown here.
         case cannotListen
+        /// The code typed on the other device was not the one shown here: nothing was sent.
+        case wrongCode
     }
 
     public enum State: Sendable, Equatable {
@@ -50,21 +55,34 @@ public final class SendSetupModel {
         case wrongCode(Problem)
         /// Connecting to the device named in the code; possibly "".
         case connecting(device: String)
-        /// Connected: what will be sent, to the device by the name it gave; possibly "".
+        /// Connected: the code to type on the other device; once it matched, adding a device asks the
+        /// unlock over it, and moving the setup asks `confirm`.
+        case confirmationCode(String)
+        /// Moving the setup: what will be sent, to the device by the name it gave; possibly "".
         case confirm(device: String, items: [SetupItem])
         case sending
         /// The setup went: the other device restores it, possibly after asking its owner first.
         case waitingForReceiver
+        /// The other device asks for its sign-in to the account to be approved on `page`, where the
+        /// owner types `userCode` when the page does not carry it.
+        case approving(account: String, page: URL, userCode: String)
         case sent(device: String)
         case failed(Failure)
     }
 
     public private(set) var state: State = .scanning
-    /// What would be sent, read without a secret (`loadItems`), for the screen before a code is scanned.
+    /// The engine's code for why the move ended; nil while it did not end in an error.
+    public private(set) var refusal: String?
+    /// What would be sent, read without a secret (`loadItems`), for the screen before a code is scanned
+    /// when moving the setup.
     public private(set) var items: [SetupItem] = []
 
     @ObservationIgnored private let client: EngineClient
     @ObservationIgnored private let unlock: any DeviceUnlock
+    /// Answers the keeper's asks during a pairing (`SetupKeeping.asks`).
+    @ObservationIgnored private let others: EngineClient.AskHandler?
+    /// The owner declined another module's ask in the move under way.
+    @ObservationIgnored private var declined = false
     /// The move running in the engine; cancelled, the engine ends it and tells the other device.
     @ObservationIgnored private var move: Task<Void, Never>?
     /// Each move's number: what an earlier one tells or ends with changes nothing.
@@ -77,19 +95,29 @@ public final class SendSetupModel {
     @ObservationIgnored private var settling: CheckedContinuation<Void, Never>?
     /// Whether this move shows a code (`showCode`) rather than follows a scanned one.
     @ObservationIgnored private var showingCode = false
+    /// Whether sending adds the other device to what is kept here (asked when the engine asks to send);
+    /// else it moves the setup there.
+    @ObservationIgnored private let addsDevice: @MainActor () -> Bool
     @ObservationIgnored private let codeLife: Duration
     @ObservationIgnored private let now: @Sendable () -> Date
+    /// Told how a move that reached its end did, for the usage statistics.
+    @ObservationIgnored private let paired: @MainActor (UsagePairing.Outcome) -> Void
 
     /// `codeLife` is how long the engine keeps a code it showed (protocol.md: five minutes), counted
     /// from `now`.
     public init(
-        client: EngineClient, unlock: any DeviceUnlock, codeLife: Duration = .seconds(300),
-        now: @escaping @Sendable () -> Date = Date.init
+        client: EngineClient, unlock: any DeviceUnlock, addsDevice: @escaping @MainActor () -> Bool = { false },
+        others: EngineClient.AskHandler? = nil, codeLife: Duration = .seconds(300),
+        now: @escaping @Sendable () -> Date = Date.init,
+        paired: @escaping @MainActor (UsagePairing.Outcome) -> Void = { _ in }
     ) {
         self.client = client
         self.unlock = unlock
+        self.others = others
+        self.addsDevice = addsDevice
         self.codeLife = codeLife
         self.now = now
+        self.paired = paired
     }
 
     /// A model that goes mid-move ends it, and the engine tells the other device.
@@ -107,9 +135,9 @@ public final class SendSetupModel {
         await scanned(text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// Has the engine follow a scanned code: it finds the device, connects and asks what will be
-    /// sent, shown as the confirmation; a code that is not one to send to shows what is wrong.
-    /// Returns once either shows (or the move failed). Ignored while a code is already followed.
+    /// Has the engine follow a scanned code: it finds the device, connects and shows the code to type
+    /// there; a code that is not one to send to shows what is wrong. Returns once either shows (or the
+    /// move failed). Ignored while a code is already followed.
     public func scanned(_ text: String) async {
         switch state {
         case .scanning, .wrongCode: break
@@ -119,8 +147,8 @@ public final class SendSetupModel {
     }
 
     /// Has the engine make a code for the other device to scan (a Mac has no scanner, so the phone scans
-    /// it), and wait for that device; returns once the code shows, or the confirmation does (or the move
-    /// failed). Ignored while a move is under way.
+    /// it), and wait for that device; returns once the code shows (or the move failed). Ignored while a
+    /// move is under way.
     public func showCode() async {
         guard state == .scanning, move == nil else { return }
         await begin(code: nil)
@@ -133,6 +161,10 @@ public final class SendSetupModel {
         if code != nil { state = .connecting(device: "") }
         let run = run
         let client = client
+        declined = false
+        // Another module's ask the owner declined (the vault's signature of an add, which asks the
+        // owner's presence) ends the move as the owner's own stop, not as a failure.
+        let others = watched(self.others, run: run)
         let (steps, telling) = AsyncStream<SetupStep>.makeStream()
         // Every step told is taken before the end is: the end reads what the steps set.
         let consumer = Task { [weak self] in
@@ -144,7 +176,8 @@ public final class SendSetupModel {
                 outcome = .success(
                     try await client.sendSetup(
                         code: code, step: { telling.yield($0) },
-                        ask: { [weak self] question in await self?.asked(question, run: run) ?? .cancel }))
+                        ask: { [weak self] question in await self?.asked(question, run: run) ?? .cancel },
+                        others: others))
             } catch {
                 outcome = .failure(error)
             }
@@ -164,6 +197,17 @@ public final class SendSetupModel {
     private func stepped(_ step: SetupStep, run: Int) {
         guard self.run == run else { return }
         switch step {
+        case .confirm, .approve, .approving:
+            confirming(step)
+        default:
+            finding(step)
+        }
+    }
+
+    /// A step before the devices know each other: the code shown here, the other device looked for and
+    /// connected to, the setup gone.
+    private func finding(_ step: SetupStep) {
+        switch step {
         case .finding(let device):
             if case .connecting = state { state = .connecting(device: device) }
         case .connected:
@@ -175,21 +219,46 @@ public final class SendSetupModel {
             guard showingCode else { return }
             state = .showing(code, expires: now().addingTimeInterval(Self.seconds(codeLife)))
             settled()
+        case .confirm, .approve, .approving:
+            return
         }
     }
 
-    /// The send question: what will go, to the device by the name it gave. The other device
+    /// A step once connected: the code for the other device's owner to type, a sign-in to approve here.
+    private func confirming(_ step: SetupStep) {
+        switch step {
+        case .confirm(let code):
+            connected = true
+            state = .confirmationCode(code)
+            settled()
+        case .approve(let page, let userCode, let account):
+            state = .approving(account: account, page: page, userCode: userCode)
+        default:
+            return
+        }
+    }
+
+    /// The engine's go-ahead once the code typed on the other device matched. Adding the device to what
+    /// is kept, the setup goes: the code typed there was the one confirmation, and the vault's signature
+    /// of the add, which comes before anything is sent, asks the owner's presence, so no unlock of its
+    /// own is asked. Moving the setup, what will go is shown to confirm (`send`); the other device
     /// leaving while it is up ends the move.
     private func asked(_ question: SetupQuestion, run: Int) async -> SetupAnswer {
         guard self.run == run, question.kind == .send, confirming == nil else { return .cancel }
         connected = true
-        state = .confirm(device: question.device, items: question.items)
+        guard addsDevice() else {
+            state = .confirm(device: question.device, items: question.items)
+            settled()
+            return await withCheckedContinuation { confirming = $0 }
+        }
         settled()
-        return await withCheckedContinuation { confirming = $0 }
+        state = .sending
+        return .use
     }
 
-    /// Unlocks, then has the engine send the setup and wait for the other device to restore it. A
-    /// refused unlock stays on the confirmation and sends nothing; one that failed ends the move and says so.
+    /// Moving the setup: unlocks, then has the engine send the setup and wait for the other device to
+    /// restore it. A refused unlock stays on the confirmation and sends nothing; one that failed ends the
+    /// move and says so.
     public func send() async {
         guard case .confirm = state, confirming != nil else { return }
         let run = run
@@ -201,7 +270,6 @@ public final class SendSetupModel {
         case .failed:
             stop()
             state = .failed(.unavailable)
-            settled()
             return
         }
         self.confirming = nil
@@ -212,21 +280,41 @@ public final class SendSetupModel {
     private func ended(_ outcome: Result<SetupPairing, ClientError>, run: Int) async {
         guard self.run == run else { return }
         move = nil
-        let waiting = confirming
-        confirming = nil
-        waiting?.resume(returning: .cancel)
+        answerCancel()
         switch outcome {
         case .success(let pairing):
             state = .sent(device: pairing.device)
+            paired(.listed)
+        case .failure where declined:
+            cancel()
         case .failure(let error):
+            if case .engine(let code, _, _) = error { refusal = code }
             if let problem = Self.problem(error) {
                 state = .wrongCode(problem)
             } else {
-                state = .failed(
-                    Self.failure(error, connected: connected, sending: state == .sending, showing: showingCode))
+                let failure = Self.failure(
+                    error, connected: connected, sending: state == .sending, showing: showingCode)
+                state = .failed(failure)
+                // Only a move that met the other device counts as a pairing.
+                if connected { paired(failure == .wrongCode || failure == .stopped ? .stopped : .failed) }
             }
         }
         settled()
+    }
+
+    /// `handler` noting, for move `run`, an ask the owner declined.
+    private func watched(_ handler: EngineClient.AskHandler?, run: Int) -> EngineClient.AskHandler? {
+        guard let handler else { return nil }
+        return { @Sendable [weak self] (ask: EngineAsk) async -> EngineAnswer? in
+            let answer = await handler(ask)
+            if answer == nil || answer?.text == "cancel" { await self?.noteDeclined(run: run) }
+            return answer
+        }
+    }
+
+    /// The owner declined another module's ask in this move.
+    private func noteDeclined(run: Int) {
+        if self.run == run { declined = true }
     }
 
     /// Ends the move and goes back to the scanner: the engine tells the other device when connected.
@@ -242,13 +330,19 @@ public final class SendSetupModel {
     }
 
     private func stop() {
+        refusal = nil
         run += 1
         move?.cancel()
         move = nil
+        answerCancel()
+        settled()
+    }
+
+    /// A send question still open is answered cancel, so nothing waits on it.
+    private func answerCancel() {
         let waiting = confirming
         confirming = nil
         waiting?.resume(returning: .cancel)
-        settled()
     }
 
     /// What is wrong with a code the engine refused before anything moved; nil for any other failure.
@@ -256,6 +350,7 @@ public final class SendSetupModel {
         switch error.setupFailure {
         case .notACode?: .notACode
         case .newerCode?: .newerVersion
+        case .olderCode?: .olderVersion
         case .notThisWay?: .sendsToo
         default: nil
         }
@@ -265,6 +360,7 @@ public final class SendSetupModel {
     static func failure(_ error: ClientError, connected: Bool, sending: Bool, showing: Bool = false) -> Failure {
         let failure = error.setupFailure
         if failure == .handshakeFailed { return .handshake }
+        if failure == .wrongCode { return .wrongCode }
         guard connected else { return showing ? shownCodeFailure(failure) : .notFound }
         switch failure {
         case .stopped?: return .stopped

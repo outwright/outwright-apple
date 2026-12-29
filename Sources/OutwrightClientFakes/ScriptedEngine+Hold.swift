@@ -38,7 +38,8 @@ final class Holds: @unchecked Sendable {
 
     private let lock = NSLock()
     private var holding: [String: Holding] = [:]
-    private var held: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var held: [String: [Int: CheckedContinuation<Void, Never>]] = [:]
+    private var made = 0
 
     func hold(_ command: String, times: Int, when: @escaping @Sendable (CommandRequest) -> Bool) {
         lock.withLock { holding[command] = Holding(times: times, when: when) }
@@ -51,22 +52,45 @@ final class Holds: @unchecked Sendable {
     func release(_ command: String) {
         let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
             holding[command] = nil
-            return held.removeValue(forKey: command) ?? []
+            return Array((held.removeValue(forKey: command) ?? [:]).values)
         }
         for continuation in waiting { continuation.resume() }
     }
 
-    /// Waits while the request is held.
-    func holdIfAsked(_ request: CommandRequest) async {
+    /// Waits while the request is held; answers `false` when it was let go because the hold
+    /// outlasted `waitLimit` (a test that never released it), so the engine fails the request and
+    /// the model awaiting it finishes, and the test fails at its `whenHeld` or `waitUntil` line.
+    func holdIfAsked(_ request: CommandRequest) async -> Bool {
+        let expired = Expired()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let holds = lock.withLock { () -> Bool in
-                guard var hold = holding[request.command], hold.times > 0, hold.when(request) else { return false }
+            let id = lock.withLock { () -> Int? in
+                guard var hold = holding[request.command], hold.times > 0, hold.when(request) else { return nil }
                 hold.times -= 1
                 holding[request.command] = hold
-                held[request.command, default: []].append(continuation)
-                return true
+                made += 1
+                held[request.command, default: [:]][made] = continuation
+                return made
             }
-            if !holds { continuation.resume() }
+            guard let id else { continuation.resume(); return }
+            Task.detached { [self] in
+                try? await Task.sleep(for: waitLimit)
+                let late = lock.withLock { held[request.command]?.removeValue(forKey: id) }
+                if let late {
+                    expired.set()
+                    late.resume()
+                }
+            }
         }
+        return !expired.value
+    }
+}
+
+extension ScriptedEngine {
+    /// A hold the test never released: the request fails with `contract_broken` so the model
+    /// awaiting it finishes, and the test fails at the held line.
+    func abandonHeld(_ command: CommandRequest, id: JSONValue, session: String) {
+        notify(session: session, event: Self.error("contract_broken", "\(command.command) was held and never released"))
+        reply(id, .object(["stopReason": .string("end_turn")]))
+        reportRanOut(WaitRanOut(what: "\(command.command) released", fileID: #fileID, line: #line))
     }
 }

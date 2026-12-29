@@ -182,12 +182,14 @@ public enum MailChange: Sendable, Equatable {
     case delete([String])
     /// Junk or phishing (to Junk), or not junk (to the Inbox), told to the server.
     case report([String], MailReport)
+    /// Blocks each message's sender on its account from now on, the message to Junk as junk.
+    case block([String])
 
     /// The messages it changes.
     public var ids: [String] {
         switch self {
         case let .read(ids, _), let .flagged(ids, _), let .move(ids, _), let .archive(ids), let .delete(ids),
-            let .report(ids, _): ids
+            let .report(ids, _), let .block(ids): ids
         }
     }
 }
@@ -256,9 +258,9 @@ public struct MailBroadcast: Sendable, Equatable, Decodable {
     public var messages: Set<String> { Set(added + changed + removed) }
 }
 
-/// The engine's RFC 3339 times.
-enum EngineDate {
-    static func parse(_ text: String) -> Date? {
+/// The engine's RFC 3339 times, with or without fractions of a second; nil for anything else.
+public enum EngineDate {
+    public static func parse(_ text: String) -> Date? {
         if let date = try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) {
             return date
         }
@@ -351,6 +353,7 @@ extension EngineClient {
             case .report(_, .junk): ("mail.report", ["ids": ids])
             case .report(_, .phishing): ("mail.report", ["ids": ids, "phishing": "yes"])
             case .report(_, .notJunk): ("mail.report", ["ids": ids, "notJunk": "yes"])
+            case .block: ("mail.block", ["ids": ids])
             }
         return try await call(command, params, as: Outcomes.self).value.results
     }

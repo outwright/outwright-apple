@@ -239,13 +239,18 @@ extension ComposeModel {
     public var keyStates: [String: RecipientKey] { protection?.recipients ?? [:] }
 
     /// The owner turns the lock on or off; a lock the owner turned on asks before sending to someone
-    /// who can't receive it.
-    public func toggleLock() {
-        guard var state = protection, !Self.cannotEncrypt(state) else { return }
+    /// who can't receive it. Turned on, the protection is asked again at once: it looks up the keys of
+    /// recipients it has none for only for a message that goes encrypted, so their chips show it before
+    /// Send. The task is that question.
+    @discardableResult
+    public func toggleLock() -> Task<Void, Never>? {
+        guard var state = protection, !Self.cannotEncrypt(state) else { return nil }
         state.lockOn.toggle()
         state.mustAsk = true
         ownerLock = state.lockOn
         protection = state
+        guard state.lockOn else { return nil }
+        return Task { await refreshProtection() }
     }
 
     /// What the line under the subject says, by the rules Send follows (`requirement`); `typed`,

@@ -60,16 +60,17 @@ extension AccountAttention {
 
 extension AttentionItem {
     /// A sync problem: Drafts for a message that wasn't sent, the sign-in for a lost one, else the
-    /// account's settings.
+    /// account's settings; its text names the device the app runs on.
     init(_ problem: AccountProblem) {
         let action: Action =
             switch problem.problem {
             case .notSent: .drafts
-            case .signInAgain: .signInAgain
+            case .signInAgain, .signInFirst: .signInAgain
             default: .accountSettings
             }
         self.init(
-            id: Self.id(for: problem.problem), account: problem.account, text: problem.problem.reason, action: action)
+            id: Self.id(for: problem.problem), account: problem.account, text: problem.problem.reason,
+            action: action)
     }
 
     static func id(for problem: SyncProblem) -> String {

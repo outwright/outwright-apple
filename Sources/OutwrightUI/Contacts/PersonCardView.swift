@@ -72,6 +72,7 @@ struct PersonCardView: View {
         .toolbar(.hidden, for: .navigationBar)
         #endif
         .task { await model.observe() }
+        .onAppear { PerfMarks.shown(.sheet, content: UUID()) }
     }
 
     private var header: some View {

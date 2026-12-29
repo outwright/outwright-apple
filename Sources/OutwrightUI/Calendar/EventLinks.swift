@@ -12,7 +12,7 @@ enum EventLinks {
     static let scannedCharacters = 20_000
 
     /// `http` and `https` links with a host and no credentials, in order, each once, at most ten.
-    static func find(in text: String) -> [URL] {
+    static func find(in text: String, limit: Int = EventLinks.limit) -> [URL] {
         guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
             return []
         }
@@ -33,16 +33,22 @@ enum EventLinks {
         "teams.microsoft.com", "teams.live.com", "zoom.us", "meet.google.com", "whereby.com", "meet.jit.si"
     ]
 
-    /// The first https link that joins a meeting: one to a meeting service's host (or a host under it,
-    /// on a dot boundary). Nil when there is none: anyone's link with `/join` in it is one of the
+    /// The link that joins a meeting: the event's own (`join`, from its structured data, whatever its
+    /// host) when it is https, else the first https link to a meeting service's host (or a host under
+    /// it, on a dot boundary). Nil when there is none: anyone's link with `/join` in it is one of the
     /// other links, shown with its host, never behind Join.
-    static func meeting(in links: [URL]) -> URL? {
-        links.first { url in
-            guard url.scheme?.lowercased() == "https", isWebLink(url), let host = url.host()?.lowercased() else {
-                return false
-            }
-            return meetingHosts.contains { host == $0 || host.hasSuffix("." + $0) }
+    static func meeting(join: URL? = nil, in links: [URL]) -> URL? {
+        if let join, join.scheme?.lowercased() == "https", isWebLink(join) { return join }
+        return links.first(where: isMeetingService)
+    }
+
+    /// Whether a link goes to a meeting service's host: Join opens it at once; any other asks first,
+    /// showing where it goes (the event's own link may name any host).
+    static func isMeetingService(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", isWebLink(url), let host = url.host()?.lowercased() else {
+            return false
         }
+        return meetingHosts.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
     /// How long before the start Join shows on the agenda.
@@ -51,7 +57,7 @@ enum EventLinks {
     /// The occurrence's meeting link while it can be joined: from `joinLead` before its start until its end.
     static func joinable(_ occurrence: CalendarEventRow, now: Date) -> URL? {
         guard now >= occurrence.start.addingTimeInterval(-joinLead), now < occurrence.end else { return nil }
-        return meeting(in: find(in: occurrence.place + "\n" + occurrence.notes))
+        return meeting(join: occurrence.join, in: find(in: occurrence.place + "\n" + occurrence.notes))
     }
 
     /// Characters a query value keeps as they are (RFC 3986's unreserved).

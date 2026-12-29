@@ -49,10 +49,9 @@ extension NotificationsModel {
                 let told = await onEngineResult { client throws(ClientError) in
                     try await client.setSetting("do_not_disturb", to: until)
                 }
-                // Not answering yet is no failure: the engine hears the bell as it answers again.
                 switch told {
                 case .success: doNotDisturbNotTold = false
-                case .failure(let error): doNotDisturbNotTold = !(app?.engineAnswersLater(error) ?? true)
+                case .failure: doNotDisturbNotTold = app != nil
                 }
             }
             await onEngine { client throws(ClientError) in try await client.remindersAgain() }

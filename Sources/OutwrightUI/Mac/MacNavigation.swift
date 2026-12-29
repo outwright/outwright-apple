@@ -178,7 +178,7 @@ public final class MacNavigation {
             shownFavorites.compactMap { folder in drawer.accountNameBelow(folder).map { (folder.id, $0) } },
             uniquingKeysWith: { first, _ in first })
         let favorites = shownFavorites.map(bare)
-        let unread = drawer.editableFolders.flatMap(\.folders).filter { $0.kind == .inbox }.reduce(0) { $0 + $1.unread }
+        let unread = drawer.inboxUnread
         let known = Self.uncounted(app.engineFolders)
         let hasInbox = known.values.contains { $0.kind == .inbox }
         change(\.mailGroups, to: groups)
@@ -246,18 +246,12 @@ public final class MacNavigation {
     /// The calendars shown; every calendar while none is unticked.
     public var calendarSelection: Set<String> {
         get { calendar?.shownCalendars ?? Set(calendar?.everyCalendar.map(\.id) ?? []) }
-        set {
-            guard let calendar else { return }
-            let every = Set(calendar.everyCalendar.map(\.id))
-            calendar.shownCalendars = newValue.isEmpty || newValue == every ? nil : newValue
-        }
+        set { calendar?.show(calendars: newValue) }
     }
 
     /// Ticks a calendar, or unticks it.
     public func toggle(calendar id: String) {
-        var shown = calendarSelection
-        if shown.remove(id) == nil { shown.insert(id) }
-        calendarSelection = shown
+        calendar?.toggle(calendar: id)
     }
 
     /// The address book Contacts lists; nil lists every book.

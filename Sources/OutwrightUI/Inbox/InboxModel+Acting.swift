@@ -93,6 +93,19 @@ extension InboxModel {
         stageMove(ids, text: UndoText.reported(kind)) { .report($0, kind) }
     }
 
+    /// Blocks the sender of the one row chosen: the row goes to Junk after the undo window, their
+    /// mail after it too. The owner's own addresses are never blocked.
+    public func blockSender(_ ids: Set<String>) {
+        let chosen = rows(ids)
+        guard chosen.count == 1, let row = chosen.first, !row.from.email.isEmpty else { return }
+        let own = app.engineAccounts.first { $0.id == row.account }?.ownAddresses ?? []
+        guard !own.contains(row.from.email.lowercased()) else { return }
+        selection = []
+        hideAtOnce([row.id])
+        let unread = row.unread ? [row.folder: 1] : [:]
+        pending.stage([.block([row.id])], hiding: [row.id], text: UndoText.blocked(row.senderName), unread: unread)
+    }
+
     public func move(_ ids: Set<String>, to folder: String) {
         let name = app.engineFolders.first { $0.id == folder }.map(FolderNames.name) ?? ""
         stageMove(ids, text: { UndoText.moved($0, to: name) }, change: { .move($0, folder: folder) })

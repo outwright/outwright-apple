@@ -14,6 +14,8 @@ enum UndoText {
     static func reportedPhishing(_ count: Int) -> String {
         say(count, "Reported as phishing (toast)", "%lld conversations reported as phishing")
     }
+    /// The sender blocked, by their name.
+    static func blocked(_ name: String) -> String { String(format: L10n.string("Blocked %@ (toast)"), name) }
     /// A message reported not phishing where it stays.
     static var notPhishing: String { L10n.string("Reported as not phishing (toast)") }
     /// Moved to the folder, or plainly moved when its name isn't known.
@@ -73,9 +75,12 @@ struct UndoToast: View {
     }
 }
 
-/// The bar at the bottom while a message just sent goes out: "Sending…". Where the undo toast stands.
+/// The bar at the bottom while a message just sent goes out: "Sending…", with Undo while the engine
+/// holds it (Undo send). Where the undo toast stands.
 struct SendingToast: View {
     let sending: SendingMail?
+    /// Takes the held send back.
+    let undo: () -> Void
 
     var body: some View {
         if let sending {
@@ -85,15 +90,25 @@ struct SendingToast: View {
                     .font(.subheadline)
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if sending.canUndo {
+                    Button(action: undo) {
+                        Label { Text(ui: "Undo") } icon: { Image(systemName: Icons.undo) }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    .accessibilityIdentifier("sending.undo")
+                }
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
-            .glassEffect(.regular, in: .rect(cornerRadius: 26))
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 26))
             .dynamicTypeSize(...DynamicTypeSize.accessibility3)
             .padding(.horizontal, 16)
             .id(sending.id)
             .transition(.move(edge: .bottom).combined(with: .opacity))
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("sending.toast")
         }
     }

@@ -111,6 +111,7 @@ extension LockedWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> LockedPageView {
         let webView = made(context.coordinator) { LockedPageView(frame: .zero, configuration: $0) }
         webView.underPageBackgroundColor = .clear
+        MacMessagePrinting.shows(source, in: webView)
         load(webView, context.coordinator)
         return webView
     }

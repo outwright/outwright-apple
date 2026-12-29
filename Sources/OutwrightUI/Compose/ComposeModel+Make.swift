@@ -23,7 +23,8 @@ extension ComposeModel {
         let (kind, id) = request.engineKind
         let start: ComposeStart
         do throws(ClientError) {
-            start = try await client.compose(kind, id: id, account: kind == .new && !fallback.isEmpty ? fallback : nil)
+            start = try await client.compose(
+                kind, id: id, account: kind == .new && !fallback.isEmpty ? fallback : nil, mailto: request.mailtoLink)
         } catch {
             return nil
         }
@@ -45,7 +46,7 @@ extension ComposeModel {
             model.to = [address]
         case let .people(addresses, title):
             (model.to, model.subject) = (addresses, title)
-        case .new, .reply, .replyAll, .forward, .draft:
+        case .new, .reply, .replyAll, .forward, .draft, .mailto:
             break
         }
         model.snapshot = model.current
@@ -55,21 +56,31 @@ extension ComposeModel {
 }
 
 extension ComposeModel {
-    /// Reads the people the owner knows for the suggestions, while the sheet already shows.
+    /// Reads the people the owner knows writing from the account it goes out from, for the
+    /// suggestions, while the sheet already shows; another account chosen reads its own.
     func readPeople() {
         let client = client
+        let account = from
+        peopleRead?.cancel()
         peopleRead = Task { [weak self] in
-            let people = (try? await client.people()) ?? []
+            let people = (try? await client.people(account: account)) ?? []
+            guard !Task.isCancelled else { return }
             self?.people = people
         }
     }
 }
 
 extension ComposeRequest {
+    /// The mailto link the message starts from; nil for any other request.
+    var mailtoLink: String? {
+        if case .mailto(let link) = kind { return link }
+        return nil
+    }
+
     /// What the engine writes for the request, and the message it starts from.
     var engineKind: (ComposeKind, String?) {
         switch kind {
-        case .new, .to, .people: (.new, nil)
+        case .new, .to, .people, .mailto: (.new, nil)
         case .reply(let id): (.reply, id)
         case .replyAll(let id): (.replyAll, id)
         case .forward(let id): (.forward, id)

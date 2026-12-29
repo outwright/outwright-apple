@@ -84,14 +84,18 @@ struct FolderNameSheet: View {
 /// Where to move a folder: the top of the account, or under one of its folders.
 struct FolderMoveSheet: View {
     let destinations: [MailFolderNode]
-    let choose: (MailFolder?) async -> String?
     @Environment(\.dismiss) private var dismiss
-    @State private var problem: String?
+    @State private var picking: FolderMovePick
+
+    init(destinations: [MailFolderNode], choose: @escaping (MailFolder?) async -> String?) {
+        self.destinations = destinations
+        _picking = State(initialValue: FolderMovePick(choose: choose))
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                if let problem {
+                if let problem = picking.problem {
                     Text(problem).foregroundStyle(.red)
                 }
                 Button {
@@ -121,10 +125,31 @@ struct FolderMoveSheet: View {
     }
 
     private func pick(_ folder: MailFolder?) async {
-        problem = await choose(folder)
-        if problem == nil {
+        if await picking.pick(folder) {
             dismiss()
         }
+    }
+}
+
+/// The place chosen in the move sheet, the move sent to the engine; the problem it gave, shown.
+@MainActor @Observable
+final class FolderMovePick {
+    private(set) var problem: String?
+    /// A move is on its way: another tap meanwhile sends none.
+    @ObservationIgnored private var moving = false
+    @ObservationIgnored private let choose: (MailFolder?) async -> String?
+
+    init(choose: @escaping (MailFolder?) async -> String?) {
+        self.choose = choose
+    }
+
+    /// Moves the folder under `folder` (nil: to the top); true when it moved and the sheet closes.
+    func pick(_ folder: MailFolder?) async -> Bool {
+        guard !moving else { return false }
+        moving = true
+        defer { moving = false }
+        problem = await choose(folder)
+        return problem == nil
     }
 }
 

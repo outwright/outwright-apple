@@ -4,20 +4,23 @@
 public import Foundation
 
 /// What opening the one-shot engine came to: the owner's connection to it and how to close it,
-/// a home another engine holds (the app's), or a failure.
+/// a home another engine holds (the app's), or a failure and its cause (`PhoneLog.cause`).
 public enum EngineOpening: Sendable {
     case opened(any EngineConnection, close: @Sendable () async -> Void)
     case held
-    case failed
+    case failed(cause: String)
 }
 
-/// The words a push's notification is worded in: a protected message's body, and "N new messages".
+/// The words a push's notification is worded in: a protected message's body, "N new messages", and
+/// the notice that goes out quietly when the push brought nothing new to tell about.
 public struct PushWords: Sendable {
     public let protectedBody: String
+    public let nothingNew: PushNoticeText
     public let many: @Sendable (Int) -> String
 
-    public init(protectedBody: String, many: @escaping @Sendable (Int) -> String) {
+    public init(protectedBody: String, nothingNew: PushNoticeText, many: @escaping @Sendable (Int) -> String) {
         self.protectedBody = protectedBody
+        self.nothingNew = nothingNew
         self.many = many
     }
 }
@@ -46,6 +49,9 @@ public struct PushShowing: Sendable, Equatable {
         self.quiet = quiet
     }
 
+    /// The thread every nothing-new notice is grouped in, so they stack as one and `QuietNotices` finds them.
+    public static let quietThread = "outwright.nothing-new"
+
     /// The engine's whys for a push it handled and found nothing to tell about.
     static let nothingToTell: Set<String> = ["nothingNew", "allRead", "alreadyAnnounced"]
 }
@@ -61,14 +67,25 @@ public actor PushHandling {
     private let payload: Data
     private let words: PushWords
     private let open: @Sendable () async -> EngineOpening
+    private let log: PhoneLog?
+    /// How a held home waits to be tried again: nil is the real clock, a test passes its own.
+    private let sleep: (@Sendable (Duration) async throws -> Void)?
     private var client: EngineClient?
     private var closeEngine: (@Sendable () async -> Void)?
     /// `close` was called: nothing opens from now on.
     private var isClosed = false
 
-    public init(payload: Data, words: PushWords, open: @escaping @Sendable () async -> EngineOpening) {
+    /// `log` notes a failure (nil notes none), `sleep` the wait between tries of a held home (nil is
+    /// the real clock).
+    public init(
+        payload: Data, words: PushWords, log: PhoneLog? = nil,
+        sleep: (@Sendable (Duration) async throws -> Void)? = nil,
+        open: @escaping @Sendable () async -> EngineOpening
+    ) {
+        self.sleep = sleep
         self.payload = payload
         self.words = words
+        self.log = log
         self.open = open
     }
 
@@ -79,16 +96,20 @@ public actor PushHandling {
         async -> PushShowing? {
         guard let client = await opened(deadline: deadline, retry: retry) else { return nil }
         let received: PushReceived
-        do {
+        do throws(ClientError) {
             _ = try await client.start()
             received = try await client.pushReceived(payload: payload, budget: budget)
         } catch {
+            // The journal takes only push.received's whys; the engine's own code goes to the log.
+            log?.note("push.received", PhoneLog.cause(error))
             return PushShowing(text: nil, thread: nil, userInfo: [:], badge: try? await client.unreadCount(),
                 why: PushReceived.serverFailed)
         }
         var showing = PushShowing(
             text: nil, thread: nil, userInfo: [:], badge: nil, why: received.why,
             quiet: received.notices.isEmpty && PushShowing.nothingToTell.contains(received.why))
+        // The notice cannot be dropped (no filtering entitlement, #64), so it says nothing new came.
+        if showing.quiet { showing.text = words.nothingNew }
         if let first = received.notices.first {
             let account = (try? await client.accounts())?.first { $0.id == first.account }
             let name = account.map { $0.name.isEmpty ? $0.address : $0.name } ?? ""
@@ -151,11 +172,12 @@ public actor PushHandling {
                 self.client = client
                 closeEngine = close
                 return client
-            case .failed:
+            case .failed(let cause):
+                log?.note("push.open", cause)
                 return nil
             case .held:
                 guard ContinuousClock.now + retry < deadline else { return nil }
-                try? await Task.sleep(for: retry)
+                if let sleep { try? await sleep(retry) } else { try? await Task.sleep(for: retry) }
             }
         }
         return nil

@@ -1,8 +1,9 @@
 # Tests take their order from gates and waits, never from the clock: the wait helpers
-# (Sources/OutwrightClientFakes/Waiting.swift) hold the only clock a test may touch.
+# (Sources/OutwrightClientFakes/Waiting.swift) hold the only clock a test may touch. The one time limit,
+# `.scenario` (Sources/OutwrightClientFakes/TimeLimit.swift), is written there, outside what this lints.
 included: [Tests]
 # The helpers' own tests time the helpers' limit, as the Go helper's tests do.
-excluded: [Tests/OutwrightClientTests/WaitingTests.swift]
+excluded: [Tests/OutwrightClientTests/WaitHelpersScenarioTests.swift]
 only_rules: [custom_rules]
 custom_rules:
   no_test_clock:

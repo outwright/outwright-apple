@@ -14,8 +14,13 @@ public struct WhatsNewState {
     var running = EngineBuild.version
     /// The notes the app carries, read from its platform's file; nil reads the bundle.
     var read: (() throws(ReleaseNotesError) -> ReleaseNotes)?
+    /// Whether this is a first installation was looked at, and was: nothing is new to it.
+    var installChecked = false
+    var firstInstall = false
     /// Decided for this run: shown, or passed over and recorded.
     var done = false
+    /// Decided at least once this run, whatever it decided: the launch screens come after.
+    var decided = false
     /// The notes, read once.
     var notes: ReleaseNotes?
     var unreadable = false
@@ -25,14 +30,13 @@ extension UsageModel {
     /// The notes file this app carries: the Mac's, or the iPhone and iPad's.
     private var whatsNewFile: NotesFile { app?.capabilities.windows == true ? .mac : .ios }
 
-    /// What's new may go up now: the root is on screen and nothing else is put to the owner (the
-    /// first-run screens, Add account and its account-added screen, an upgrade's handover, sign-in,
-    /// another sheet); the usage question goes first.
+    /// What's new may go up now: the root is on screen, nothing is being set up nor was since the app
+    /// came to the front (`isPastSetup`), and nothing else is put to the owner; the usage question goes
+    /// first.
     var canPresentWhatsNew: Bool {
         guard let app else { return false }
-        return view.rootVisible && !view.quitting && !app.isPresenting && !app.isDrawerOpen && app.signingIn.isEmpty
-            && app.signInFailure == nil && !app.isAddingAccount && !upgradeUnderWay
-            && app.modules.usagePresentation?.needsConsent != true
+        return view.rootVisible && !view.quitting && !app.isPresenting && !app.isDrawerOpen && isPastSetup
+            && app.signInFailure == nil && app.modules.usagePresentation?.needsConsent != true
     }
 
     /// The notes, read once a run; nil when the app carries none it can read.
@@ -53,12 +57,18 @@ extension UsageModel {
     /// accounts and what is on screen change. Decides once a run; a new owner without an account
     /// waits for the first one.
     public func considerWhatsNew() {
+        // What's new records this launch's version: the launch screens decide by the one before.
+        captureLaunchLastSeen()
+        noteFirstInstall()
+        defer { considerLaunchPrompt() }
         guard let app, whatsNewState.enabled, !whatsNewState.done, whatsNew == nil, app.engineAccountsRead else {
             return
         }
         let running = whatsNewState.running
         guard canPresentWhatsNew, NotesVersion(running) != nil else { return }
-        guard let notes = whatsNewReadNotes() else {
+        settleLaunchPrompts()
+        whatsNewState.decided = true
+        guard !whatsNewState.firstInstall, let notes = whatsNewReadNotes() else {
             record(running)
             return
         }
@@ -66,12 +76,25 @@ extension UsageModel {
             notes: notes,
             WhatsNewSituation(
                 lastSeen: whatsNewState.defaults.string(forKey: SettingsKeys.whatsNewSeen),
-                running: running, hasAccounts: !app.engineAccounts.isEmpty))
+                running: running, hasAccounts: !app.heldAccounts.isEmpty))
         if decided.record { record(running) }
         if let screen = decided.screen {
             whatsNewState.done = true
             whatsNew = screen
         }
+    }
+
+    /// As the accounts are first read, no version seen and no account is a first installation: the
+    /// running version is kept as seen at once, so no later run takes it for an upgrade.
+    private func noteFirstInstall() {
+        guard let app, whatsNewState.enabled, !whatsNewState.installChecked, app.engineAccountsRead,
+            !upgradeUnderWay
+        else { return }
+        whatsNewState.installChecked = true
+        let running = whatsNewState.running
+        guard launchLastSeen == nil, app.heldAccounts.isEmpty, NotesVersion(running) != nil else { return }
+        whatsNewState.firstInstall = true
+        whatsNewState.defaults.set(running, forKey: SettingsKeys.whatsNewSeen)
     }
 
     /// Keeps the running build's version as seen: a release's X.Y.Z, or a local build's whole version.
@@ -83,6 +106,7 @@ extension UsageModel {
     /// The owner closed What's new.
     public func whatsNewDismissed() {
         whatsNew = nil
+        considerLaunchPrompt()
     }
 
     /// What's new as launch shows it, for Settings and the Help menu: in a local build what is

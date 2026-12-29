@@ -17,7 +17,7 @@ enum EditorScript {
 
     /// The script, for a page where pictures from the web are allowed (`allowRemote`) or not.
     static func source(allowRemote: Bool) -> String {
-        "(() => {\n\"use strict\";\nconst allowRemote = \(allowRemote);\n" + core + paste + api + "})();\n"
+        "(() => {\n\"use strict\";\nconst allowRemote = \(allowRemote);\n" + core + formats + paste + api + "})();\n"
     }
 
     private static let core = """
@@ -74,14 +74,24 @@ enum EditorScript {
           const inside = inBody(node) ? node : null;
           const list = inside ? inside.closest("ul, ol") : null;
           const link = inside ? inside.closest("a[href]") : null;
+          const block = blockOf(inside);
+          const formatted = formattedAt(current) || inside;
+          const other = current && !current.isCollapsed ? blockOf(elementOf(current.focusNode)) : block;
           return {
             kind: "selection",
             bold: document.queryCommandState("bold"),
             italic: document.queryCommandState("italic"),
             underline: document.queryCommandState("underline"),
+            strike: document.queryCommandState("strikeThrough"),
             list: list ? (list.localName === "ol" ? "numbered" : "bullet") : "",
             link: link ? link.getAttribute("href") || "" : "",
             range: !!inside && !current.isCollapsed,
+            block: blockName(block) !== blockName(other) ? "" : blockName(block),
+            font: declared(formatted, "fontFamily", "face"),
+            size: declared(formatted, "fontSize", "size"),
+            colour: declared(formatted, "color", "color"),
+            align: inside ? getComputedStyle(block || document.body).textAlign : "",
+            indented: indented(inside),
           };
         };
         const reportSelection = (always) => {
@@ -144,74 +154,6 @@ enum EditorScript {
             restoreCaret();
           }
         };
-
-        """
-
-    private static let api = """
-        const commands = { bold: "bold", italic: "italic", underline: "underline",
-          bulletList: "insertUnorderedList", numberedList: "insertOrderedList" };
-
-        globalThis.outwrightEditor = Object.freeze({
-          apply(name, value, text) {
-            restoreCaret();
-            if (name === "link") {
-              const current = getSelection();
-              if (!value) {
-                exec("unlink");
-              } else if (current.isCollapsed) {
-                const shown = text ? String(text) : value;
-                exec("insertHTML", '<a href="' + attributeText(value) + '">' + attributeText(shown) + "</a>");
-              } else {
-                exec("createLink", value);
-              }
-            } else if (commands[name]) {
-              exec(commands[name]);
-            }
-            reportSelection(true);
-          },
-          insertPicture(id) {
-            restoreCaret();
-            exec("insertHTML", pictures([id]));
-          },
-          // The owner's signature: the first marked one outside a quote. Where there is none, the
-          // new one is added at the end when asked (the message started without one).
-          replaceSignature(html, add) {
-            const signature = Array.from(document.querySelectorAll("div#Signature"))
-              .find((element) => !element.closest("blockquote"));
-            if (signature) {
-              signature.innerHTML = clean(html);
-            } else {
-              if (!add || !document.body) return false;
-              const added = document.createElement("div");
-              added.id = "Signature";
-              added.innerHTML = clean(html);
-              if (!/\\S/.test(added.textContent || "") && !added.querySelector("img")) return false;
-              document.body.appendChild(added);
-            }
-            edited = true;
-            changed();
-            return true;
-          },
-          async content() {
-            await settleBlobs();
-            return content();
-          },
-          // The caret where it last was in the body; at the top, above the signature, when it never
-          // was there.
-          focus() {
-            if (!document.body) return;
-            const back = lastRange && inBody(lastRange.startContainer) ? lastRange : null;
-            document.body.focus();
-            const current = getSelection();
-            if (!current) return;
-            current.removeAllRanges();
-            if (back) {
-              current.addRange(back);
-            } else {
-              current.collapse(document.body, 0);
-            }
-          },
-        });
 
         """
 }

@@ -4,13 +4,15 @@ module outwright/engine-bind
 go 1.27
 
 require (
-	github.com/outwright/outwright-engine v0.3.5
+	github.com/outwright/outwright-engine v0.4.0
 	golang.org/x/mobile v0.0.0-20261011034528-197770444867
 )
 
 require (
 	github.com/JohannesKaufmann/dom v0.3.1 // indirect
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2 // indirect
+	github.com/bwesterb/go-ristretto v1.2.3 // indirect
+	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/coder/acp-go-sdk v0.13.5 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect

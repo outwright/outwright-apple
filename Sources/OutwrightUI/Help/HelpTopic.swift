@@ -49,6 +49,11 @@ extension HelpTopic {
 
     /// A topic read from its file's text.
     public static func read(_ text: String) throws(HelpError) -> HelpTopic {
+        try read(text, maxLines: maxLines)
+    }
+
+    /// The same, with the most lines a topic may have set (a test sets less).
+    static func read(_ text: String, maxLines: Int) throws(HelpError) -> HelpTopic {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: false)
         guard lines.count <= maxLines else { throw HelpError.outsideSubset(line: maxLines) }

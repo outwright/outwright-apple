@@ -72,26 +72,7 @@ struct ComposeView: View {
                 // The fields take the height they need before the text does.
                 .layoutPriority(1)
             }
-            if let gone = model.fromGone {
-                FromGoneRow(address: gone)
-                Divider()
-            }
-            if model.originalNotQuoted {
-                NotQuotedRow()
-                Divider()
-            }
-            if model.signatureNotChanged {
-                SignatureNotChangedRow()
-                Divider()
-            }
-            if let note = model.protectionNote(typed: typedAddresses) {
-                ProtectionNoteRow(note: note, setUp: setUp)
-                Divider()
-            }
-            if let notice = model.protection?.notice, !model.hasCalendar {
-                ProtectionNoticeRow(text: notice)
-                Divider()
-            }
+            ComposeNotices(model: model, typed: typedAddresses, setUp: setUp)
             // The suggestions cover the text while a recipient is typed: the editor stays, so its page,
             // caret and undo are there when the owner comes back to it.
             editor
@@ -114,7 +95,18 @@ struct ComposeView: View {
         }
         .modifier(DropsFiles(enabled: app.capabilities.windows, model: model))
         // A message with recipients opens writing in the body, at the top, above the signature.
-        .onAppear { if model.to.isEmpty { focus = .to } else { model.focusBody() } }
+        .onAppear {
+            if model.to.isEmpty { focus = .to } else { model.focusBody() }
+            PerfMarks.shown(.sheet, content: UUID())
+        }
+        #if os(macOS)
+        // File › Save (⌘S) and Message › Send (⌘Return), on as the Send button is.
+        .focusedSceneValue(\.macCompose, MacComposeCommands(
+            canSend: canSend && !model.isSending, canSave: !model.isSending,
+            save: { Task { if let error = await model.keepNow() { failure = error } } }, send: { send() }))
+        // The Format menu acts on the message being written in the window in front.
+        .focusedSceneValue(\.composeFormatting, model)
+        #endif
         .task(id: model.sender) { setup = model.accountSetup }
         .askingAboutProtection(
             model: model, app: app,
@@ -365,7 +357,7 @@ extension ComposeView {
                 }
                 typed = TypedRecipients()
                 dismiss()
-                await app.sent(from: model.from)
+                await app.sent(from: model.from, held: model.held)
             } catch {
                 if case .needsProtectionChoice(let missing) = error {
                     typed = TypedRecipients()

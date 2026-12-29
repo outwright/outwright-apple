@@ -34,18 +34,33 @@ public struct MessageContent: Sendable {
     public var fromParts = false
     /// Marked phishing: the message shows its warning, and so do its links.
     public var phishing = false
+    /// How it offers to leave its mailing list (`MailMessage.unsubscribe`); nil for none.
+    public var unsubscribe: MailUnsubscribe?
     /// What Always download may offer, as the engine would keep it; nil: nothing.
     var pictureOffer: PictureSenderOffer?
     /// It was opened from its protection, but what was inside could not be read as a message.
     public var isUnreadable: Bool { facts?.decryption == .unreadable }
+    /// Its header block as Show all headers shows it, one `Name: value` line a field, made once
+    /// here: at most `headerLimit` fields, each line cut at `headerLineBytes` bytes.
+    public let headerText: String
 
     /// The most pictures of one message fetched for its `cid:` addresses, and the largest one.
     static let pictureLimit = 50
     static let pictureBytes = 5 << 20
     /// The most bytes of one message's pictures fetched in all.
     static let picturesTotalBytes = 50 << 20
+    /// The most header fields shown, as many as the engine reads, and the longest line.
+    static let headerLimit = 500
+    static let headerLineBytes = 16_384
+    /// The most pictures of this message fetched: `pictureLimit`, lower only in a test.
+    let pictureLimit: Int
 
-    init(_ message: MailMessage) {
+    /// `pictureLimit`, `headerLimit` and `headerLineBytes` are the limits above, lower only in a test.
+    init(
+        _ message: MailMessage, pictureLimit: Int = MessageContent.pictureLimit,
+        headerLimit: Int = MessageContent.headerLimit, headerLineBytes: Int = MessageContent.headerLineBytes
+    ) {
+        self.pictureLimit = pictureLimit
         to = message.to
         cc = message.cc
         bcc = message.bcc
@@ -58,9 +73,27 @@ public struct MessageContent: Sendable {
         isShortened = message.textShortened
         fromParts = message.fromParts
         phishing = message.phishing
+        unsubscribe = message.unsubscribe
         pictureOffer = PictureSenderOffer.of(
             message.picturesAddress ?? "", domain: message.picturesDomain,
             shownAddress: message.picturesAddressShown, shownDomain: message.picturesDomainShown)
+        headerText = message.headers.prefix(headerLimit)
+            .map { Self.cut("\($0.name): \($0.value)", bytes: headerLineBytes) }
+            .joined(separator: "\n")
+    }
+
+    /// `line` as it is, or its first scalars that fit in `bytes` of UTF-8 followed by `…`.
+    static func cut(_ line: String, bytes: Int) -> String {
+        guard line.utf8.count > bytes else { return line }
+        var used = 0
+        var kept = String.UnicodeScalarView()
+        for scalar in line.unicodeScalars {
+            let size = String(scalar).utf8.count
+            guard used + size <= bytes else { break }
+            used += size
+            kept.append(scalar)
+        }
+        return String(kept) + "…"
     }
 
     /// The attachments listed under the message: what isn't a picture shown inside it.

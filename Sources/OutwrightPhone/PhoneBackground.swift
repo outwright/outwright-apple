@@ -14,21 +14,23 @@ public struct PhoneBackground {
     private let inBackground: @MainActor () -> Bool
     private let post: @Sendable ([PlannedNotice]) async -> Void
     private let defaults: UserDefaults
+    private let log: PhoneLog?
     private let now: @Sendable () -> Date
     private let tasks: @MainActor () -> any GraceTasks
     private let wait: (@Sendable (Date) async -> Void)?
 
     /// `oneShot` opens the one-shot engine (the app's engine's), `inBackground` says whether iOS
-    /// has the app in the background, `post` posts the new-mail notices. `tasks` makes the
-    /// background task each piece of work runs in; `wait` returns at a date (nil: the system's
-    /// clock).
+    /// has the app in the background, `post` posts the new-mail notices, `log` notes a failure (nil
+    /// notes none). `tasks` makes the background task each piece of work runs in; `wait` returns at
+    /// a date (nil: the system's clock).
     public init(
         app: AppModel, oneShot: @escaping @Sendable () async -> OneShotOpening,
         inBackground: @escaping @MainActor () -> Bool, post: @escaping @Sendable ([PlannedNotice]) async -> Void,
-        defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = Date.init,
+        defaults: UserDefaults = .standard, log: PhoneLog? = nil, now: @escaping @Sendable () -> Date = Date.init,
         tasks: @escaping @MainActor () -> any GraceTasks = { NoGraceTasks() },
         wait: (@Sendable (Date) async -> Void)? = nil
     ) {
+        self.log = log
         self.app = app
         self.oneShot = oneShot
         self.inBackground = inBackground
@@ -50,10 +52,12 @@ public struct PhoneBackground {
         let focusedOnly = defaults.object(forKey: SettingsKeys.focusedInbox) as? Bool ?? true
         let token = app.push.token
         let now = now
+        let log = log
         let outcome = await inWindow(until: deadline, tasks: tasks(), wait: deadlineWait, oneShot: oneShot) { open in
             await suspendIfInBackground()
             return await BackgroundWork.refresh(
-                open: open, until: deadline, focusedOnly: focusedOnly, renewPush: renew, token: token, now: now)
+                open: open, until: deadline, focusedOnly: focusedOnly, renewPush: renew, token: token, log: log,
+                now: now)
         }
         switch outcome {
         case .done(let batches):
@@ -74,9 +78,10 @@ public struct PhoneBackground {
         }
         let deadline = now().addingTimeInterval(BackgroundRefresh.time - BackgroundRefresh.closeReserve)
         let token = app.push.token
+        let log = log
         let outcome = await inWindow(until: deadline, tasks: tasks(), wait: deadlineWait, oneShot: oneShot) { open in
             await suspendIfInBackground()
-            return await BackgroundWork.renewPush(open: open, token: token)
+            return await BackgroundWork.renewPush(open: open, token: token, log: log)
         }
         guard outcome == .renewed else { return false }
         app.push.pushRenewed(at: now())

@@ -7,7 +7,8 @@ public import OutwrightUI
 public import SwiftUI
 
 /// The menu bar: New Message in File, Search Mail in Edit, a Message menu acting on the conversation
-/// in front (`MailActions` decides what is enabled), and a Quit that works whatever is open.
+/// in front (`MailActions` decides what is enabled), a Format menu acting on the message being
+/// written, and a Quit that works whatever is open.
 /// The shortcuts are Outlook for Mac's where it has one, else the Mac's own.
 public struct MacCommands: Commands {
     let app: AppModel?
@@ -23,6 +24,8 @@ public struct MacCommands: Commands {
     /// so a change redraws that item and never the whole menu bar.
     public var body: some Commands {
         CommandGroup(replacing: .newItem) { NewMessageItem(app: app) }
+        CommandGroup(replacing: .saveItem) { SaveItem() }
+        CommandGroup(replacing: .printItem) { PrintItem() }
         // Show Sidebar (⌃⌘S), as every Mac app with a sidebar has it.
         SidebarCommands()
         CommandGroup(before: .sidebar) {
@@ -34,6 +37,7 @@ public struct MacCommands: Commands {
         }
         CommandGroup(after: .textEditing) { SearchItem() }
         CommandMenu(Text(mac: "Message")) { MessageMenuItems() }
+        CommandMenu(Text(mac: "Format")) { ComposeFormatMenu() }
         // Replaces the Help item SwiftUI adds, which looks for an Apple Help Book; shown only while
         // some module registers a topic. What's new shows the latest notes again, while there are any.
         CommandGroup(replacing: .help) { HelpMenuItems(app: app) }
@@ -77,6 +81,39 @@ private struct SearchItem: View {
     }
 }
 
+/// File › Save: the message being written, kept in Drafts.
+private struct SaveItem: View {
+    @FocusedValue(\.macCompose) private var compose
+
+    var body: some View {
+        Button { compose?.saveDraft() } label: { Text(mac: "Save") }
+            .keyboardShortcut("s")
+            .disabled(compose?.canSave != true)
+    }
+}
+
+/// File › Print…: the message in front.
+private struct PrintItem: View {
+    @FocusedValue(\.macPrint) private var print
+
+    var body: some View {
+        Button { print?() } label: { Text(mac: "Print…") }
+            .keyboardShortcut("p")
+            .disabled(print == nil)
+    }
+}
+
+/// Message › Send: the message being written, while its Send button is on.
+private struct SendItem: View {
+    @FocusedValue(\.macCompose) private var compose
+
+    var body: some View {
+        Button { compose?.sendMessage() } label: { Text(mac: "Send") }
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(compose?.canSend != true)
+    }
+}
+
 /// The Message menu, acting on the conversation in front (`MailActions` decides what is enabled).
 private struct MessageMenuItems: View {
     @FocusedValue(\.mailCommands) private var mail
@@ -86,15 +123,13 @@ private struct MessageMenuItems: View {
         command("Reply", .reply).keyboardShortcut("r")
         command("Reply All", .replyAll).keyboardShortcut("r", modifiers: [.command, .shift])
         command("Forward", .forward).keyboardShortcut("j")
+        SendItem()
         Divider()
         command("Archive", .archive).keyboardShortcut("a", modifiers: [.command, .control])
         // With Command: a plain Delete key in the menu would take Backspace from every text field;
         // ⌘⌫ pressed while typing is the text's.
         Button {
-            MacMenu.delete(
-                mail,
-                keyBelongsToText: MacMenuKeys.keyBelongsToText(
-                    NSApp.currentEvent, responder: NSApp.keyWindow?.firstResponder))
+            MacMenu.delete(mail, event: NSApp.currentEvent, responder: NSApp.keyWindow?.firstResponder)
         } label: {
             Text(mac: "Delete")
         }
@@ -113,6 +148,7 @@ private struct MessageMenuItems: View {
             Text(mac: "Report Junk")
         }
         .disabled(!MacMenu.isEnabled(.reportJunk, in: mail))
+        command("Block Sender", .blockSender)
         command("Not Junk", .notJunk)
         Divider()
         // Outlook for Mac's next and previous item.
@@ -148,7 +184,7 @@ private struct HelpMenuItems: View {
             Button { openWindow(id: MacHelp.windowID) } label: { Text(mac: "Outwright Help") }
         }
         // What the modules add to Help, each in a window of its own.
-        ForEach(app?.modules.helpItems ?? [], id: \.id) { item in
+        ForEach(app?.modules.shownHelpItems ?? [], id: \.id) { item in
             Button { openWindow(id: MacHelpItemWindow.id, value: item.id) } label: { Text(item.title) }
         }
     }
@@ -196,10 +232,17 @@ enum MacMenu {
         MacWindowOpener.open(app, opening: opening)
     }
 
-    /// Delete: the conversation in front's, unless the key that chose it went to the text being typed.
-    static func delete(_ mail: MailCommandTarget?, keyBelongsToText: Bool) {
-        guard !keyBelongsToText else { return }
-        mail?(.delete)
+    /// A mailto link another app opened: a message to write from it, its window opened here, as New
+    /// Message's.
+    static func mailto(_ link: String, _ app: AppModel, opening: (_ scene: String, _ value: UUID) -> Void) {
+        app.compose(.mailto(link))
+        MacWindowOpener.open(app, opening: opening)
+    }
+
+    /// Delete: the conversation in front's, unless the key that chose it (`event`) goes to the text
+    /// being typed (`responder`, a text view or a field of a message's page).
+    static func delete(_ mail: MailCommandTarget?, event: NSEvent?, responder: NSResponder?) {
+        MacMenuKeys.route(event, responder: responder) { mail?(.delete) }
     }
 
     /// Whether a Message menu item is enabled: only for a conversation in front that allows it.

@@ -65,6 +65,8 @@ public final class SetupModel {
     /// The accounts (addresses, lower-cased) the owner leaves off this device; for a new list,
     /// those left off the last time.
     public internal(set) var leavingOff: Set<String> = []
+    /// The accounts (addresses, lower-cased) the list says may not be left off: the kept setup is read on them.
+    public internal(set) var fixedAccounts: Set<String> = []
     /// The difference the owner is being asked about, after the button, one at a time.
     public internal(set) var question: SetupQuestion?
     /// The owner tapped the button: the list is answered, and the engine asks what differs, then adds.
@@ -73,7 +75,6 @@ public final class SetupModel {
     @ObservationIgnored var answeringList: CheckedContinuation<SetupAnswer, Never>?
     /// Resumed with the owner's answer to `question`.
     @ObservationIgnored var answering: CheckedContinuation<SetupAnswer, Never>?
-    @ObservationIgnored private var purpose: SetupPurpose?
 
     @ObservationIgnored let client: EngineClient
     @ObservationIgnored private let unlock: any DeviceUnlock
@@ -137,13 +138,17 @@ public final class SetupModel {
         items = (try? await client.setupItems()) ?? []
     }
 
-    /// A backup may copy its passphrase; a move keeps it off the clipboard.
-    public var canCopyPassphrase: Bool { purpose == .backup }
+    /// How far a passphrase being typed has got toward what the file needs; nil while the engine
+    /// can't say.
+    public func strength(of passphrase: String) async -> PassphraseStrength? {
+        try? await client.passphraseStrength(passphrase)
+    }
 
-    /// Unlocks, then has the engine make the file with the passphrase the owner chose, or with a new
-    /// one of six words when none was.
-    public func export(purpose: SetupPurpose, passphrase chosen: String? = nil) async -> ExportState {
+    /// Unlocks, then has the engine make the file with the passphrase the owner chose; without one
+    /// nothing is unlocked or made.
+    public func export(purpose: SetupPurpose, passphrase chosen: String) async -> ExportState {
         removeExport()
+        guard !chosen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .weakPassphrase }
         let reason = switch purpose {
         case .backup: L10n.string("Unlock to back up your accounts and keys.")
         case .move: L10n.string("Unlock to move your accounts and keys.")
@@ -160,9 +165,6 @@ public final class SetupModel {
             if [.weakPassphrase, .notAPassphrase].contains(error.setupFailure) { return .weakPassphrase }
             return [.tooLarge, .malformed].contains(error.setupFailure) ? .cannotBeMade : .failed
         }
-        let passphrase = SetupPassphrase(made.passphrase)
-        // The engine made six words unless one was chosen, and then it made none.
-        guard chosen == nil ? passphrase.words.count == 6 : passphrase.isChosen else { return .failed }
         let url = exportFolder.appendingPathComponent(Self.fileName(on: Date()))
         do {
             try FileManager.default.createDirectory(at: exportFolder, withIntermediateDirectories: true)
@@ -171,9 +173,8 @@ public final class SetupModel {
             removeExport()
             return .failed
         }
-        self.purpose = purpose
         exported = made.items
-        return .file(url, passphrase)
+        return .file(url)
     }
 
     /// Encrypted at rest on the phone while it is locked, unless the share sheet has it open.
@@ -364,6 +365,5 @@ public final class SetupModel {
     private func removeExport() {
         try? FileManager.default.removeItem(at: exportFolder)
         exported = []
-        purpose = nil
     }
 }

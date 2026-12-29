@@ -23,6 +23,8 @@ public final class MacConversations {
         var row: MailRow
         /// None until the first read comes.
         var messages: [MailRow] = []
+        /// The last read failed: its row alone is listed, and the problem said.
+        var failed = false
     }
 
     private struct Key: Hashable {
@@ -43,6 +45,9 @@ public final class MacConversations {
 
     /// The open conversation's messages, newest first; none while it is closed.
     public func messages(of row: MailRow) -> [MailRow] { open[Key(row)]?.messages ?? [] }
+
+    /// The open conversation's messages could not be read.
+    public func readFailed(_ row: MailRow) -> Bool { open[Key(row)]?.failed ?? false }
 
     /// A conversation is being read.
     var isReading: Bool { !reading.isEmpty }
@@ -93,7 +98,10 @@ public final class MacConversations {
         let task = Task { [weak self] in
             guard let self else { return }
             let messages = await self.read(row)
-            if self.open[key]?.row == row { self.open[key]?.messages = messages }
+            if self.open[key]?.row == row {
+                self.open[key]?.messages = messages ?? [row]
+                self.open[key]?.failed = messages == nil
+            }
             self.reading[number] = nil
         }
         reading[number] = task
@@ -102,12 +110,17 @@ public final class MacConversations {
 
     /// The conversation's messages as the reading pane has them: those the engine shows with the
     /// row (in Deleted and Junk only when it is listed there), newest first, and none waiting out an
-    /// undo window.
-    private func read(_ row: MailRow) async -> [MailRow] {
+    /// undo window. Nil when the engine could not read it.
+    private func read(_ row: MailRow) async -> [MailRow]? {
         let (thread, opened) = (row.thread, row.id)
-        let found = await app.onEngine { client throws(ClientError) in
+        let found: [MailRow]
+        let read = await app.onEngineResult { client throws(ClientError) in
             try await client.thread(thread, opened: opened)
-        } ?? [row]
+        }
+        switch read {
+        case .success(let rows): found = rows
+        case .failure: return nil
+        }
         let hidden = app.pendingMail.hidden
         let messages = found.filter { !hidden.contains($0.id) }
         return (messages.isEmpty ? [row] : messages).sorted { $0.date > $1.date }

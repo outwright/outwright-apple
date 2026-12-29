@@ -11,6 +11,12 @@ struct AddAccountOutcome {
     let signedInAgain: Bool
 }
 
+extension AddAccountOutcome {
+    /// What the account's servers refused at the add (an address book or calendar address asked with
+    /// the password), told on the screen at once, before its first sync shows it on the banner.
+    @MainActor var problem: SyncProblem? { signedInAgain ? nil : AppModel.problem(account) }
+}
+
 /// What follows Add account: the account is on the phone, with Add another account and Done. An
 /// account only signed in again is told about for a moment, and the screen closes by itself.
 struct AccountAddedView: View {
@@ -43,6 +49,16 @@ struct AccountAddedView: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
+                if let problem = outcome.problem {
+                    Label {
+                        Text(verbatim: problem.reason)
+                    } icon: {
+                        Image(systemName: Icons.warning).foregroundStyle(Theme.warning)
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.secondaryText)
+                    .accessibilityIdentifier("addAccount.problem")
+                }
             }
             Spacer()
             if !outcome.signedInAgain {

@@ -11,6 +11,6 @@ public import SwiftUI
 }
 
 extension UsagePresentation {
-    /// The statistics stand with privacy in the Mac's Settings window.
-    public var settingsGroup: SettingsGroup { .privacy }
+    /// The statistics stand in About.
+    public var settingsPart: SettingsPart { .about }
 }

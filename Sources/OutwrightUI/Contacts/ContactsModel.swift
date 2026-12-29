@@ -58,6 +58,8 @@ public final class ContactsModel {
     @ObservationIgnored private let collation: ContactCollation
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var reads = 0
+    /// An observer follows the list (observe).
+    @ObservationIgnored private var observing = false
     /// The section of each name sorted so far, by what the collation reads of it: a search, and
     /// clearing it, sort only names not seen before.
     @ObservationIgnored private var letters: [String: String] = [:]
@@ -68,15 +70,23 @@ public final class ContactsModel {
     /// The address books last read: a search keystroke lists contacts again, not the books.
     @ObservationIgnored private var heldBooks: [AddressBookRow]?
 
+    /// How many contacts the list shows first, read alone, while the rest is read.
+    @ObservationIgnored private let firstPage: Int
+
     public init(app: AppModel) {
         self.app = app
         collation = .phone
+        firstPage = Self.firstPageRows
     }
 
-    init(app: AppModel, collation: ContactCollation) {
+    init(app: AppModel, collation: ContactCollation, firstPage: Int = ContactsModel.firstPageRows) {
         self.app = app
         self.collation = collation
+        self.firstPage = firstPage
     }
+
+    /// The contacts shown first: more than a screen holds.
+    static let firstPageRows = 100
 
     /// The index down the right edge for `height` points: the letters that have a section, thinned
     /// out to dots when each would have less than `pointsPerEntry`; none while searching.
@@ -126,8 +136,12 @@ public final class ContactsModel {
     }
 
     /// Reads the list, then again whenever the engine says the contacts changed, until the task is
-    /// cancelled.
+    /// cancelled; one called while another observes ends at once (the app's start begins one, so the
+    /// tab opens on its list).
     public func observe() async {
+        guard !observing else { return }
+        observing = true
+        defer { observing = false }
         let updates = app.contactUpdates()
         reload()
         for await _ in updates { reload() }
@@ -151,15 +165,28 @@ public final class ContactsModel {
         }
     }
 
-    /// Waits for the reads under way.
+    /// Waits for the reads under way, a read begun while it waits among them (one a newer read
+    /// takes the place of returns without reading).
     func settled() async {
-        await loading?.value
+        while let read = loading {
+            await read.value
+            if loading == read { return }
+        }
     }
 
     private func reloadNow() async {
         let books = shownBooks.map { Array($0).sorted() }
         let text = searchText
         let held = heldBooks
+        if sections.isEmpty, firstPage > 0 {
+            // Nothing shown yet: the first contacts at once, the rest when they are read.
+            let limit = firstPage
+            if let first = await app.onEngine({ client throws(ClientError) in
+                try await client.firstContacts(books: books, query: text, limit: limit)
+            }), !first.isEmpty {
+                show(first)
+            }
+        }
         guard let read = await app.onEngine({ client throws(ClientError) in
             let allBooks: [AddressBookRow]
             if let held { allBooks = held } else { allBooks = try await client.addressBooks() }
@@ -170,19 +197,7 @@ public final class ContactsModel {
         }
         let (allBooks, found) = read
         heldBooks = allBooks
-        var byLetter: [String: [ContactRow]] = [:]
-        for contact in found { byLetter[section(of: contact), default: []].append(contact) }
-        let grouped = collation.titles.compactMap { letter in
-            byLetter[letter].map { (letter: letter, contacts: $0) }
-        }
-        let listed = Set(found.map(\.id))
-        // Set only when it is another list: a change elsewhere draws nothing again.
-        if !grouped.elementsEqual(sections, by: { $0.letter == $1.letter && $0.contacts == $1.contacts }) {
-            let before = sections.flatMap(\.contacts).map(\.id)
-            sections = grouped
-            shown = Dictionary(found.map { ($0.id, $0) }) { first, _ in first }
-            selected = PaneSelection.following(selected, old: before, new: grouped.flatMap(\.contacts).map(\.id))
-        }
+        let listed = show(found)
         // A card hidden by the search or the books chosen stays; a contact gone takes its card along.
         var shownPath: [String] = []
         for id in path {
@@ -205,6 +220,26 @@ public final class ContactsModel {
         }
         addState = takesNew ? .canAdd : bookGroups.isEmpty ? .noBook : .readOnly
         failed = false
+    }
+
+    /// The contacts found shown in their letter sections, set only when it is another list (a
+    /// change elsewhere draws nothing again); the ids listed.
+    @discardableResult
+    private func show(_ found: [ContactRow]) -> Set<String> {
+        var byLetter: [String: [ContactRow]] = [:]
+        for contact in found { byLetter[section(of: contact), default: []].append(contact) }
+        let grouped = collation.titles.compactMap { letter in
+            byLetter[letter].map { (letter: letter, contacts: $0) }
+        }
+        let listed = Set(found.map(\.id))
+        if !grouped.elementsEqual(sections, by: { $0.letter == $1.letter && $0.contacts == $1.contacts }) {
+            let before = sections.flatMap(\.contacts).map(\.id)
+            sections = grouped
+            PerfMarks.shown(.contacts, content: listed)
+            shown = Dictionary(found.map { ($0.id, $0) }) { first, _ in first }
+            selected = PaneSelection.following(selected, old: before, new: grouped.flatMap(\.contacts).map(\.id))
+        }
+        return listed
     }
 
     /// The section a contact stands in, from its family name, else its name, in `alphabet`:

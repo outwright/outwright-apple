@@ -20,6 +20,9 @@ settings:
     # The Mac app takes OUTWRIGHT_HOME and OUTWRIGHT_DAEMON from its environment only where this is
     # YES: a development build (make build, make mac); a shipped build never.
     OUTWRIGHT_DEVELOPMENT_OVERRIDES: "NO"
+    # YES marks when a screen's content is shown, as signposts for the perf runs (PerfMarks): the
+    # e2e build and the Mac's perf build only.
+    OUTWRIGHT_PERF_MARKS: "NO"
     # A warning is an error in every build, the app's own code and the packages' alike.
     SWIFT_TREAT_WARNINGS_AS_ERRORS: "YES"
     GCC_TREAT_WARNINGS_AS_ERRORS: "YES"
@@ -43,7 +46,7 @@ targets:
       - AppIcon.icon
       - Assets.xcassets
       - Localizable.xcstrings
-      - InfoPlist.xcstrings
+      # InfoPlist.xcstrings, the permission prompts' words, is each build's own (open.yml, full.yml).
       # The notes the app shows after an update (What's new): the iPhone and iPad's.
       - path: ../RELEASE_NOTES_IOS.md
         buildPhase: resources
@@ -68,6 +71,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         OutwrightVersion: $(OUTWRIGHT_VERSION)
+        OutwrightPerfMarks: $(OUTWRIGHT_PERF_MARKS)
         # The open build encrypts only with TLS through the system, which is exempt; a build that
         # adds its own encryption declares it in its own spec.
         ITSAppUsesNonExemptEncryption: false
@@ -86,6 +90,7 @@ targets:
         OutwrightAppGroup: $(OUTWRIGHT_APP_GROUP)
         OutwrightAPNsEnvironment: $(OUTWRIGHT_APNS_ENVIRONMENT)
         OutwrightAttestService: $(OUTWRIGHT_ATTEST_SERVICE)
+        OutwrightOAuthClientDocument: $(OUTWRIGHT_OAUTH_CLIENT_DOCUMENT)
         # The keychain services the Swift engine kept its secrets under, which the handover reads.
         OutwrightOldKeychainService: $(OUTWRIGHT_OLD_KEYCHAIN_SERVICE)
         OutwrightOldPushKeychainService: $(OUTWRIGHT_OLD_PUSH_KEYCHAIN_SERVICE)
@@ -96,28 +101,18 @@ targets:
           Outwright uses the camera when you take a photo to attach to a message, and when you scan the
           code of your other device to move your setup to it.
         NSFaceIDUsageDescription: >-
-          Outwright asks for Face ID before it puts your passwords and keys in a setup file.
+          Outwright asks for Face ID to open when app lock is on, and before it puts your passwords and
+          keys in a setup file.
         # Moving the setup straight to another device (Settings › Back up and move): the receiving
         # device advertises this service on the local network, and the sending one finds it.
         NSLocalNetworkUsageDescription: >-
           Outwright finds your other device on the local network when you move your setup to it.
         NSBonjourServices: [_outwright-setup._tcp]
-        # The setup file (Settings › Back up and move): an encrypted file Outwright opens to restore
-        # accounts and keys. Opened in place, so tapping one in Files opens Outwright: a file in Files is
-        # read where it is and never removed; one from AirDrop or a mail is a copy in Documents/Inbox,
-        # removed once restored.
-        UTExportedTypeDeclarations:
-          - UTTypeIdentifier: app.outwright.setup
-            UTTypeDescription: Outwright setup
-            UTTypeConformsTo: [public.data]
-            UTTypeTagSpecification:
-              public.filename-extension: [outwright-setup]
-        CFBundleDocumentTypes:
-          - CFBundleTypeName: Outwright setup
-            CFBundleTypeRole: Viewer
-            LSHandlerRank: Owner
-            LSItemContentTypes: [app.outwright.setup]
-        LSSupportsOpeningDocumentsInPlace: YES
+        # mailto links from other apps open a new message (RFC 6068); declaring the scheme is what
+        # Apple's default mail app entitlement asks first.
+        CFBundleURLTypes:
+          - CFBundleURLName: app.outwright.mailto
+            CFBundleURLSchemes: [mailto]
     settings:
       base:
         SWIFT_VERSION: "6.0"
@@ -153,6 +148,7 @@ targets:
         OutwrightRelay: $(OUTWRIGHT_RELAY)
         OutwrightAPNsEnvironment: $(OUTWRIGHT_APNS_ENVIRONMENT)
         OutwrightAttestService: $(OUTWRIGHT_ATTEST_SERVICE)
+        OutwrightOAuthClientDocument: $(OUTWRIGHT_OAUTH_CLIENT_DOCUMENT)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
@@ -199,32 +195,25 @@ targets:
         NSCameraUsageDescription: >-
           Outwright uses the camera when you take a photo to attach to a message.
         OutwrightDevelopmentOverrides: $(OUTWRIGHT_DEVELOPMENT_OVERRIDES)
+        OutwrightPerfMarks: $(OUTWRIGHT_PERF_MARKS)
         # Check for Updates (L157): the releases' repository, and the team whose signed installer
         # the app installs (none in the open build, which then only links to the release).
         OutwrightReleaseRepository: $(OUTWRIGHT_RELEASE_REPOSITORY)
         OutwrightInstallerTeam: $(OUTWRIGHT_INSTALLER_TEAM)
         OutwrightUpdateEndpoint: $(OUTWRIGHT_UPDATE_ENDPOINT)
-        # The setup file, as on the phone (Settings › Advanced › Back up and move), and messages
-        # dragged onto a folder within the app: their ids only (MessageDrag), a type of the app's own
-        # so no other app takes or gives it.
+        # Messages dragged onto a folder within the app: their ids only (MessageDrag), a type of the
+        # app's own so no other app takes or gives it.
         UTExportedTypeDeclarations:
-          - UTTypeIdentifier: app.outwright.setup
-            UTTypeDescription: Outwright setup
-            UTTypeConformsTo: [public.data]
-            UTTypeTagSpecification:
-              public.filename-extension: [outwright-setup]
           - UTTypeIdentifier: app.outwright.messages
             UTTypeDescription: Outwright messages
             UTTypeConformsTo: [public.data]
-        # The app's own links, which the daemon opens when one of its notices is clicked (MacLink).
+        # The app's own links, which the daemon opens when one of its notices is clicked, and mailto
+        # links from other apps, which open a new message (MacLink).
         CFBundleURLTypes:
           - CFBundleURLName: app.outwright.link
             CFBundleURLSchemes: [outwright]
-        CFBundleDocumentTypes:
-          - CFBundleTypeName: Outwright setup
-            CFBundleTypeRole: Viewer
-            LSHandlerRank: Owner
-            LSItemContentTypes: [app.outwright.setup]
+          - CFBundleURLName: app.outwright.mailto
+            CFBundleURLSchemes: [mailto]
     settings:
       base:
         SWIFT_VERSION: "6.0"

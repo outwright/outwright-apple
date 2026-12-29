@@ -23,7 +23,7 @@ extension MessageContent {
             guard part.type.lowercased().hasPrefix("image/"), let cid = part.contentID, part.size <= Self.pictureBytes
             else { return false }
             return shown.contains(CIDSchemeHandler.normalize(cid))
-        }.prefix(Self.pictureLimit)
+        }.prefix(pictureLimit)
         var total = 0
         var pictures: [MailPart] = []
         for part in wanted where total + part.size <= Self.picturesTotalBytes {

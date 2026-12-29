@@ -17,6 +17,8 @@ struct AddressEntry<Field: Hashable>: UIViewRepresentable {
     let identifier: String
     let submit: () -> Void
     let emptyBackspace: () -> Void
+    /// ⌘C or ⌘X in the empty field, for the chip selected: true when one took it.
+    var chipKey: (ChipKey) -> Bool = { _ in false }
 
     func makeUIView(context: Context) -> BackspaceField {
         let view = BackspaceField()
@@ -93,7 +95,7 @@ final class BackspaceField: UITextField {
     }
 }
 #else
-/// Where there is no UIKit: a plain field, without the backspace into the chips.
+/// Where there is no UIKit (the Mac): a plain field, whose Delete in the empty field goes into the chips.
 struct AddressEntry<Field: Hashable>: View {
     @Binding var text: String
     var focus: FocusState<Field?>.Binding
@@ -101,6 +103,8 @@ struct AddressEntry<Field: Hashable>: View {
     let identifier: String
     let submit: () -> Void
     let emptyBackspace: () -> Void
+    /// ⌘C or ⌘X in the empty field, for the chip selected: true when one took it.
+    var chipKey: (ChipKey) -> Bool = { _ in false }
 
     var body: some View {
         TextField(text: $text) { EmptyView() }
@@ -108,6 +112,21 @@ struct AddressEntry<Field: Hashable>: View {
             .focused(focus, equals: field)
             .accessibilityIdentifier(identifier)
             .onSubmit(submit)
+            // Delete (Backspace) in the empty field goes into the chips before it, as on the phone.
+            .onKeyPress(.delete) {
+                guard text.isEmpty else { return .ignored }
+                emptyBackspace()
+                return .handled
+            }
+            // ⌘C and ⌘X in the empty field (the Edit menu's are off with nothing to copy): the chip
+            // Backspace selected.
+            .onKeyPress(characters: CharacterSet(charactersIn: "cx"), phases: .down) { press in
+                guard press.modifiers == .command, text.isEmpty else { return .ignored }
+                return chipKey(press.characters == "x" ? .cut : .copy) ? .handled : .ignored
+            }
     }
 }
 #endif
+
+/// A key the recipient field hands the chip selected.
+enum ChipKey { case copy, cut }

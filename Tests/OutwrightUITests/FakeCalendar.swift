@@ -129,6 +129,8 @@ struct FakeCalendar: Sendable {
                 change(params["id"] ?? "", ["response": .string(answered ?? "")])
             }
             return result(["id": .string(params["id"] ?? ""), "response": .string(answered ?? ""), "sent": .bool(true)])
+        case "calendar.propose", "calendar.accept_proposal", "calendar.decline_proposal", "calendar.forward":
+            return proposal(request.command, params)
         case "calendar.reminder":
             let minutes = params["minutes"].flatMap(Double.init).map(JSONValue.number) ?? .null
             change(params["id"] ?? "", ["reminder": minutes])
@@ -168,6 +170,35 @@ struct FakeCalendar: Sendable {
             calendars.removeAll { $0["id"]?.string == params["calendar"] }
             return result(["calendar": .string(params["calendar"] ?? "")])
         default: return nil
+        }
+    }
+
+    /// Proposals of a new time and forwards, as the engine keeps them: the owner's own proposal on
+    /// the invitation, a guest's taken off once accepted (the meeting moved to it) or declined.
+    private mutating func proposal(_ command: String, _ params: [String: String]) -> [JSONValue] {
+        let id = params["id"] ?? ""
+        guard let row = event(id) else { return [ScriptedEngine.error("not_found")] }
+        switch command {
+        case "calendar.propose":
+            let answered = params["answer"] == "decline" ? "declined" : "tentative"
+            var own: [String: JSONValue] = ["start": .string(params["start"] ?? ""), "end": .string(params["end"] ?? "")]
+            if let occurrence = params["occurrence"] { own["occurrence"] = .string(occurrence) }
+            change(id, ["response": .string(answered), "own_proposal": .object(own)])
+            return result(["id": .string(id), "response": .string(answered), "sent": .bool(true)])
+        case "calendar.forward":
+            return result(["event": .object(row)])
+        default:
+            guard case .array(let proposals)? = row["proposals"], let found = proposals.firstIndex(where: {
+                $0["guest"]?.string == params["guest"] && $0["occurrence"]?.string == params["occurrence"]
+            }) else { return [ScriptedEngine.error("not_found")] }
+            var left = proposals
+            let taken = left.remove(at: found)
+            change(id, ["proposals": .array(left)])
+            guard command == "calendar.accept_proposal" else {
+                return result(["id": .string(id), "response": .string(""), "sent": .bool(true)])
+            }
+            change(id, ["start": taken["start"] ?? .null, "end": taken["end"] ?? .null])
+            return result(["event": .object(event(id) ?? [:])])
         }
     }
 

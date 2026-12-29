@@ -19,14 +19,28 @@ public struct Modules {
     public var attachmentActions: [any AttachmentAction] = []
     /// Sections the modules add to an account's settings.
     public var accountSections: [any AccountSection] = []
-    /// What this build offers where push from an account's server is not on; nil: nothing.
-    public var pushAlternative: (any PushAlternative)?
+    /// The advanced settings the modules offer per account (Settings › Advanced).
+    public var advancedAccountSettings: [any AdvancedAccountSetting] = []
     /// What this build offers to whom; nil: everything is included.
     public var offering: (any Offering)?
     /// Sections the modules add to the app's Settings.
     public var settingsSections: [any SettingsSection] = []
     /// What the modules report needs the owner's attention, per account.
     public var attention: [any AccountAttention] = []
+    /// Lines the modules show at the top of Settings while they have something to say.
+    public var settingsBanners: [any SettingsBanner] = []
+    /// What keeps the owner's setup in step between devices; nil: nothing does, and Settings' Back up
+    /// and move is the way to another device.
+    public var setupKeeping: (any SetupKeeping)?
+    /// What brings the owner's setup back at the first run before Add account; nil: nothing does.
+    public var firstRunRestore: (any FirstRunRestore)?
+    /// The licence texts of the libraries the modules bring into the binary, shown in Settings'
+    /// Licences with the app's own.
+    public var licences: [LicenceText] = []
+    /// What the modules say about removing an account: a line for the confirmation, or a refusal.
+    public var removalNotes: [any AccountRemovalNotes] = []
+    /// Where a fault on our side is reported (`Faults`); nil: nowhere (the open build).
+    public var faults: Faults?
 
     /// The help topics the modules bring, shown in Settings' Help and by "Learn more"; empty: the
     /// build has no help yet, and shows no Help entry.
@@ -35,6 +49,8 @@ public struct Modules {
     public var hasHelp: Bool { !helpTopics.isEmpty }
     /// What the modules add to Help (`HelpItem`), in their order; empty: nothing beyond the topics.
     public var helpItems: [any HelpItem] = []
+    /// The screens the modules put up at launch, after What's new (`LaunchPrompt`), asked in their order.
+    public var launchPrompts: [any LaunchPrompt] = []
 
     public init(providers: [any AccountProvider] = [], protectionScreens: [any ProtectionUI] = []) {
         self.providers = providers

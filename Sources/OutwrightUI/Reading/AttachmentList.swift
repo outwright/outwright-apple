@@ -259,7 +259,8 @@ enum AttachmentFiles {
         let cleaned = name.withoutBidiControls.map { "/\\:\0".contains($0) ? "_" : $0 }
         let text = String(String(cleaned).prefix(120)).trimmingCharacters(in: .whitespaces)
         let named = text.isEmpty || text.hasPrefix(".") ? "attachment" + text : text
-        return cappedInBytes(named)
+        // Trimmed again once cut: the cut may end the name right after a space.
+        return cappedInBytes(named).trimmingCharacters(in: .whitespaces)
     }
 
     /// The most bytes of a name written: under the file system's 255, with room to spare.

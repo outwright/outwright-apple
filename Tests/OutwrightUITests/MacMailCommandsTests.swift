@@ -97,6 +97,25 @@ import Testing
         #expect(await junk.world.commands("mail.report").last?.params == ["ids": junk.messages[0], "notJunk": "yes"])
     }
 
+    /// The Message menu's Block Sender on the row in front stages it and sends `mail.block` after the
+    /// undo window.
+    @Test func macMessageMenuBlocksSender() async throws {
+        let setup = try await setup()
+        let one = setup.messages[0]
+        setup.selection.rows = [one]
+        #expect(setup.commands.target.allows(.blockSender))
+        setup.commands.target(.blockSender)
+        await setup.inbox.settled()
+        #expect(!setup.inbox.shows(one))
+        #expect(await setup.world.commands("mail.block").isEmpty)
+        await setup.inbox.pending.commit()
+        #expect(await setup.world.commands("mail.block").last?.params == ["ids": one])
+
+        let junk = try await self.setup(.junk)
+        junk.selection.rows = [junk.messages[0]]
+        #expect(!junk.commands.target.allows(.blockSender))
+    }
+
     @Test func aDeleteInTrashAsksFirstAndNothingChosenDoesNothing() async throws {
         let setup = try await setup(.trash)
         setup.commands.perform(.delete, on: [])

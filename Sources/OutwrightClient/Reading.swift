@@ -90,6 +90,17 @@ public struct MailPart: Sendable, Equatable, Decodable {
     }
 }
 
+/// One header field of a message, unfolded, as it came (the sender's and the servers' text).
+public struct MailHeaderField: Sendable, Equatable, Decodable {
+    public var name: String
+    public var value: String
+
+    public init(name: String, value: String) {
+        self.name = name
+        self.value = value
+    }
+}
+
 /// A message as `mail.read` answers it: its headers, its text and HTML, its attachments and what
 /// opening it found.
 public struct MailMessage: Sendable, Equatable, Decodable {
@@ -115,6 +126,8 @@ public struct MailMessage: Sendable, Equatable, Decodable {
     public var attachments: [MailPart]
     /// What the build's protection found; nil for a message no protection opened.
     public var protection: MessageProtection?
+    /// How it offers to leave its mailing list; nil where it offers none, or the field does not read.
+    public var unsubscribe: MailUnsubscribe?
     /// Its pictures are downloaded without the owner asking: its sender is on the owner's list,
     /// and the engine found nothing that keeps them shut (Junk, Trash, Sent, Drafts, content changed
     /// on the way).
@@ -130,6 +143,8 @@ public struct MailMessage: Sendable, Equatable, Decodable {
     /// Shown from its parts, its text first: its whole message is on its way, and a `mail`
     /// broadcast names it once it has come (its attachments and pictures then readable).
     public var fromParts = false
+    /// Every header field it came with, in their order.
+    public var headers: [MailHeaderField] = []
 
     public init(
         id: String, thread: String = "", account: String = "", folder: String = "", date: Date = .distantPast,
@@ -138,7 +153,8 @@ public struct MailMessage: Sendable, Equatable, Decodable {
         phishing: Bool = false, text: String = "", textShortened: Bool = false, html: String? = nil,
         attachments: [MailPart] = [],
         protection: MessageProtection? = nil, picturesAllowed: Bool = false, picturesAddress: String? = nil,
-        picturesDomain: String? = nil, picturesAddressShown: String? = nil, picturesDomainShown: String? = nil
+        picturesDomain: String? = nil, picturesAddressShown: String? = nil, picturesDomainShown: String? = nil,
+        headers: [MailHeaderField] = []
     ) {
         self.id = id
         self.thread = thread
@@ -163,16 +179,17 @@ public struct MailMessage: Sendable, Equatable, Decodable {
         self.picturesDomain = picturesDomain
         self.picturesAddressShown = picturesAddressShown
         self.picturesDomainShown = picturesDomainShown
+        self.headers = headers
     }
 
     enum CodingKeys: String, CodingKey {
         case id, thread, account, folder, date, from, to, cc, bcc, subject, unread, flagged, phishing, text, html
-        case attachments
+        case attachments, headers
         case decryption, signature, signer, protection
         case textShortened = "text_shortened", allowsRemoteContent = "allows_remote_content", resentBy = "resent_by"
         case picturesAllowed = "pictures_allowed", picturesAddress = "pictures_address"
         case picturesDomain = "pictures_domain", picturesAddressShown = "pictures_address_shown"
-        case picturesDomainShown = "pictures_domain_shown", fromParts = "from_parts"
+        case picturesDomainShown = "pictures_domain_shown", fromParts = "from_parts", unsubscribe
     }
 
     public init(from decoder: any Decoder) throws {
@@ -195,7 +212,9 @@ public struct MailMessage: Sendable, Equatable, Decodable {
         html = try message.decodeIfPresent(String.self, forKey: .html).flatMap { $0.isEmpty ? nil : $0 }
         attachments = try message.decodeIfPresent([MailPart].self, forKey: .attachments) ?? []
         fromParts = try message.decodeIfPresent(Bool.self, forKey: .fromParts) ?? false
+        headers = try message.decodeIfPresent([MailHeaderField].self, forKey: .headers) ?? []
         picturesAllowed = try message.decodeIfPresent(Bool.self, forKey: .picturesAllowed) ?? false
+        unsubscribe = try? message.decodeIfPresent(MailUnsubscribe.self, forKey: .unsubscribe)
         picturesAddress = try message.decodeIfPresent(String.self, forKey: .picturesAddress)
             .flatMap { $0.isEmpty ? nil : $0 }
         picturesDomain = try message.decodeIfPresent(String.self, forKey: .picturesDomain)
@@ -261,9 +280,21 @@ extension EngineClient {
     static let attachmentLimit = 25 << 20
 
     /// A message whole, its body fetched first when it is not held (`mail.read`); reading leaves
-    /// it unread.
-    public func read(_ id: String) async throws(ClientError) -> MailMessage {
-        guard let message = try await call("mail.read", ["id": id], as: ReadMessages.self).value.messages.first else {
+    /// it unread. `held` is given the message as the engine holds it, with no body, when the body
+    /// is not held and is on its way.
+    public func read(
+        _ id: String, held: (@Sendable (MailMessage) -> Void)? = nil
+    ) async throws(ClientError) -> MailMessage {
+        var told: (@Sendable (EngineEvent) -> Void)?
+        if let held {
+            told = { event in
+                guard event.type == "progress", let first = event.payload?.decode(ReadMessages.self)?.messages.first
+                else { return }
+                held(first)
+            }
+        }
+        let read = try await call("mail.read", ["id": id], as: ReadMessages.self, progress: told)
+        guard let message = read.value.messages.first else {
             throw .malformed
         }
         return message

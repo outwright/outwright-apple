@@ -62,7 +62,10 @@ public final class InboxModel {
     /// The owner chose another list (a filter, Focused or Other): the open message goes when it is not in it.
     @ObservationIgnored var dropsHidden = false
     /// Rows shown at least: a page more each time the end of the list is reached.
-    public internal(set) var limit = InboxModel.page
+    public internal(set) var limit: Int
+    /// Rows in a page, and the most pages held: a test sets them small, so a short list crosses both.
+    @ObservationIgnored let pageSize: Int
+    @ObservationIgnored let heldMost: Int
     public static let page = 200
     /// The most pages the list holds at once: scrolled far, it lets go of the pages furthest from
     /// what is shown and reads them again by their cursors when they come back into view, so what is
@@ -99,7 +102,17 @@ public final class InboxModel {
     @ObservationIgnored var keptOpen: MailRow?
     /// The rows left out because a staged move or delete is about them, as last shown.
     @ObservationIgnored var shownHidden: Set<String> = []
-    public internal(set) var sections: [DaySection] = []
+    public internal(set) var sections: [DaySection] = [] {
+        // The first rows as shown, read and flag state with them, so a mark or a flag is a new list,
+        // and which switch shows them, so a list switched to shows as new even with the rows it kept;
+        // an empty list is no content shown (a first sync's Inbox before its mail).
+        didSet {
+            guard !sections.isEmpty else { return }
+            PerfMarks.shown(.list, content: [String(switches)] + sections.lazy.flatMap(\.rows).prefix(20).map { row in
+                "\(row.id) \(row.unread) \(row.flagged)"
+            })
+        }
+    }
     /// The kind of folder in view; nil for every account's Inbox. Worked out when the list or the
     /// folders change, never on every read.
     public private(set) var folderKind: MailFolderKind?
@@ -128,9 +141,13 @@ public final class InboxModel {
     public init(
         app: AppModel, scope: MailScope, calendar: Calendar = .autoupdatingCurrent,
         now: @escaping () -> Date = Date.init, refresher: @escaping @MainActor () async -> Void = {},
-        defaults: UserDefaults = .standard, pending: PendingMail? = nil
+        defaults: UserDefaults = .standard, pending: PendingMail? = nil,
+        page: Int = InboxModel.page, pagesHeld: Int = InboxModel.pagesHeld
     ) {
         self.app = app
+        pageSize = page
+        heldMost = pagesHeld
+        limit = page
         self.pending = pending ?? app.pendingMail
         self.defaults = defaults
         isFocusedInboxOn = defaults.object(forKey: SettingsKeys.focusedInbox) as? Bool ?? true

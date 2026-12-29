@@ -42,6 +42,19 @@ extension EngineClient {
         return try await allContacts(params)
     }
 
+    /// The first `limit` contacts of the Contacts tab's list, one page: shown while the rest is read.
+    public func firstContacts(
+        books: [String]? = nil, query: String = "", limit: Int
+    ) async throws(ClientError) -> [ContactRow] {
+        var params = ["limit": String(max(limit, 1))]
+        if let books {
+            guard !books.isEmpty else { return [] }
+            params["books"] = books.joined(separator: ",")
+        }
+        if !query.isEmpty { params["query"] = query }
+        return try await call("contacts.list", params, as: Contacts.self).value.contacts
+    }
+
     /// The contacts holding an address, in any case (`contacts.list` with `email`).
     public func contacts(withEmail email: String) async throws(ClientError) -> [ContactRow] {
         try await allContacts(["email": email, "limit": "500"])

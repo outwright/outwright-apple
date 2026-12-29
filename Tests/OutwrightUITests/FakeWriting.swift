@@ -102,7 +102,9 @@ actor FakeWriting {
         case "mail.compose":
             if let startFailure { return [ScriptedEngine.error(startFailure)] }
             let kind = params["kind"] ?? "new"
-            var payload = starts[kind] ?? ["account": .string(params["account"] ?? "a1"), "text": .string("\n\n")]
+            // A start from a mailto link answers what the test set under "mailto".
+            var payload = (params["mailto"] != nil ? starts["mailto"] : nil) ?? starts[kind]
+                ?? ["account": .string(params["account"] ?? "a1"), "text": .string("\n\n")]
             if kind == "new", let account = params["account"] {
                 payload["account"] = .string(account)
                 // A sender's own signature is set under "<account>|<address>".
@@ -132,7 +134,9 @@ actor FakeWriting {
                 drafts += 1
                 draft = "m\(900 + drafts)"
             }
-            return [ScriptedEngine.result(.object(["draft": .string(draft), "sent": .bool(send)]))]
+            var answer: [String: JSONValue] = ["draft": .string(draft), "sent": .bool(send)]
+            if send { answer["pending"] = .string("p\(writes.count)") }
+            return [ScriptedEngine.result(.object(answer))]
         case "mail.people":
             let list = people.map { person -> JSONValue in
                 var members: [String: JSONValue] = ["email": .string(person.email)]

@@ -62,19 +62,19 @@
       }
     },
     "NSFaceIDUsageDescription" : {
-      "comment" : "Asked before the passwords and keys are put in a setup file (Settings › Back up and move).",
+      "comment" : "Asked when app lock is on (Settings › Privacy), and before the passwords and keys are put in a setup file (Settings › Back up and move).",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Outwright asks for Face ID before it puts your passwords and keys in a setup file."
+            "value" : "Outwright asks for Face ID to open when app lock is on, and before it puts your passwords and keys in a setup file."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Outwright frågar efter Face ID innan dina lösenord och nycklar läggs i en inställningsfil."
+            "value" : "Outwright ber om Face ID för att öppnas när applåset är på, och innan den lägger dina lösenord och nycklar i en inställningsfil."
           }
         }
       }

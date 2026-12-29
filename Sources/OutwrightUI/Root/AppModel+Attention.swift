@@ -90,7 +90,7 @@ extension AppModel {
                 AccountProblem(account: account.id, problem: .phoneContacts)
             }
         }
-        var items = problems.map(AttentionItem.init)
+        var items = problems.map { AttentionItem($0) }
         var refusals: [String: MailFolderRefusal] = [:]
         for refusal in folderChanges.refused {
             refusals[refusal.account] = refusal
@@ -103,6 +103,7 @@ extension AppModel {
             let text = String(format: format, refusal.name)
             items.append(AttentionItem(id: "folders.refused", account: account.id, text: text, action: .dismiss))
         }
+        items += autoRepliesItems(current)
         if syncProblems != problems { syncProblems = problems }
         attentionLooks.core = items
         publishAttention()
@@ -164,24 +165,13 @@ extension AppModel {
             isShowingSettings = false
             openDrafts(ofEngine: item.account)
         case .signInAgain:
-            guard !signingIn.contains(item.account) else { return }
             guard let account = engineAccounts.first(where: { $0.id == item.account }),
-                setup.provider(of: account) != nil
+                let provider = setup.signInAgainProvider(of: account)
             else {
                 showSettings(account: item.account)
                 return
             }
-            signingIn.insert(account.id)
-            Task {
-                defer { signingIn.remove(account.id) }
-                do throws(ProviderSignInError) {
-                    _ = try await setup.signIn(email: account.address, provider: account.provider)
-                } catch {
-                    if case .failed(let text) = error { signInFailure = text }
-                    return
-                }
-                await refresh()
-            }
+            signIn(account, provider: provider)
         case .accountSettings:
             showSettings(account: item.account, address: item.address)
         case .explain:
@@ -200,6 +190,36 @@ extension AppModel {
         }
     }
 
+    /// Signs the account in in the browser with `provider`, once at a time per account; a failure is
+    /// told (`signInFailure`), and what the sign-in put right goes.
+    /// `isSwitch`: a password account's switch to its server's sign-in, told as one when it fails.
+    private func signIn(_ account: EngineAccount, provider: String, isSwitch: Bool = false) {
+        guard !signingIn.contains(account.id) else { return }
+        signingIn.insert(account.id)
+        Task {
+            defer { signingIn.remove(account.id) }
+            var signedIn = true
+            do throws(ProviderSignInError) {
+                _ = try await setup.signIn(email: account.address, provider: provider, isSwitch: isSwitch)
+            } catch {
+                if case .failed(let text) = error { signInFailure = SignInFailure(text: text, isSwitch: isSwitch) }
+                signedIn = false
+            }
+            // How the account signs in now shows at once, however the sign-in ended here: one the
+            // owner cancelled after the server's page answered is finished by the engine all the
+            // same. The sync of everything after a sign-in can take minutes on a large mailbox.
+            await reloadEngineAccounts()
+            await reloadAccountDetails(only: account.id)
+            if signedIn { await refresh() }
+        }
+    }
+
+    /// A password account of the owner's own server signs in on the server's page from now on: the
+    /// engine switches it once the sign-in there has worked.
+    func switchToServerSignIn(_ account: EngineAccount) {
+        signIn(account, provider: AppModel.standard, isSwitch: true)
+    }
+
     /// A banner's sign-in for the account is under way.
     public func isSigningIn(_ account: String) -> Bool {
         signingIn.contains(account)
@@ -207,7 +227,7 @@ extension AppModel {
 
     /// The account has a sign-in or password problem, which its password field puts right.
     func asksForPassword(_ account: String) -> Bool {
-        let ids = [AttentionItem.id(for: .signIn), AttentionItem.id(for: .noPassword)]
+        let ids = [SyncProblem.signIn, .noPassword, .passwordFirst].map(AttentionItem.id(for:))
         return attention(for: account).contains { ids.contains($0.id) }
     }
 
@@ -229,9 +249,9 @@ extension AppModel {
         }
         // The accounts as they are now (a sync state may have moved while this was read), given what
         // was read; kept only when that makes them another: much that shows reads them.
-        let kept = engineAccounts.map(withAttention)
-        if kept != engineAccounts { engineAccounts = kept }
-        return kept
+        let kept = heldAccounts.map(withAttention)
+        if kept != heldAccounts { heldAccounts = kept }
+        return engineAccounts
     }
 
     /// An account's problem: a sign-in gone (its sync state), else mail its organization blocks
@@ -241,26 +261,38 @@ extension AppModel {
     /// mail and send failures stand (`accounts.list`'s `attention`); a daemon from before that has
     /// them worked out from its journal's `newest` entries, as then.
     static func problem(_ account: EngineAccount, _ newest: NewestEntries? = nil) -> SyncProblem? {
-        if account.sync.state == .signInNeeded { return .signInAgain }
+        if account.sync.state == .signInNeeded { return signInProblem(account, newest) }
         let mail = account.attention.map(mailProblem) ?? journalProblem(newest)
         return mail ?? otherProblem(account.sync)
     }
 
+    /// Why an account waits for the owner to sign in: a secret this device never had, or a password
+    /// gone, is named by the mail's code (the sync's, else the journal's); anything else is a sign-in
+    /// again.
+    private static func signInProblem(_ account: EngineAccount, _ newest: NewestEntries?) -> SyncProblem {
+        let listed = account.attention?.first { $0.id == "mail.failed" }?.code
+        let code = account.sync.area == "mail" ? account.sync.code : listed ?? newest?.mail?.code ?? ""
+        let named = SyncProblem(code: code)
+        guard let named, [.signInFirst, .passwordFirst, .noPassword].contains(named) else { return .signInAgain }
+        return named
+    }
+
     private static func mailProblem(_ attention: [EngineAttention]) -> SyncProblem? {
-        let mail = attention.first { $0.id == "mail.failed" }.flatMap { SyncProblem(code: $0.code) }
+        let mail = attention.first { $0.id == "mail.failed" }
+            .flatMap { SyncProblem(code: $0.code, failure: $0.failure) }
         if mail == .mailBlocked { return .mailBlocked }
         guard let send = attention.first(where: { $0.id == "send.failed" }), !send.code.isEmpty else {
             return mail
         }
         // A refused send stays until a later send of the account goes through.
-        guard send.retryable else { return .notSent }
-        return mail ?? SyncProblem(code: send.code)
+        guard send.failure != .refused else { return .notSent }
+        return mail ?? SyncProblem(code: send.code, failure: send.failure)
     }
 
     /// The mail and send problem as the journal's newest entries say it: a refused send newer than
     /// the last mail sync, else the mail sync's failure, else a failed send still waiting in the queue.
     private static func journalProblem(_ newest: NewestEntries?) -> SyncProblem? {
-        let mail = newest?.mail.flatMap { SyncProblem(code: $0.code) }
+        let mail = newest?.mail.flatMap { SyncProblem(code: $0.code, failure: $0.failure) }
         if mail == .mailBlocked { return .mailBlocked }
         guard let send = newest?.send, let refused = SyncProblem(send: send) else { return mail }
         if refused == .notSent { return .notSent }
@@ -289,7 +321,7 @@ extension AppModel {
         }
         // Only an account whose newest send is to be tried again asks the queue whether a send it
         // tried still waits; when the engine doesn't say, one is taken as waiting, so it is said.
-        let retried = found.filter { $0.value.send.map { !$0.code.isEmpty && $0.isRetryable } ?? false }.keys
+        let retried = found.filter { $0.value.send.map { !$0.code.isEmpty && $0.failure != .refused } ?? false }.keys
         guard !retried.isEmpty else { return found }
         let waiting = await onEngine { client throws(ClientError) in try await client.pending() }
         for account in retried {

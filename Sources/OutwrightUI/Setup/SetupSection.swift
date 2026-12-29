@@ -11,15 +11,38 @@ extension UTType {
 }
 
 /// Settings › Back up and move: the setup as an encrypted file, to keep or to open on another device,
-/// sent straight to another device or brought from one, and restoring a file. Settings presents the
-/// file picker and the restore, so they outlive the row.
+/// sent straight to another device or brought from one, and restoring a file. Where a module keeps the
+/// setup in step (`Modules.setupKeeping`) it is the only way: this shows nothing, and no screen offers a
+/// setup file or a plain move. Settings presents the file picker and the restore
+/// (`AccountSetupModel.isPickingSetupFile`), so they outlive the row.
 struct SetupSection: View {
     let app: AppModel
-    @Binding var isPicking: Bool
+
+    /// What Settings offers for the setup, as the build keeps it.
+    enum Form: Equatable {
+        /// Back up and move: the build keeps no setup in step.
+        case backUpAndMove
+        /// The keeper's own section is the way.
+        case none
+    }
+
+    /// Whether a setup file or a plain move is offered: only where no keeper is the way.
+    static func offersFiles(keeping: (any SetupKeeping)?) -> Bool { keeping?.available != true }
+
+    static func form(keeping: (any SetupKeeping)?) -> Form {
+        offersFiles(keeping: keeping) ? .backUpAndMove : .none
+    }
 
     var body: some View {
+        switch Self.form(keeping: app.modules.setupKeeping) {
+        case .backUpAndMove: backUpAndMove
+        case .none: EmptyView()
+        }
+    }
+
+    private var backUpAndMove: some View {
         Section {
-            if !app.engineAccounts.isEmpty {
+            if !app.heldAccounts.isEmpty {
                 PageLink {
                     ExportSetupView(app: app, purpose: .backup)
                 } label: {
@@ -27,20 +50,15 @@ struct SetupSection: View {
                 }
                 .accessibilityIdentifier("settings.backUp")
                 PageLink {
-                    SendSetupView(app: app)
+                    SendSetupView(app: app, purpose: .move)
                 } label: {
                     ModuleLabel("Move to another device", systemImage: Icons.moveDevice)
                 }
                 .accessibilityIdentifier("settings.moveDevice")
             }
-            PageLink {
-                ReceiveSetupView(app: app)
-            } label: {
-                ModuleLabel("Bring my setup from another device", systemImage: Icons.bringSetup)
-            }
-            .accessibilityIdentifier("settings.bringSetup")
+            bringRow
             Button {
-                isPicking = true
+                app.setup.isPickingSetupFile = true
             } label: {
                 ModuleLabel("Restore from a file", systemImage: Icons.restore)
             }
@@ -55,32 +73,35 @@ struct SetupSection: View {
                     """)
         }
     }
-}
 
-/// The first run's question, before the address is typed: bring the setup straight from another device
-/// instead of adding an account.
-struct FirstRunBringSection: View {
-    let app: AppModel
-
-    var body: some View {
-        Section {
-            NavigationLink {
-                ReceiveSetupView(app: app, closesFirstRun: true)
-            } label: {
-                Text(ui: "Bring my setup from another device")
-            }
-            .accessibilityIdentifier("addAccount.bringSetup")
-        } header: {
-            Text(ui: "Already use Outwright on another device?")
-                .textCase(nil)
-        } footer: {
-            Text(ui: "Shows a code to scan with Outwright on the device that has your accounts.")
+    private var bringRow: some View {
+        PageLink {
+            ReceiveSetupView(app: app)
+        } label: {
+            ModuleLabel("Bring my setup from another device", systemImage: Icons.bringSetup)
         }
+        .accessibilityIdentifier("settings.bringSetup")
     }
 }
 
-/// The first run's other way to bring a setup: from a file, whose restore opens once the first-run
-/// screen has closed for it.
+/// The first run's one way in for an owner who has Outwright already: straight to bringing this device
+/// in from another.
+struct FirstRunBringLink: View {
+    let app: AppModel
+
+    var body: some View {
+        NavigationLink {
+            ReceiveSetupView(app: app, closesFirstRun: true)
+        } label: {
+            Text(ui: "I already use Outwright")
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("addAccount.bringSetup")
+    }
+}
+
+/// The first run's other way to bring a setup, on Add this device: from a file, whose restore opens
+/// once the first-run screen has closed for it.
 struct FirstRunRestoreSection: View {
     let app: AppModel
     @State private var isPicking = false
@@ -148,7 +169,7 @@ enum SetupRow: Equatable, Hashable {
 
     /// A part's title as the owner reads it: an empty one had nothing fit to show.
     static func partName(_ title: String) -> String {
-        title.isEmpty ? L10n.string("Unnamed part") : title
+        title.isEmpty ? L10n.string("Another part of your setup") : title
     }
 
     /// A count of the items of a counted kind.
@@ -211,7 +232,7 @@ struct SetupItemSections: View {
         case .ownKey: Text(ui: "Your OpenPGP keys")
         case .contactKey: Text(ui: "Contacts' OpenPGP keys")
         case .addressSettings: Text(ui: "OpenPGP settings")
-        case .part: Text(ui: "Other")
+        case .part: Text(ui: "Everything else")
         }
     }
 }
@@ -226,13 +247,18 @@ private struct AccountSwitch: View {
         Toggle(isOn: Binding(get: { model.isIncluded(address) }, set: { model.setIncluded(address, $0) })) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: address)
-                if !model.isIncluded(address) {
+                if model.isFixed(address) {
+                    Text(ui: "Needed to keep your devices in sync")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondaryText)
+                } else if !model.isIncluded(address) {
                     Text(ui: "Not on this device")
                         .font(.footnote)
                         .foregroundStyle(Theme.secondaryText)
                 }
             }
         }
+        .disabled(model.isFixed(address))
         .accessibilityIdentifier("setup.include.\(address.lowercased())")
     }
 }

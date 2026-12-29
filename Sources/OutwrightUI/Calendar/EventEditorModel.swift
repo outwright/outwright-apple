@@ -35,7 +35,13 @@ final class EventEditorModel {
     var rule: RecurrenceRule? {
         didSet { keepsUnreadRule = false }
     }
-    var calendar: String?
+    var calendar: String? {
+        didSet { if calendar != oldValue, loaded { readKnown() } }
+    }
+    /// The read of the people known, for the guests' suggestions (`readKnown`).
+    @ObservationIgnored var knownRead: Task<Void, Never>?
+    /// Each calendar's account, as the calendars were read.
+    @ObservationIgnored var calendarAccounts: [String: String] = [:]
     /// The people invited, other than the organiser.
     var people: [Address]
     /// The extra address a new meeting is organised from; empty for the account's own.

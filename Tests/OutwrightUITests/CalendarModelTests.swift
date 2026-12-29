@@ -635,12 +635,15 @@ struct CalendarFixture {
         let clock = TestClock()
         clock.now = fixture.at(day: 12, 23, 57)
         fixture.app.now = { clock.now }
+        try await fixture.timed("Stand-up", day: 13, 9)
         let model = CalendarModel(app: fixture.app, calendar: phoneCalendar(), defaults: freshDefaults())
         #expect(model.anchorDay == stockholmTime(day: 12, 0))
         clock.now = fixture.at(day: 13, 0, 3)
         model.sceneBecameActive()
         await model.settled()
         #expect(model.anchorDay == fixture.at(day: 13, 0), "the app's clock passed midnight")
+        #expect(model.isToday(fixture.at(day: 13, 0)) && !model.isToday(fixture.at(day: 12, 0)), "today is the new day")
+        #expect(model.days.contains { $0.day == fixture.at(day: 13, 0) && !$0.isEmpty }, "the new day's event is in its column")
     }
 
     @Test func theFirstReadFillsTheDays() async throws {

@@ -47,8 +47,11 @@ public actor ScriptedEngine: EngineConnection {
     public var owner = true
     /// Suspended as the Go engine is (`suspend()`): every command written meanwhile waits for
     /// `resume()`, while broadcasts still go out.
-    public private(set) var suspended = false
-    private var held: [Data] = []
+    public internal(set) var suspended = false
+    var held: [Data] = []
+    var suspensionGuard: Task<Void, Never>?
+    /// How many commands wait for `resume()`.
+    public var heldCommands: Int { held.count }
     /// The contract the fake is held to (`EngineContract.current`): a command or param the engine
     /// has not is answered as the engine answers it, and an answer carrying a field the engine
     /// never sends is answered `contract_broken` instead. Nil holds it to nothing (a test of the
@@ -77,6 +80,16 @@ public actor ScriptedEngine: EngineConnection {
         if !answer.isEmpty { event["answer"] = .string(answer) }
         if let next { event["next"] = .string(next) }
         return .object(event)
+    }
+
+    /// The engine's answer to a `transfer.upload` piece: the upload's token, `token`, on the first
+    /// piece alone (the client names it from then on), and how much of the file it holds.
+    public static func uploaded(_ request: CommandRequest, token: String) -> JSONValue {
+        let received = (Int(request.params["offset"] ?? "0") ?? 0)
+            + (Data(base64Encoded: request.params["data"] ?? "")?.count ?? 0)
+        var payload: [String: JSONValue] = ["received": .number(Double(received))]
+        if request.params["upload"] == nil { payload["upload"] = .string(token) }
+        return result(.object(payload))
     }
 
     /// What a settings script answers for a change the daemon refuses with `code`.
@@ -179,26 +192,6 @@ public actor ScriptedEngine: EngineConnection {
         }
     }
 
-    // MARK: - Suspension
-
-    /// Holds every command from now on until `resume()`, as a suspended engine does.
-    public func suspend() {
-        suspended = true
-    }
-
-    /// Runs the commands held while suspended, in the order they came.
-    public func resume() async {
-        suspended = false
-        while !suspended, !held.isEmpty {
-            await handle(held.removeFirst())
-        }
-    }
-
-    /// Whether a line is a command or a settings request (what a suspension holds).
-    private static func isCommand(_ line: Data) -> Bool {
-        (try? JSONDecoder().decode(JSONValue.self, from: line))?["method"]?.string == "session/prompt"
-    }
-
     public func close() async {
         closed = true
         waiting?.resume(throwing: ClientError.closed)
@@ -222,11 +215,11 @@ public actor ScriptedEngine: EngineConnection {
         deliver(line)
     }
 
-    private func reply(_ id: JSONValue, _ result: JSONValue) {
+    func reply(_ id: JSONValue, _ result: JSONValue) {
         send(.object(["jsonrpc": .string("2.0"), "id": id, "result": result]))
     }
 
-    private func notify(session: String, event: JSONValue) {
+    func notify(session: String, event: JSONValue) {
         guard let text = event.data().flatMap({ String(data: $0, encoding: .utf8) }) else { return }
         send(
             .object([
@@ -257,7 +250,7 @@ public actor ScriptedEngine: EngineConnection {
         await cancelHandler?(session)
     }
 
-    private func handle(_ line: Data) async {
+    func handle(_ line: Data) async {
         guard let message = try? JSONDecoder().decode(JSONValue.self, from: line) else { return }
         guard let method = message["method"]?.string else {
             answered(message)
@@ -328,7 +321,7 @@ public actor ScriptedEngine: EngineConnection {
             command: request["command"]?.string ?? "", params: params, cursor: request["cursor"]?.string)
         commands.append(command)
         sessionCommands[session] = command
-        await holds.holdIfAsked(command)
+        guard await holds.holdIfAsked(command) else { return abandonHeld(command, id: id, session: session) }
         let (events, isCatalog) = await events(of: command, chosen: chosen, session: session)
         for event in events {
             notify(session: session, event: isCatalog ? event : held(to: contract, event, of: command.command))

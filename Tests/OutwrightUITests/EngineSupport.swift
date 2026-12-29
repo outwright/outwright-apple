@@ -22,11 +22,15 @@ actor FakeEngineHost: EngineHosting {
     private let resuming: @Sendable () async -> Void
     /// Whether a suspension says work still held a file.
     private let suspendFails: Bool
+    /// A gate the suspension waits at until the test opens it.
+    private let suspendGate: TestGate?
 
     init(
         connections: [any EngineConnection] = [], engine: ScriptedEngine? = nil,
-        resuming: @escaping @Sendable () async -> Void = {}, suspendFails: Bool = false
+        resuming: @escaping @Sendable () async -> Void = {}, suspendFails: Bool = false,
+        suspendGate: TestGate? = nil
     ) {
+        self.suspendGate = suspendGate
         self.connections = connections
         self.engine = engine
         self.resuming = resuming
@@ -42,6 +46,7 @@ actor FakeEngineHost: EngineHosting {
     func suspend(grace: Duration) async throws(EngineHostFailure) {
         suspends.append(grace)
         calls.append("suspend")
+        await suspendGate?.wait()
         await engine?.suspend()
         if suspendFails { throw EngineHostFailure(reason: "still busy") }
     }

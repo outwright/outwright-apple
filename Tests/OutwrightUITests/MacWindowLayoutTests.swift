@@ -60,6 +60,20 @@ import Testing
         #expect(setup.conversations.messages(of: plans).isEmpty)
     }
 
+    @Test func testFailedThreadShowsTheProblem() async throws {
+        let setup = try await thread()
+        let plans = try row(setup, thread: "t-plans")
+        await setup.world.mail.fail("mail.thread")
+        await setup.conversations.toggle(plans)
+        #expect(setup.conversations.readFailed(plans))
+        // Read again once it reads: the problem goes.
+        await setup.world.mail.succeed("mail.thread")
+        await setup.conversations.toggle(plans)
+        await setup.conversations.toggle(plans)
+        #expect(!setup.conversations.readFailed(plans))
+        #expect(setup.conversations.messages(of: plans).map(\.id) == setup.messages.reversed())
+    }
+
     @Test func aConversationListsItsDeletedMessagesOnlyWhenListedInDeleted() async throws {
         var (kept, trashed, inbox, trash) = ("", "", "", "")
         let world = try await MailWorld.make(prepare: { $0.capabilities = .mac }) { mail in
@@ -168,24 +182,27 @@ import Testing
         let setup = try await thread()
         let plans = try row(setup, thread: "t-plans")
         let conversations = setup.conversations
+        let engine = setup.world.engine
+        // The conversation's read held, so each change comes while it is read.
+        defer { engine.release("mail.thread") }
         // Closed again before its messages came.
+        engine.hold("mail.thread")
         let opening = Task { await conversations.toggle(plans) }
-        try await untilReading(conversations)
+        try await engine.whenHeld("mail.thread")
         await conversations.toggle(plans)
+        engine.release("mail.thread")
         await opening.value
         await conversations.settled()
         #expect(!conversations.isExpanded(plans))
         // Its row left the list (archived) before its messages came.
+        engine.hold("mail.thread")
         let again = Task { await conversations.toggle(plans) }
-        try await untilReading(conversations)
+        try await engine.whenHeld("mail.thread")
         conversations.rowsChanged([])
+        engine.release("mail.thread")
         await again.value
         conversations.rowsChanged([plans])
         #expect(!conversations.isExpanded(plans))
-    }
-
-    private func untilReading(_ conversations: MacConversations) async throws {
-        try await waitUntil("the conversation being read") { conversations.isReading }
     }
 
     // MARK: The sidebar's sections

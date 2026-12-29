@@ -4,7 +4,7 @@
 public import Foundation
 public import Observation
 public import OutwrightClient
-import OutwrightUI
+public import OutwrightUI
 
 /// When the automatic check runs and what it offers.
 public enum MacAutoCheck {
@@ -81,11 +81,19 @@ public final class MacUpdates {
         case upToDate
         case available(MacRelease)
         case failed
+        /// The release feed refused or answered nonsense, which is our fault; `told` when the fault
+        /// goes to us, so the owner hears we are fixing it.
+        case ourFault(told: Bool)
         case working
         /// The uninstall's question, with the choice to remove the data.
         case confirmUninstall
         /// How the last step ended, said to the owner.
         case said(String)
+
+        var isOurFault: Bool {
+            if case .ourFault = self { return true }
+            return false
+        }
     }
 
     public internal(set) var phase: Phase = .idle
@@ -109,6 +117,8 @@ public final class MacUpdates {
     /// What this Mac runs and the install's random id, which a check reports to the site.
     let running: MacRunningSystem
     let device: String
+    /// Where a fault of ours is reported; nil: nowhere.
+    let faults: Faults?
 
     public init(
         version: String, settings: MacUpdateSettings, fetch: @escaping MacReleaseFetch, system: any MacSystem,
@@ -116,8 +126,9 @@ public final class MacUpdates {
         installation: @escaping @MainActor () async -> MacInstallation,
         unlink: @escaping @MainActor () throws(MacUpdateError) -> String?,
         quit: @escaping @MainActor (_ whateverIsOpen: Bool) -> Void = { _ in },
-        running: MacRunningSystem = .unknown, device: String = ""
+        running: MacRunningSystem = .unknown, device: String = "", faults: Faults? = nil
     ) {
+        self.faults = faults
         self.running = running
         self.device = device
         self.version = version
@@ -150,6 +161,13 @@ public final class MacUpdates {
         case .upToDate: phase = .upToDate
         case .available(let release): phase = .available(release)
         case .failed: phase = .failed
+        case .feedFault(let detail):
+            faults?.report(Fault(kind: "mac.update.feed", detail: detail))
+            // Said at once; that we have been told, only once the engine says the report goes.
+            phase = .ourFault(told: false)
+            if await faults?.goes("mac.update.feed") == true, phase == .ourFault(told: false) {
+                phase = .ourFault(told: true)
+            }
         }
     }
 
@@ -211,7 +229,7 @@ public final class MacUpdates {
                     offers &+= 1
                 } else if case .available = phase {
                     phase = .idle
-                } else if phase == .upToDate || phase == .failed {
+                } else if phase == .upToDate || phase == .failed || phase.isOurFault {
                     phase = .idle
                 }
             }

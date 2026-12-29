@@ -94,6 +94,14 @@ struct MessageView: View {
         }
         // The menu bar's Message menu acts on this conversation while its window is in front.
         .focusedSceneValue(\.mailCommands, menuCommands)
+        #if os(macOS)
+        // File › Print (⌘P): the newest message of the conversation whose body is read.
+        .focusedSceneValue(\.macPrint, MacPrint(owner: model) { [model] in
+            if let content = model.items.last(where: { $0.content != nil })?.content {
+                MacMessagePrinting.print(content)
+            }
+        })
+        #endif
         .onChange(of: follows) { _, row in
             guard let row else { return }
             Task { await model.follow(row) }
@@ -242,6 +250,11 @@ struct MessageView: View {
         Button { app.compose(.replyAll(row.id)) } label: { ModuleLabel("Reply all", systemImage: Icons.replyAll) }
         Button { app.compose(.forward(row.id)) } label: { ModuleLabel("Forward", systemImage: Icons.forward) }
         Button { details = row } label: { ModuleLabel("Show details", systemImage: Icons.details) }
+        if model.canBlockSender(of: row) {
+            Button { model.blockSender(of: row) } label: {
+                ModuleLabel("Block sender", systemImage: Icons.blockSender)
+            }
+        }
     }
 
     /// The bar's More: for the conversation (Reply all and Forward are behind Reply, Flag is on the bar).
@@ -261,6 +274,11 @@ struct MessageView: View {
                     }
                 } label: {
                     ModuleLabel("Report junk", systemImage: Icons.junk)
+                }
+                if model.canBlockSender {
+                    Button { model.blockSender() } label: {
+                        ModuleLabel("Block sender", systemImage: Icons.blockSender)
+                    }
                 }
             }
             if latest.focus != .other {

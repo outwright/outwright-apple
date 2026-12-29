@@ -6,8 +6,9 @@ import Observation
 import OutwrightClient
 
 /// The sync settings Settings shows (L142): how far back mail is kept in step, and what is
-/// downloaded ahead of being opened. They are the engine's own settings, the same for every
-/// account; their values and choices are the engine's registry, read and written through the client.
+/// downloaded ahead of being opened. They are the engine's own settings, each account's own on this
+/// device (`<key>.<account id>`) but for the space for downloaded mail, the device's; their values
+/// and choices are the engine's registry, read and written through the client.
 @MainActor @Observable
 final class MailSyncSettings {
     /// The settings shown, by the engine's key.
@@ -17,6 +18,9 @@ final class MailSyncSettings {
         case onMobileData = "fetch_ahead_metered"
         case largestMessage = "fetch_ahead_message_mb"
         case space = "fetch_ahead_total_mb"
+
+        /// Whether the engine keeps it per account; the space for downloaded mail is the device's.
+        fileprivate var isPerAccount: Bool { self != .space }
 
         /// What a select's values count: days for the window, megabytes for the sizes.
         fileprivate var countsDays: Bool { self == .window }
@@ -58,8 +62,18 @@ final class MailSyncSettings {
     /// The settings could not be read from the engine.
     private(set) var readFailed = false
 
-    init(app: AppModel) {
+    /// The account whose settings these are; nil for the device's (the space for downloaded mail).
+    @ObservationIgnored private let account: String?
+
+    init(app: AppModel, account: String? = nil) {
         self.app = app
+        self.account = account
+    }
+
+    /// The key as the engine has it: an account's own setting names the account.
+    private func engineKey(_ key: Key) -> String {
+        guard key.isPerAccount, let account else { return key.rawValue }
+        return "\(key.rawValue).\(account)"
     }
 
     /// Whether the key's latest change was not saved.
@@ -87,15 +101,13 @@ final class MailSyncSettings {
     func load() async {
         let read = await app.onEngineResult { client throws(ClientError) in try await client.settingsSnapshot() }
         guard case .success(let snapshot) = read else {
-            // Not answering yet (a launch) is no failure: the page reads again when it shows.
-            if case .failure(let error) = read { readFailed = !app.engineAnswersLater(error) }
+            if case .failure = read { readFailed = true }
             return
         }
         readFailed = false
         for key in Key.allCases {
-            guard let field = snapshot.fields.first(where: { $0.key == key.rawValue && $0.account == nil }) else {
-                continue
-            }
+            let wanted = engineKey(key)
+            guard let field = snapshot.fields.first(where: { $0.key == wanted }) else { continue }
             held[key] = field.value
             if inFlight[key, default: 0] == 0 { fields[key] = field.value }
             choices[key] = field.choices.compactMap { Self.choice($0.value, of: key) }
@@ -104,15 +116,15 @@ final class MailSyncSettings {
 
     /// Turns a toggle on or off.
     func set(_ key: Key, to isOn: Bool) async {
-        await change(key, to: .bool(isOn)) { client throws(ClientError) in
-            try await client.setSetting(key.rawValue, to: isOn)
+        await change(key, to: .bool(isOn)) { client, engineKey throws(ClientError) in
+            try await client.setSetting(engineKey, to: isOn)
         }
     }
 
     /// Chooses one of a select's values.
     func set(_ key: Key, to value: String) async {
-        await change(key, to: .string(value)) { client throws(ClientError) in
-            try await client.setSetting(key.rawValue, to: value)
+        await change(key, to: .string(value)) { client, engineKey throws(ClientError) in
+            try await client.setSetting(engineKey, to: value)
         }
     }
 
@@ -120,13 +132,15 @@ final class MailSyncSettings {
     /// engine to ask, the value the engine holds is shown again with a word that it was not saved.
     /// An answer to a change made before the latest one is kept as held, never shown over it.
     private func change(
-        _ key: Key, to value: JSONValue, _ write: @Sendable (EngineClient) async throws(ClientError) -> JSONValue
+        _ key: Key, to value: JSONValue,
+        _ write: @Sendable (EngineClient, String) async throws(ClientError) -> JSONValue
     ) async {
+        let wire = engineKey(key)
         let change = changes[key, default: 0] &+ 1
         changes[key] = change
         inFlight[key, default: 0] += 1
         fields[key] = value
-        let result = await app.onEngineResult(write)
+        let result = await app.onEngineResult { client throws(ClientError) in try await write(client, wire) }
         inFlight[key, default: 1] -= 1
         if case .success(let answered) = result { held[key] = answered == .null ? value : answered }
         guard changes[key] == change else { return }

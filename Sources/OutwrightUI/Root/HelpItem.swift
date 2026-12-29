@@ -9,11 +9,20 @@ public import SwiftUI
     /// Stable: the accessibility identifier, and the value the Mac's window is opened with.
     var id: String { get }
     var title: String { get }
+    /// Whether Help offers it now; an item a module observes may come and go.
+    var isShown: Bool { get }
     /// The screen it opens: in a sheet on the phone, in a window of its own on the Mac; `close` closes it.
     func content(app: AppModel, close: @escaping () -> Void) -> AnyView
 }
 
+extension HelpItem {
+    public var isShown: Bool { true }
+}
+
 extension Modules {
+    /// The items Help offers now, in their order.
+    @MainActor public var shownHelpItems: [any HelpItem] { helpItems.filter(\.isShown) }
+
     /// The item registered with `id`; nil when none is.
     @MainActor public func helpItem(id: String) -> (any HelpItem)? { helpItems.first { $0.id == id } }
 }

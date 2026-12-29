@@ -13,6 +13,8 @@ public enum MailCommand: Sendable {
     case move
     /// Report junk's Junk and Phishing, and Not junk in Junk.
     case reportJunk, reportPhishing, notJunk
+    /// Block the sender: their mail goes to Junk from now on.
+    case blockSender
 
     /// What Report junk's Junk and Phishing, and Not junk, report; nil for the other commands.
     var report: MailReport? {
@@ -30,7 +32,8 @@ public enum MailCommand: Sendable {
         case .reply: .reply(target)
         case .replyAll: .replyAll(target)
         case .forward: .forward(target)
-        case .delete, .archive, .markRead, .markUnread, .flag, .move, .reportJunk, .reportPhishing, .notJunk: nil
+        case .delete, .archive, .markRead, .markUnread, .flag, .move, .reportJunk, .reportPhishing, .notJunk,
+            .blockSender: nil
         }
     }
 }
@@ -63,6 +66,7 @@ public struct MailCommandTarget: Equatable {
         lhs.actions == rhs.actions && lhs.subject == rhs.subject && lhs.owner === rhs.owner
     }
 
+    // swiftlint:disable cyclomatic_complexity
     /// Whether `command` can be given now.
     public func allows(_ command: MailCommand) -> Bool {
         switch command {
@@ -76,8 +80,10 @@ public struct MailCommandTarget: Equatable {
         case .flag: actions.canFlag
         case .move: actions.canMove
         case .reportJunk, .reportPhishing, .notJunk: command == .notJunk ? actions.canNotJunk : actions.canReport
+        case .blockSender: actions.canBlock
         }
     }
+    // swiftlint:enable cyclomatic_complexity
 
     /// Gives `command`, when it is enabled.
     @MainActor public func callAsFunction(_ command: MailCommand) {

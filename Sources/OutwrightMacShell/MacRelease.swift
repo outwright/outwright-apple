@@ -96,10 +96,8 @@ public struct MacRelease: Equatable, Sendable {
         if let endpoint = settings.endpoint {
             guard var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return .failed }
             parts.queryItems = report.queryItems
-            guard let url = parts.url, let data = try? await fetch(url), let release = parseSite(data) else {
-                return .failed
-            }
-            return compare(current, release)
+            guard let url = parts.url else { return .failed }
+            return await read(url, fetch: fetch, parse: parseSite, current: current)
         }
         guard let repository = settings.repository else { return .failed }
         return await check(current: current, repository: repository, fetch: fetch)
@@ -109,9 +107,24 @@ public struct MacRelease: Equatable, Sendable {
     public static func check(
         current: String, repository: String, fetch: MacReleaseFetch
     ) async -> MacUpdateCheck {
-        guard let url = URL(string: "https://api.github.com/repos/\(repository)/releases/latest"),
-            let data = try? await fetch(url), let release = parse(data)
-        else { return .failed }
+        let address = "https://api.github.com/repos/\(repository)/releases/latest"
+        guard let url = URL(string: address) else { return .failed }
+        return await read(url, fetch: fetch, parse: parse, current: current)
+    }
+
+    /// The feed's answer against the running version: an unreachable feed is the owner's connection,
+    /// a refusal or an answer that is no release is the feed's own fault.
+    private static func read(
+        _ url: URL, fetch: MacReleaseFetch, parse: (Data) -> MacRelease?, current: String
+    ) async -> MacUpdateCheck {
+        let data: Data
+        do throws(MacReleaseError) { data = try await fetch(url) } catch {
+            switch error {
+            case .unreachable: return .failed
+            case .refused(let status): return .feedFault(detail: "HTTP \(status)")
+            }
+        }
+        guard let release = parse(data) else { return .feedFault(detail: "unparseable") }
         return compare(current, release)
     }
 
@@ -130,9 +143,24 @@ public struct MacRelease: Equatable, Sendable {
         let data: Data
         let response: URLResponse
         do { (data, response) = try await session.data(for: request) } catch { throw .unreachable }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw .refused(status: status) }
-        return data
+        return try answer(data, response: response, requested: url)
+    }
+
+    /// What the feed's answer is: its data when it is the feed's own 2xx, a refusal that is ours
+    /// (not found, gone, a server fault but 511) when the feed's own host says so, and otherwise the
+    /// owner's connection: another host answering (a portal after a redirect), a proxy, a rate limit.
+    static func answer(
+        _ data: Data, response: URLResponse?, requested: URL
+    ) throws(MacReleaseError) -> Data {
+        guard let http = response as? HTTPURLResponse, let host = http.url?.host(), host == requested.host() else {
+            throw .unreachable
+        }
+        let status = http.statusCode
+        if (200..<300).contains(status) { return data }
+        if status == 404 || status == 410 || ((500..<600).contains(status) && status != 511) {
+            throw .refused(status: status)
+        }
+        throw .unreachable
     }
 }
 
@@ -198,7 +226,11 @@ public typealias MacReleaseFetch = @Sendable (URL) async throws(MacReleaseError)
 public enum MacUpdateCheck: Equatable, Sendable {
     case upToDate
     case available(MacRelease)
+    /// The feed could not be reached: the owner's connection.
     case failed
+    /// The feed answered, with an error status or something that is not a release: our fault, not
+    /// the owner's; `detail` is the status or "unparseable".
+    case feedFault(detail: String)
 }
 
 /// The site's answer, the fields read; no `url` when the release carries no installer.

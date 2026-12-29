@@ -3,8 +3,30 @@
 
 public import Foundation
 
+/// How a failure stands (the wire's `class`), whatever the protocol: it mends by itself and is
+/// tried again (`passing`), it waits for the owner to sign in (`signIn`), it is refused for good
+/// (`refused`), or it is the owner's to settle (`owner`); `none` is no failure.
+public enum FailureClass: String, Sendable, Hashable {
+    case none = ""
+    case passing
+    case signIn = "sign_in"
+    case refused
+    case owner
+
+    /// The class the wire gives; from a daemon that gives none, what its `retryable` says (worth
+    /// another try, else a failure refused for good). A class this client does not know is the
+    /// owner's to settle: never taken as refused, nor as one that mends by itself.
+    static func decoded(_ text: String?, retryable: Bool, code: String) -> FailureClass {
+        guard let text else {
+            if code.isEmpty { return .none }
+            return retryable ? .passing : .refused
+        }
+        return FailureClass(rawValue: text) ?? .owner
+    }
+}
+
 /// One entry of the journal (`diagnostics.journal`): a sync of an area of an account, a send or a
-/// push, by its failure's code (`""` when it worked). Nothing in it is text.
+/// push, by its failure's code (`""` when it worked) and class. Nothing in it is text.
 public struct JournalEntry: Sendable, Hashable, Decodable {
     /// When, as RFC 3339 text.
     public var time: String
@@ -12,21 +34,23 @@ public struct JournalEntry: Sendable, Hashable, Decodable {
     /// `mail`, `calendar`, `contacts`, `send` or `push`.
     public var area: String
     public var code: String
+    /// How the failure stands.
+    public var failure: FailureClass
     /// The failure is worth another try without the owner doing anything.
-    public var isRetryable: Bool
+    public var isRetryable: Bool { failure == .passing }
 
-    public init(time: String, account: String, area: String, code: String, isRetryable: Bool) {
+    public init(time: String, account: String, area: String, code: String, failure: FailureClass = .none) {
         self.time = time
         self.account = account
         self.area = area
         self.code = code
-        self.isRetryable = isRetryable
+        self.failure = failure
     }
 
     /// The time; nil when it does not read.
     public var date: Date? { try? Date(time, strategy: .iso8601) }
 
-    enum CodingKeys: String, CodingKey { case time, account, area, code, isRetryable = "retryable" }
+    enum CodingKeys: String, CodingKey { case time, account, area, code, isRetryable = "retryable", failure = "class" }
 
     public init(from decoder: any Decoder) throws {
         let entry = try decoder.container(keyedBy: CodingKeys.self)
@@ -34,7 +58,9 @@ public struct JournalEntry: Sendable, Hashable, Decodable {
         account = try entry.decodeIfPresent(String.self, forKey: .account) ?? ""
         area = try entry.decodeIfPresent(String.self, forKey: .area) ?? ""
         code = try entry.decodeIfPresent(String.self, forKey: .code) ?? ""
-        isRetryable = try entry.decodeIfPresent(Bool.self, forKey: .isRetryable) ?? false
+        failure = FailureClass.decoded(
+            try entry.decodeIfPresent(String.self, forKey: .failure),
+            retryable: try entry.decodeIfPresent(Bool.self, forKey: .isRetryable) ?? false, code: code)
     }
 }
 

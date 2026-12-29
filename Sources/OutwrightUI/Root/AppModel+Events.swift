@@ -32,9 +32,10 @@ extension AppModel {
         isDrawerOpen = false
         if holdsWork {
             pendingEvent = request
-        } else if personToShow != nil || isShowingHelp || usage.whatsNew != nil || !openLocalSheets.isEmpty {
+        } else if personToShow != nil || isShowingHelp || usage.whatsNew != nil || usage.launchPrompt != nil
+            || !openLocalSheets.isEmpty {
             pendingEvent = request
-            (personToShow, isShowingHelp, usage.whatsNew) = (nil, false, nil)
+            (personToShow, isShowingHelp, usage.whatsNew, usage.launchPrompt) = (nil, false, nil, nil)
             if !openLocalSheets.isEmpty { localSheetCloses &+= 1 }
         } else {
             eventToShow = request

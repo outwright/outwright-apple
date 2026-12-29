@@ -16,6 +16,9 @@ struct MacMailColumn: View {
     @Bindable var selection: MacMailSelection
     @Bindable var commands: MacMailCommands
     let conversations: MacConversations
+    /// Whether the column is the one in view: kept, hidden, under another section's, it offers the
+    /// window none of its commands or keys.
+    var isShown = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,8 +29,10 @@ struct MacMailColumn: View {
             // picker, the undo bar) never draws the rows again.
             MacMailList(app: app, inbox: inbox, selection: selection, commands: commands, conversations: conversations)
                 .overlay { MailListEmpty(app: app, inbox: inbox, style: .dense) }
-                .overlay(alignment: .bottom) { MacUndoBar(pending: app.pendingMail) }
+                .overlay(alignment: .bottom) { MacUndoBar(app: app) }
         }
+        // Next and Previous Message in a message's own window read the list's rows on the key press.
+        .onAppear { app.mailListed = { [inbox] in inbox.sections.flatMap { $0.rows.map(\.id) } } }
         .onChange(of: inbox.sections, initial: true) { _, sections in
             let rows = sections.flatMap(\.rows)
             selection.rowsChanged(rows, scrolledAway: inbox.scrolledAway)
@@ -36,10 +41,12 @@ struct MacMailColumn: View {
         // The open conversation stays in a filtered list while it is read (opening it marks it read).
         .onChange(of: selection.conversation, initial: true) { _, open in inbox.selected = open }
         .onChange(of: focusedInbox, initial: true) { _, isOn in inbox.isFocusedInboxOn = isOn }
-        .focusedSceneValue(\.mailCommands, commands.target)
+        .focusedSceneValue(\.mailCommands, isShown ? commands.target : nil)
         .focusedSceneValue(
             \.macListKeys,
-            MacListKeys { key in commands.apply(MacKeyboard.handle(key, in: commands.keys(selection.rows))) })
+            isShown
+                ? MacListKeys { key in commands.apply(MacKeyboard.handle(key, in: commands.keys(selection.rows))) }
+                : nil)
         .sheet(item: $commands.moving, onDismiss: { app.openPending() }, content: { chosen in
             let targets = inbox.moveTargets(chosen.ids)
             let newFolder = targets.first.flatMap { app.newFolder(account: $0.folder.account) }
@@ -97,6 +104,22 @@ struct MacMailColumn: View {
     }
 }
 
+/// A line of Mail's list in the Mac window: a conversation's row, one of its messages while it is
+/// open, or the line saying its messages could not be read.
+enum MacListItem: Identifiable {
+    case row(MailRow)
+    case message(MailRow, MailRow)
+    case failed(MailRow)
+
+    var id: String {
+        switch self {
+        case .row(let row): row.id
+        case .message(let row, let message): row.id + "/" + message.id
+        case .failed(let row): row.id + "/failed"
+        }
+    }
+}
+
 /// The rows of Mail's list in the Mac window, by day: drawn again when the rows change, not when
 /// the selection's commands, a sheet or the undo bar do.
 struct MacMailList: View {
@@ -115,13 +138,18 @@ struct MacMailList: View {
             }
             ForEach(inbox.sections) { section in
                 Section {
-                    ForEach(section.rows) { row in
-                        rowView(row, label: section.labels[row.id] ?? "")
-                            .tag(row.id)
-                            // Onto a folder in the sidebar: the rows chosen with it go along.
-                            .draggable(commands.drag([row.id])
-                                ?? MessageDrag(account: row.account, ids: [row.id], folders: [row.folder]))
-                        ForEach(conversations.messages(of: row)) { message in
+                    // One item a line, an open conversation's messages and its problem lines among the
+                    // rows: the table finds each line at once, where a row holding its own lines made
+                    // it walk every row's group to find one.
+                    ForEach(items(section)) { item in
+                        switch item {
+                        case .row(let row):
+                            rowView(row, label: section.labels[row.id] ?? "")
+                                .tag(row.id)
+                                // Onto a folder in the sidebar: the rows chosen with it go along.
+                                .draggable(commands.drag([row.id])
+                                    ?? MessageDrag(account: row.account, ids: [row.id], folders: [row.folder]))
+                        case .message(let row, let message):
                             MacThreadMessageRow(
                                 message: message, label: inbox.label(message),
                                 isShown: selection.conversation == row.id && selection.message == message.id
@@ -129,6 +157,9 @@ struct MacMailList: View {
                                 conversations.choose(message.id, in: row)
                             }
                             .selectionDisabled()
+                        case .failed:
+                            ProblemBanner(text: L10n.string("Something went wrong with this conversation. Try again."))
+                                .selectionDisabled()
                         }
                     }
                 } header: {
@@ -156,7 +187,22 @@ struct MacMailList: View {
         }
         // Plain Delete on the list (never a menu key, which would take Backspace from every field).
         .onDeleteCommand { commands.apply(MacKeyboard.handle(.delete, in: commands.keys(selection.rows))) }
+        // Edit › Copy (⌘C): the chosen messages as text.
+        .onCopyCommand { MacListCopy.items(MacListCopy.text(selection.chosenRows)) }
         .accessibilityIdentifier("mac.mailList")
+    }
+
+    /// The lines of a day: each row, followed by its conversation's messages while it is open and a
+    /// problem line when they could not be read.
+    private func items(_ section: DaySection) -> [MacListItem] {
+        var out: [MacListItem] = []
+        out.reserveCapacity(section.rows.count)
+        for row in section.rows {
+            out.append(.row(row))
+            for message in conversations.messages(of: row) { out.append(.message(row, message)) }
+            if conversations.readFailed(row) { out.append(.failed(row)) }
+        }
+        return out
     }
 
     /// A row: what it shows is kept with the rows (its label) or as its inputs change (the Drafts and
@@ -245,7 +291,7 @@ final class MacMailCommands {
     var target: MailCommandTarget {
         let ids = selection.rows
         // The chosen rows are kept by the selection as they change: this looks at those alone.
-        let actions = selection.actions(drafts: drafts, junk: junk)
+        let actions = selection.actions(drafts: drafts, junk: junk, own: ownAddresses)
         return MailCommandTarget(actions: actions, subject: ids) { [weak self] command in
             self?.perform(command, on: ids)
         }
@@ -253,7 +299,13 @@ final class MacMailCommands {
 
     /// What the commands may do with these rows.
     func actions(_ ids: Set<String>) -> MailActions {
-        MailActions(selection: MailSelection(rows: inbox.rows(ids), draftFolders: drafts, junkFolders: junk))
+        MailActions(selection: MailSelection(
+            rows: inbox.rows(ids), draftFolders: drafts, junkFolders: junk, ownAddresses: ownAddresses))
+    }
+
+    /// Every address the owner's accounts send as, lowercased: their mail's sender is never blocked.
+    private var ownAddresses: Set<String> {
+        app.engineAccounts.reduce(into: []) { $0.formUnion($1.ownAddresses) }
     }
 
     /// The list as the keys see it, with `chosen` the rows chosen.
@@ -283,6 +335,7 @@ final class MacMailCommands {
         case .flag: inbox.toggleFlag(ids)
         case .move: moving = Chosen(ids)
         case .reportJunk, .reportPhishing, .notJunk: command.report.map { inbox.report(ids, $0) }
+        case .blockSender: inbox.blockSender(ids)
         }
     }
 

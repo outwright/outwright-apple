@@ -10,7 +10,7 @@ public import SwiftUI
 public final class CommandLineSettings: SettingsSection {
     public init() {}
     public func section() -> AnyView { AnyView(CommandLineSection(access: .bundled())) }
-    public var settingsGroup: SettingsGroup { .commandLine }
+    public var settingsPart: SettingsPart { .commandLine }
 }
 
 /// The command line's switch as the setting shows it: whether it is on, and what the last change

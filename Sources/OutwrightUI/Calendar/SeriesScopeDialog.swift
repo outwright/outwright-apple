@@ -6,11 +6,12 @@ import SwiftUI
 
 /// What the owner is about to do to a repeating event, before choosing what it is for.
 enum SeriesAction: Identifiable {
-    case edit, delete
+    case edit, delete, propose
     var id: Self { self }
 }
 
-/// Asks whether an edit or a delete is for this occurrence ("This event") or the whole series.
+/// Asks whether an edit, a delete or a proposal of a new time is for this occurrence ("This event")
+/// or the whole series.
 struct SeriesScopeDialog: ViewModifier {
     @Binding var action: SeriesAction?
     /// The occurrence's own scope.
@@ -33,12 +34,20 @@ struct SeriesScopeDialog: ViewModifier {
             .accessibilityIdentifier("scope.series")
             Button(role: .cancel) {} label: { Text(ui: "Cancel") }
         } message: { action in
-            Text(ui: action == .delete ? "This event repeats." : "This event repeats. What should the change be for?")
+            switch action {
+            case .delete: Text(ui: "This event repeats.")
+            case .edit: Text(ui: "This event repeats. What should the change be for?")
+            case .propose: Text(ui: "This event repeats. What is the new time for?")
+            }
         }
     }
 
     private var title: Text {
-        Text(ui: action == .delete ? "Delete a repeating event" : "Change a repeating event")
+        switch action {
+        case .delete: Text(ui: "Delete a repeating event")
+        case .propose: Text(ui: "Propose a new time")
+        case .edit, nil: Text(ui: "Change a repeating event")
+        }
     }
 
     private var isPresented: Binding<Bool> {

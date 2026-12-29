@@ -23,6 +23,10 @@ public final class PushReception: Sendable {
     private let quietNow: @Sendable () -> Bool
     private let hasContainer: @Sendable (String) -> Bool
     private let open: @Sendable (String) async -> EngineOpening
+    private let log: PhoneLog?
+    private let quietNotices: QuietNotices
+    /// How the deadline's timer sleeps: nil is the real clock, a test passes its own and ends it by hand.
+    private let sleep: (@Sendable (Duration) async throws -> Void)?
     /// The app asking for the home back, watched while a push is at work.
     private let homeRequests: any HomeRequests
     /// The pushes at work, and the watch on the app's asks while any is: one lock, so an ask or
@@ -53,14 +57,20 @@ public final class PushReception: Sendable {
     /// `budget` is the fetch's time (iOS gives the extension about 30 s in all), `deadline` when
     /// the original goes out whatever the engine is doing; `quietNow` whether Do Not Disturb is on,
     /// `hasContainer` whether the app group's container is there, `homeRequests` the app asking for
-    /// the home back, `open` opens the one-shot engine on the app group's home.
+    /// the home back, `open` opens the one-shot engine on the app group's home; `log` notes a
+    /// failure (nil notes none), `sleep` the deadline's timer (nil is the real clock).
     public init(
         words: PushWords, budget: Duration = .seconds(20), deadline: Duration = .seconds(25),
         quietNow: @escaping @Sendable () -> Bool = { DoNotDisturbDefaults.load().isActive(at: Date()) },
         hasContainer: @escaping @Sendable (String) -> Bool, homeRequests: any HomeRequests = NoHomeRequests(),
+        log: PhoneLog? = nil, quietNotices: QuietNotices = QuietNotices(),
+        sleep: (@Sendable (Duration) async throws -> Void)? = nil,
         open: @escaping @Sendable (_ appGroup: String) async -> EngineOpening
     ) {
+        self.sleep = sleep
         self.homeRequests = homeRequests
+        self.log = log
+        self.quietNotices = quietNotices
         self.words = words
         self.budget = budget
         self.deadline = deadline
@@ -75,9 +85,11 @@ public final class PushReception: Sendable {
         return id
     }
 
-    /// Takes the push `original` and hands iOS its notification through `deliver`, once.
+    /// Takes the push `original`, whose request is `id`, and hands iOS its notification through
+    /// `deliver`, once.
     public func receive(
-        _ original: UNNotificationContent, appGroup: String?, deliver: @escaping (UNNotificationContent) -> Void
+        _ original: UNNotificationContent, id request: String, appGroup: String?,
+        deliver: @escaping (UNNotificationContent) -> Void
     ) {
         guard let id = Self.subscription(original.userInfo), let appGroup, hasContainer(appGroup),
             let payload = try? JSONEncoder().encode(["s": id])
@@ -86,8 +98,17 @@ public final class PushReception: Sendable {
             return
         }
         let delivery = PushDelivery(deliver, original: original, quietNow: quietNow)
-        let open = open
-        let handling = PushHandling(payload: payload, words: words) { await open(appGroup) }
+        let homeRequests = homeRequests
+        let handling = PushHandling(payload: payload, words: words, log: log, sleep: sleep) { [weak self] in
+            await self?.openUnlessWanted(appGroup) ?? .held
+        }
+        // The earlier nothing-new notices go alongside the engine's work, never this push's own or a
+        // later push's, so nothing waits for it.
+        let notices = quietNotices
+        let begun = Date()
+        let clearing = Task { await notices.clear(keeping: request, before: begun) }
+        let span = deadline
+        let sleep = sleep
         let deadline = ContinuousClock.now + deadline
         let budget = budget
         // The push is at work before the watch begins, so an ask that comes as it begins ends it.
@@ -101,23 +122,31 @@ public final class PushReception: Sendable {
                 // extension right after it).
                 guard delivery.claim(showing) else { return }
                 await handling.finish(why: showing?.why ?? "", details: showing?.text != nil, noting: showing != nil) {
+                    homeRequests.released()
                     delivery.hand()
                 }
                 self?.ended(key)
             }
             let timer = Task { [weak self] in
-                try? await Task.sleep(until: deadline)
+                if let sleep { try? await sleep(span) } else { try? await Task.sleep(until: deadline) }
                 work.cancel()
                 guard delivery.claim(nil) else { return }
-                await handling.finish(why: "outOfTime", details: false) { delivery.hand() }
+                await handling.finish(why: "outOfTime", details: false) {
+                    homeRequests.released()
+                    delivery.hand()
+                }
                 self?.ended(key)
             }
             pushes.atWork[key] = Push(delivery: delivery, handling: handling, tasks: [work, timer])
-            pushes.running += [work, timer]
+            pushes.running += [work, timer, clearing]
             defer { pushes.watching = true }
             return !pushes.watching
         }
-        guard begins else { return }
+        if begins { beginWatch() }
+    }
+
+    /// Begins the watch on the app's asks (the push is at work already), then checks the want.
+    private func beginWatch() {
         let watch = homeRequests.watch { [weak self] in self?.endAll(why: "homeAsked") }
         // Every push ended while the watch began: no one is left to hear an ask.
         let unneeded = pushes.withLock { pushes -> (any HomeRequestWatch)? in
@@ -129,6 +158,18 @@ public final class PushReception: Sendable {
             return watch
         }
         unneeded?.end()
+        // The watch is on before the check, so an ask between the check and the engine's open is seen.
+        if homeRequests.isWanted() { endAll(why: "homeWanted") }
+    }
+
+    /// The one-shot engine, unless the app wants the home: then it is never opened, and the push goes
+    /// out as it came.
+    private func openUnlessWanted(_ appGroup: String) async -> EngineOpening {
+        guard !homeRequests.isWanted() else {
+            endAll(why: "homeWanted")
+            return .held
+        }
+        return await open(appGroup)
     }
 
     /// The push under `key` is handed over, its engine closed: its timer ends, and with the last
@@ -153,9 +194,11 @@ public final class PushReception: Sendable {
         pushes.withLock { pushes in
             for (key, push) in pushes.atWork where push.delivery.claim(nil) {
                 for task in push.tasks { task.cancel() }
-                let (delivery, handling) = (push.delivery, push.handling)
+                let (delivery, handling, homeRequests) = (push.delivery, push.handling, homeRequests)
                 let ending = Task { [weak self] in
+                    // The engine closed, the app is told the home is let go, then the push goes out.
                     await handling.finish(why: why, details: false, noting: false, closeLimit: closeLimit) {
+                        homeRequests.released()
                         delivery.hand()
                     }
                     self?.ended(key)
@@ -239,6 +282,7 @@ public final class PushDelivery: @unchecked Sendable {
         }
         // Nothing to tell, or Do Not Disturb as the app keeps it: the notification still lands in
         // Notification Centre, quietly.
+        if showing?.quiet == true { content.threadIdentifier = PushShowing.quietThread }
         if showing?.quiet == true || quietNow() {
             content.interruptionLevel = .passive
             content.sound = nil

@@ -14,7 +14,7 @@ import Security
 public enum OldKeychainServices {
     public static let engine = "engine"
     public static let push = "push"
-    /// The App Attest key id: the engine's attester keeps using it, so it stays.
+    /// The App Attest key id an earlier build kept: nothing reads it now, and the handover leaves it.
     public static let attestKey = "appAttestKeyID"
     /// The names the closed modules' items begin with under `engine`: OpenPGP's secret keys and
     /// S/MIME's private keys. A part's items go only when its part was handed over.

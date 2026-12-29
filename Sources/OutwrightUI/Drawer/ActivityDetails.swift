@@ -129,6 +129,7 @@ struct ActivityDetails: View {
         case .network: L10n.string("Waiting for the network")
         case .setting: L10n.string("Paused by your settings")
         case .signIn: L10n.string("Waiting for you to sign in")
+        case .owner: L10n.string("Waiting for you to check the account")
         case .other: L10n.string("Waiting")
         }
     }

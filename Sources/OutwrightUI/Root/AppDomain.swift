@@ -12,7 +12,7 @@ protocol AppDomain: AnyObject {
 }
 
 extension AppDomain {
-    /// Runs `body` on the engine while it answers (`AppModel.onEngine`); nil when it does not.
+    /// Runs `body` on the engine once it answers (`AppModel.onEngine`); nil when the call failed.
     @discardableResult
     func onEngine<Answer: Sendable>(
         _ body: @Sendable (EngineClient) async throws(ClientError) -> Answer

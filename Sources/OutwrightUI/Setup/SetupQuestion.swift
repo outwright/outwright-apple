@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
-import OutwrightClient
-import SwiftUI
+public import Observation
+public import OutwrightClient
+public import SwiftUI
 
 /// One difference at a time, after the button: what differs, for which account, and whether this
 /// device takes the other side's, in the engine's words in the interface's language. No secret is
@@ -49,22 +50,70 @@ extension View {
     /// Shows the model's question, while there is one, as an alert; Quit on the Mac ends it unanswered,
     /// so nothing is added.
     func setupQuestion(_ model: SetupModel?) -> some View {
-        closesForQuit { model?.endQuestions() }.alert(
+        setupQuestionAlert(
+            model?.question, answer: { model?.answer(useOther: $0) }, end: { model?.endQuestions() })
+    }
+
+    /// Shows the question waiting in `questions` as an alert, as a setup's import does.
+    public func setupQuestions(_ questions: SetupQuestions) -> some View {
+        setupQuestionAlert(questions.question, answer: { questions.answer(useOther: $0) }, end: { questions.end() })
+    }
+
+    private func setupQuestionAlert(
+        _ question: SetupQuestion?, answer: @escaping @MainActor (Bool) -> Void, end: @escaping @MainActor () -> Void
+    ) -> some View {
+        closesForQuit { end() }.alert(
             Text(ui: "Different on this device"),
-            isPresented: Binding(get: { model?.question != nil }, set: { _ in }),
-            presenting: model?.question
+            isPresented: Binding(get: { question != nil }, set: { _ in }),
+            presenting: question
         ) { question in
-            Button { model?.answer(useOther: true) } label: {
+            Button { answer(true) } label: {
                 SetupQuestionText.text(question.use, otherwise: "Use it")
             }
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("setup.question.use")
-            Button(role: .cancel) { model?.answer(useOther: false) } label: {
+            Button(role: .cancel) { answer(false) } label: {
                 SetupQuestionText.text(question.keep, otherwise: "Keep this one")
             }
             .accessibilityIdentifier("setup.question.keep")
         } message: { question in
             Text(verbatim: SetupTextCleaning.line(question.text.text(in: SetupQuestionText.language)))
         }
+    }
+}
+
+/// A module's setup questions, one at a time, put to the owner as a setup's import puts them
+/// (`.setupQuestions(_:)`): `ask` waits for the owner's answer to the difference shown. A question of
+/// another kind, or one while another waits, is answered cancel.
+@MainActor @Observable public final class SetupQuestions {
+    public private(set) var question: SetupQuestion?
+    @ObservationIgnored private var answering: CheckedContinuation<SetupAnswer, Never>?
+
+    public init() {}
+
+    public func ask(_ asked: SetupQuestion) async -> SetupAnswer {
+        switch asked.kind {
+        case .list, .send: return .cancel
+        default: break
+        }
+        guard answering == nil else { return .cancel }
+        question = asked
+        return await withCheckedContinuation { answering = $0 }
+    }
+
+    /// Take the other side's, or keep this device's.
+    public func answer(useOther: Bool) {
+        guard let answering else { return }
+        self.answering = nil
+        question = nil
+        answering.resume(returning: useOther ? .use : .keep)
+    }
+
+    /// Ends the question unanswered: the command is told to stop.
+    public func end() {
+        question = nil
+        let waiting = answering
+        answering = nil
+        waiting?.resume(returning: .cancel)
     }
 }

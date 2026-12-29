@@ -224,12 +224,14 @@ public struct WriteRequest: Sendable, Equatable {
     public var send: Bool
     /// Nil: as the engine starts it (or, for a draft, as it was kept).
     public var protect: MessageProtect?
+    /// Seconds a send waits in the engine's queue before it goes (Undo send); nil or 0 for none.
+    public var hold: Int?
 
     public init(
         kind: ComposeKind, id: String? = nil, account: String? = nil, from: String? = nil, to: [MailAddress] = [],
         cc: [MailAddress] = [],
         bcc: [MailAddress] = [], subject: String = "", text: String = "", html: String? = nil,
-        files: [OutgoingFile] = [], send: Bool = false, protect: MessageProtect? = nil
+        files: [OutgoingFile] = [], send: Bool = false, protect: MessageProtect? = nil, hold: Int? = nil
     ) {
         self.kind = kind
         self.id = id
@@ -244,6 +246,7 @@ public struct WriteRequest: Sendable, Equatable {
         self.files = files
         self.send = send
         self.protect = protect
+        self.hold = hold
     }
 }
 
@@ -251,48 +254,24 @@ public struct WriteRequest: Sendable, Equatable {
 public struct WriteAnswer: Sendable, Equatable, Decodable {
     public var draft: String
     public var sent: Bool
+    /// The change queued to send it, which `discardPending` takes back; nil when none was.
+    public var pending: String?
 
-    public init(draft: String, sent: Bool) {
+    public init(draft: String, sent: Bool, pending: String? = nil) {
         self.draft = draft
         self.sent = sent
+        self.pending = pending
     }
-}
-
-/// A change waiting for the server (`mail.pending`).
-public struct PendingChange: Sendable, Equatable, Decodable {
-    public var id: String
-    public var account: String
-    /// The change, as the engine names it (`send`, `save_draft`, `move`, …).
-    public var kind: String
-    public var message: String?
-    public var attempts: Int
-    public var code: String?
-
-    public init(
-        id: String, account: String, kind: String, message: String? = nil, attempts: Int = 0, code: String? = nil
-    ) {
-        self.id = id
-        self.account = account
-        self.kind = kind
-        self.message = message
-        self.attempts = attempts
-        self.code = code
-    }
-
-    /// A message queued to be sent.
-    public var isSend: Bool { kind == "send" }
 }
 
 private struct People: Decodable, Sendable {
     let people: [MailAddress]
 }
 
-private struct Pending: Decodable, Sendable {
-    let pending: [PendingChange]
-}
-
+/// `transfer.upload`'s answer: the upload's token on the first piece alone, the client naming it
+/// from then on.
 private struct Uploaded: Decodable, Sendable {
-    let upload: String
+    let upload: String?
 }
 
 extension EngineClient {
@@ -302,10 +281,12 @@ extension EngineClient {
     static let uploadPiece = 512 << 10
 
     /// The message as the engine would start it, nothing kept (`mail.compose`).
-    public func compose(_ kind: ComposeKind, id: String? = nil, account: String? = nil, from: String? = nil)
-        async throws(ClientError) -> ComposeStart {
+    public func compose(
+        _ kind: ComposeKind, id: String? = nil, account: String? = nil, from: String? = nil, mailto: String? = nil
+    ) async throws(ClientError) -> ComposeStart {
         var params = ["kind": kind.rawValue]
         if let id { params["id"] = id }
+        if let mailto { params["mailto"] = mailto }
         if let account { params["account"] = account }
         if let from { params["from"] = from }
         return try await call("mail.compose", params, as: ComposeStart.self).value
@@ -325,18 +306,18 @@ extension EngineClient {
         if let account = message.account { params["account"] = account }
         if let from = message.from { params["from"] = from }
         if let protect = message.protect { params["protect"] = protect.rawValue }
+        if message.send, let hold = message.hold, hold > 0 { params["hold"] = String(hold) }
         if !message.files.isEmpty { params["attachments"] = try await attachments(message.files) }
         return try await call("mail.write", params, chosen: chosen, as: WriteAnswer.self).value
     }
 
-    /// The people the owner knows, correspondents first, then contacts (`mail.people`).
-    public func people(limit: Int? = nil) async throws(ClientError) -> [MailAddress] {
-        try await call("mail.people", limit.map { ["limit": String($0)] } ?? [:], as: People.self).value.people
-    }
-
-    /// The changes waiting for the server, of one account or of all (`mail.pending`).
-    public func pending(account: String? = nil) async throws(ClientError) -> [PendingChange] {
-        try await call("mail.pending", account.map { ["account": $0] } ?? [:], as: Pending.self).value.pending
+    /// The people the owner knows writing as `account` (nil: as every account that is on),
+    /// correspondents first, then contacts (`mail.people`); never another account's.
+    public func people(account: String? = nil, limit: Int? = nil) async throws(ClientError) -> [MailAddress] {
+        var params: [String: String] = [:]
+        if let limit { params["limit"] = String(limit) }
+        if let account { params["account"] = account }
+        return try await call("mail.people", params, as: People.self).value.people
     }
 
     /// A list as `mail.write` reads it: each address, a named one as `"Name" <email>`, split at commas.
@@ -368,7 +349,7 @@ extension EngineClient {
     }
 
     /// Hands the bytes to the engine piece by piece (`transfer.upload`); the upload that holds them.
-    func upload(_ data: Data) async throws(ClientError) -> String {
+    public func upload(_ data: Data) async throws(ClientError) -> String {
         var upload: String?
         var offset = 0
         repeat {
@@ -376,7 +357,11 @@ extension EngineClient {
             let end = offset + piece.count
             var params = ["offset": String(offset), "data": piece.base64EncodedString()]
             if let upload { params["upload"] = upload } else { params["size"] = String(data.count) }
-            upload = try await call("transfer.upload", params, as: Uploaded.self).value.upload
+            let answer = try await call("transfer.upload", params, as: Uploaded.self).value
+            if upload == nil {
+                guard let started = answer.upload, !started.isEmpty else { throw .malformed }
+                upload = started
+            }
             offset = end
         } while offset < data.count
         guard let upload else { throw .malformed }

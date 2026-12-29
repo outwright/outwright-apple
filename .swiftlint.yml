@@ -9,6 +9,14 @@ force_cast: error
 implicitly_unwrapped_optional: error
 identifier_name:
   excluded: [to, cc, id]
+# Size is judged in review, by where a file or type naturally divides. `make lint` runs --strict, so
+# SwiftLint's default warnings (400 lines a file, 250 a type) would be hard limits that force cuts.
+file_length:
+  warning: 1000
+  error: 1000
+type_body_length:
+  warning: 600
+  error: 600
 custom_rules:
   no_trap:
     name: "No traps"

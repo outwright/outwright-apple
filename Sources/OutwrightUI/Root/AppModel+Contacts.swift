@@ -82,7 +82,7 @@ extension AppModel {
     /// Brings the account's copy on the phone in step now; a failure is thrown.
     func exportToPhone(_ address: String) async throws(PhoneContactsError) {
         guard let phoneExport else { return }
-        guard engineStatus == .ready, !engineSuspended else { throw .failed }
+        guard engineStatus == .ready else { throw .failed }
         try await phoneExport.sync(address, account: engineAccount(address: address)?.id, engine: client)
     }
 
@@ -111,8 +111,18 @@ extension AppModel {
         for address in phoneExport.recordedAddresses().sorted() {
             let account = accounts.first { $0.address.caseInsensitiveCompare(address) == .orderedSame }
             if account == nil { phoneExport.setSaves(false, address) }
-            await phoneExport.follow(address, account: account?.id, engine: client)
+            // One turned off here keeps its choice, and its copy goes until it is on again.
+            await phoneExport.follow(address, account: account?.off == true ? nil : account?.id, engine: client)
         }
+    }
+
+    /// The account turned off here (its copy on the phone goes, its choice kept) or on again (its
+    /// copy comes back, where it saves).
+    func followPhoneExport(account: String, off: Bool) async {
+        guard let phoneExport, let address = heldAccounts.first(where: { $0.id == account })?.address,
+            phoneExport.saves(address) || phoneExport.recordedAddresses().contains(address.lowercased())
+        else { return }
+        await phoneExport.follow(address, account: off ? nil : account, engine: client)
     }
 
     /// The accounts whose copy on the phone the last export could not make: the attention shows them.

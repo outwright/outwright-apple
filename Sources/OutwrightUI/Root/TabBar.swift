@@ -122,7 +122,7 @@ struct TabBar<Mail: View>: View {
             // delete shows wherever it was made.
             .overlay(alignment: .bottom) {
                 VStack(spacing: 8) {
-                    SendingToast(sending: app.sending)
+                    SendingToast(sending: app.sending) { Task { await app.undoSend() } }
                     UndoToast(pending: app.pendingMail)
                 }
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { toastRoom = $0 > 0 ? $0 + 8 : 0 }

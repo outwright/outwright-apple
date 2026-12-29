@@ -9,9 +9,14 @@ struct JoinButton: View {
     let url: URL
     var prominent = false
     @Environment(\.openURL) private var openURL
+    /// A link off the meeting services (the event's own may name any host) asks first, showing where
+    /// it goes: an invitation is anyone's text.
+    @State private var asking = false
 
     var body: some View {
-        Button { openURL(url) } label: {
+        Button {
+            if EventLinks.isMeetingService(url) { openURL(url) } else { asking = true }
+        } label: {
             Label { Text(ui: "Join") } icon: { Image(systemName: Icons.join) }
                 .font(prominent ? .body.weight(.semibold) : .subheadline.weight(.semibold))
                 .frame(minHeight: prominent ? 36 : 28)
@@ -20,6 +25,12 @@ struct JoinButton: View {
         .tint(Theme.accent)
         .accessibilityHint(Text(verbatim: url.host() ?? url.absoluteString))
         .accessibilityIdentifier("event.join")
+        .confirmationDialog(Text(ui: "Open this link?"), isPresented: $asking, titleVisibility: .visible) {
+            Button { openURL(url) } label: { Text(ui: "Open") }
+            Button(role: .cancel) {} label: { Text(ui: "Cancel") }
+        } message: {
+            Text(ui: "Goes to \(url.host() ?? url.absoluteString)")
+        }
     }
 }
 

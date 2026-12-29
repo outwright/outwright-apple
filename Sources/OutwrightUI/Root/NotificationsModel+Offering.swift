@@ -36,7 +36,7 @@ extension NotificationsModel {
             let key = "notifications.\(id)"
             let kept = await onEngine { client throws(ClientError) in try await client.setSetting(key, to: true) }
             guard kept != nil else { continue }
-            await onEngine { client throws(ClientError) in try await client.disablePush(account: id) }
+            await onEngine { client throws(ClientError) in try await client.disablePush(account: id, wait: false) }
         }
     }
 }

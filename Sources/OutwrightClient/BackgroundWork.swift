@@ -4,18 +4,18 @@
 public import Foundation
 
 /// The one-shot engine as the app's background work has it: the owner's connection, one account
-/// brought in step until a deadline (the binding's refresh, which the protocol has no command for),
-/// and how to close it, letting go of the home.
+/// brought in step until a deadline (the binding's refresh, which the protocol has no command for;
+/// a failure says its cause), and how to close it, letting go of the home.
 public struct OneShotEngine: Sendable {
     public let connection: any EngineConnection
-    public let refresh: @Sendable (_ account: String, _ deadline: Date) async -> Void
+    public let refresh: @Sendable (_ account: String, _ deadline: Date) async throws(PlatformError) -> Void
     public let close: @Sendable () async -> Void
     /// Ends the refresh under way at once, as iOS ending the background work needs.
     public let interrupt: @Sendable () -> Void
 
     public init(
         connection: any EngineConnection,
-        refresh: @escaping @Sendable (_ account: String, _ deadline: Date) async -> Void,
+        refresh: @escaping @Sendable (_ account: String, _ deadline: Date) async throws(PlatformError) -> Void,
         close: @escaping @Sendable () async -> Void,
         interrupt: @escaping @Sendable () -> Void = {}
     ) {
@@ -27,11 +27,12 @@ public struct OneShotEngine: Sendable {
 }
 
 /// What opening the one-shot engine for background work came to: the engine, a home another
-/// engine holds (the app's own in front, or the notification extension's), or a failure.
+/// engine holds (the app's own in front, or the notification extension's), or a failure and its
+/// cause (`PhoneLog.cause`).
 public enum OneShotOpening: Sendable {
     case opened(OneShotEngine)
     case held
-    case failed
+    case failed(cause: String)
 }
 
 /// One account's new mail to announce, oldest first, and the account's name for a sender that has
@@ -103,24 +104,29 @@ public enum BackgroundWork {
     /// A background refresh until `deadline`: each account in turn with an even share of what is
     /// left (so one slow server cannot take it all), push renewed when `renewPush`, then the new
     /// mail claimed (`NewMailClaims`). Its task cancelled, the account under way is interrupted and
-    /// the engine closed at once.
+    /// the engine closed at once. `log` notes a failure (nil notes none).
     public static func refresh(
         open: @Sendable () async -> OneShotOpening, until deadline: Date, focusedOnly: Bool, renewPush: Bool,
-        token: Data? = nil, now: @Sendable () -> Date = Date.init
+        token: Data? = nil, log: PhoneLog? = nil, now: @Sendable () -> Date = Date.init
     ) async -> BackgroundOutcome {
         let engine: OneShotEngine
         switch await open() {
         case .held: return .held
-        case .failed: return .failed
+        case .failed(let cause):
+            log?.note("refresh.open", cause)
+            return .failed
         case .opened(let opened): engine = opened
         }
         let client = EngineClient(connection: engine.connection, name: "Outwright background", version: "1")
-        guard (try? await client.start()) != nil else {
+        do throws(ClientError) {
+            _ = try await client.start()
+        } catch {
+            log?.note("refresh.start", PhoneLog.cause(error))
             await engine.close()
             return .failed
         }
         // This launch's token first: push lost on the way (mail without a push) is made again with it.
-        if let token { try? await client.setPushToken(token) }
+        if let token { await handToken(token, to: client, log: log, place: "refresh.token") }
         let accounts = (try? await client.accounts()) ?? []
         let end = deadline.addingTimeInterval(-noticeTime)
         let refreshing = accountsToRefresh(accounts)
@@ -130,7 +136,12 @@ public enum BackgroundWork {
                 let left = end.timeIntervalSince(now())
                 guard left > 0 else { break }
                 let share = left / Double(refreshing.count - index)
-                await engine.refresh(account.id, now().addingTimeInterval(share))
+                do throws(PlatformError) {
+                    try await engine.refresh(account.id, now().addingTimeInterval(share))
+                } catch {
+                    // An account interrupted as iOS ends the work did not fail.
+                    if !Task.isCancelled { log?.note("refresh.account", error.text) }
+                }
             }
         } onCancel: {
             engine.interrupt()
@@ -141,37 +152,57 @@ public enum BackgroundWork {
             await engine.close()
             return renewPush ? .donePushDeferred([]) : .done([])
         }
-        var deferred = false
-        if renewPush, !Task.isCancelled {
-            // A renewal naming a retry is not counted as made: the app renews when it comes to the
-            // front, and learns when.
-            let renewal = try? await client.renewPush()
-            deferred = renewal?.finished != true || renewal?.retryAt != nil
-        }
+        let deferred = renewPush ? await renewalDeferred(client, log: log) : false
         let batches = await NewMailClaims.claim(on: client, accounts: accounts, focusedOnly: focusedOnly)
         await engine.close()
         return deferred ? .donePushDeferred(batches) : .done(batches)
     }
 
+    /// Renews push for a refresh; whether it is still to be done. A renewal naming a retry is not
+    /// counted as made: the app renews when it comes to the front, and learns when.
+    private static func renewalDeferred(_ client: EngineClient, log: PhoneLog?) async -> Bool {
+        do throws(ClientError) {
+            let renewal = try await client.renewPush()
+            return !renewal.finished || renewal.retryAt != nil
+        } catch {
+            log?.note("refresh.renew", PhoneLog.cause(error))
+            return true
+        }
+    }
+
+    /// Hands this launch's device token to the engine; a refusal is noted at `place` and the work
+    /// goes on without it.
+    private static func handToken(_ token: Data, to client: EngineClient, log: PhoneLog?, place: String) async {
+        do throws(ClientError) {
+            try await client.setPushToken(token)
+        } catch {
+            log?.note(place, PhoneLog.cause(error))
+        }
+    }
+
     /// The relay's wake: push renewed now on the one-shot engine (`push.renew`), with this launch's
     /// device token handed first when there is one, then closed. While another engine holds the
-    /// home it is skipped.
+    /// home it is skipped. `log` notes a failure (nil notes none).
     public static func renewPush(
-        open: @Sendable () async -> OneShotOpening, token: Data? = nil
+        open: @Sendable () async -> OneShotOpening, token: Data? = nil, log: PhoneLog? = nil
     ) async -> PushWakeOutcome {
         let engine: OneShotEngine
         switch await open() {
         case .held: return .held
-        case .failed: return .failed
+        case .failed(let cause):
+            log?.note("wake.open", cause)
+            return .failed
         case .opened(let opened): engine = opened
         }
         let client = EngineClient(connection: engine.connection, name: "Outwright background", version: "1")
         var outcome = PushWakeOutcome.failed
-        if (try? await client.start()) != nil {
-            if let token { try? await client.setPushToken(token) }
-            if let renewal = try? await client.renewPush() {
-                outcome = renewal.finished && renewal.retryAt == nil ? .renewed : .deferred
-            }
+        do throws(ClientError) {
+            _ = try await client.start()
+            if let token { await handToken(token, to: client, log: log, place: "wake.token") }
+            let renewal = try await client.renewPush()
+            outcome = renewal.finished && renewal.retryAt == nil ? .renewed : .deferred
+        } catch {
+            log?.note("wake.renew", PhoneLog.cause(error))
         }
         await engine.close()
         return outcome

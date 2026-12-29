@@ -22,6 +22,8 @@ public struct ComposeRequest: Identifiable, Sendable, Equatable {
         case to(OutwrightClient.MailAddress)
         /// A new message to an event's people, about it (Email attendees).
         case people([OutwrightClient.MailAddress], subject: String)
+        /// A new message from a mailto link another app opened, as it came (the engine reads it).
+        case mailto(String)
     }
 
     public let id: UUID

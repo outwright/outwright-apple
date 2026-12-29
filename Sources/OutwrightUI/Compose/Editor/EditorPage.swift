@@ -23,7 +23,7 @@ enum EditorPage {
             <meta name="color-scheme" content="light">
             <style>
             html { background: #fff; color: #000; }
-            body { font: -apple-system-body; margin: 0; padding: 8px 16px 16px; min-height: 80vh; \
+            body { font: -apple-system-body; font-size: medium; margin: 0; padding: 8px 16px 16px; min-height: 80vh; \
             word-wrap: break-word; outline: none; }
             img { max-width: 100%; height: auto; }
             table { max-width: 100% !important; }
@@ -31,6 +31,14 @@ enum EditorPage {
             </style></head>\
             <body contenteditable="true" style="-webkit-user-modify: read-write !important">\(body)</body></html>
             """
+    }
+
+    /// The page's zoom that shows Normal text (CSS `medium`, 16px, the size a recipient's client
+    /// gives unset text, so a size taken off writes nothing) at the system's body size `bodySize`:
+    /// on the phone, the owner's text size (Dynamic Type). 1 for a size that is no size.
+    static func zoom(bodySize: CGFloat) -> CGFloat {
+        guard bodySize.isFinite, bodySize > 0 else { return 1 }
+        return bodySize / 16
     }
 
     /// Dark mode shows the content dark while it is written, without touching the document: the

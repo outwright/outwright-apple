@@ -70,11 +70,13 @@ public struct EngineAccount: Sendable, Equatable, Identifiable, Decodable {
     /// What needs the owner's attention about the account now, as the engine holds it; nil from a
     /// daemon from before it listed any (not "nothing": it did not say).
     public var attention: [EngineAttention]?
+    /// Turned off on this device (`accounts.set_off`): held, in Settings, but not synced or shown here.
+    public var off: Bool
 
     public init(
         id: String, name: String, defaultName: String = "", senderName: String = "", initials: String = "",
         address: String, provider: String, color: Int = 0, sync: AccountSync, senders: [EngineSender] = [],
-        attention: [EngineAttention]? = []
+        attention: [EngineAttention]? = [], off: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -87,11 +89,12 @@ public struct EngineAccount: Sendable, Equatable, Identifiable, Decodable {
         self.sync = sync
         self.senders = senders
         self.attention = attention
+        self.off = off
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, defaultName = "default_name", senderName = "sender_name", initials, address, provider, color
-        case sync, senders, attention
+        case sync, senders, attention, off
     }
 
     public init(from decoder: any Decoder) throws {
@@ -107,28 +110,32 @@ public struct EngineAccount: Sendable, Equatable, Identifiable, Decodable {
         sync = try row.decodeIfPresent(AccountSync.self, forKey: .sync) ?? AccountSync(state: nil, pending: 0)
         senders = (try? row.decodeIfPresent([EngineSender].self, forKey: .senders)) ?? []
         attention = row.contains(.attention) ? (try? row.decode([EngineAttention].self, forKey: .attention)) ?? [] : nil
+        off = (try? row.decodeIfPresent(Bool.self, forKey: .off)) ?? false
     }
 }
 
 /// One thing that needs the owner's attention about an account (`accounts.list`'s `attention`):
-/// what it is (`id`, stable per source and kind, such as `mail.failed`), a failure's code, whether
-/// it is worth another try without the owner, and its moment where it has one. No one's text.
+/// what it is (`id`, stable per source and kind, such as `mail.failed`), a failure's code and how it
+/// stands, and its moment where it has one. No one's text.
 public struct EngineAttention: Sendable, Equatable, Hashable, Decodable {
     public var id: String
     public var code: String
-    public var retryable: Bool
+    /// How the failure stands, where the item is one.
+    public var failure: FailureClass
+    public var retryable: Bool { failure == .passing }
     /// Its moment (the wire's `at`), where it has one.
     public var moment: Date?
 
-    public init(id: String, code: String = "", retryable: Bool = false, moment: Date? = nil) {
+    public init(id: String, code: String = "", failure: FailureClass = .none, moment: Date? = nil) {
         self.id = id
         self.code = code
-        self.retryable = retryable
+        self.failure = failure
         self.moment = moment
     }
 
     enum CodingKeys: String, CodingKey {
         case id, code, retryable
+        case failure = "class"
         case moment = "at"
     }
 
@@ -136,7 +143,9 @@ public struct EngineAttention: Sendable, Equatable, Hashable, Decodable {
         let item = try decoder.container(keyedBy: CodingKeys.self)
         id = try item.decode(String.self, forKey: .id)
         code = try item.decodeIfPresent(String.self, forKey: .code) ?? ""
-        retryable = try item.decodeIfPresent(Bool.self, forKey: .retryable) ?? false
+        failure = FailureClass.decoded(
+            try item.decodeIfPresent(String.self, forKey: .failure),
+            retryable: try item.decodeIfPresent(Bool.self, forKey: .retryable) ?? false, code: code)
         // A moment that cannot be read is none.
         moment = (try item.decodeIfPresent(String.self, forKey: .moment)).flatMap { try? Date($0, strategy: .iso8601) }
     }
@@ -243,16 +252,30 @@ extension EngineClient {
     }
 
     /// Removes the account and everything kept of it (`accounts.remove`). `progress` hears how far
-    /// the deletion of its mail has got.
+    /// the deletion of its mail has got; `ask` answers what a module of the engine asks first.
     public func removeAccount(
+        _ id: String, progress: (@Sendable (RemoveProgress) -> Void)? = nil, ask: AskHandler? = nil
+    ) async throws(ClientError) {
+        var told: (@Sendable (EngineEvent) -> Void)?
+        if let progress {
+            told = { event in
+                guard event.type == "progress", let step = event.payload?.decode(RemoveProgress.self) else { return }
+                progress(step)
+            }
+        }
+        _ = try await call("accounts.remove", ["id": id], as: Removed.self, progress: told, ask: ask)
+    }
+
+    /// Drops what is kept of the account's mail, calendars and contacts and has all of it
+    /// downloaded again from the server (`accounts.reset`); the account and its settings stay.
+    /// `progress` hears how far the deletion of its mail has got.
+    public func resetAccount(
         _ id: String, progress: (@Sendable (RemoveProgress) -> Void)? = nil
     ) async throws(ClientError) {
-        guard let progress else {
-            _ = try await call("accounts.remove", ["id": id], as: Removed.self)
-            return
-        }
-        _ = try await call("accounts.remove", ["id": id], as: Removed.self) { event in
-            guard event.type == "progress", let step = event.payload?.decode(RemoveProgress.self) else { return }
+        _ = try await call("accounts.reset", ["id": id], as: Removed.self) { event in
+            guard let progress, event.type == "progress", let step = event.payload?.decode(RemoveProgress.self) else {
+                return
+            }
             progress(step)
         }
     }

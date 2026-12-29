@@ -26,7 +26,7 @@ enum ContactPhotos {
 
     /// The contact's picture, read from the engine the first time (`fetch`: the card opened, so a
     /// server keeping photos apart is asked first); nil for none, or while the engine can't be read.
-    static func photo(_ id: String, app: AppModel, fetch: Bool = false) async -> Data? {
+    static func photo(_ id: String, app: AppModel, fetch: Bool = false, held: Int = ContactPhotos.held) async -> Data? {
         if !fetch, let known = app.contactPhotos[id] {
             touch(id, app: app)
             return known.isEmpty ? nil : known
@@ -64,9 +64,9 @@ enum ContactPhotos {
     }
 
     /// Nil too for a picture with a side past `maxSide`: it is never decoded.
-    static func thumbnail(_ data: Data, pixels: Int) -> CGImage? {
+    static func thumbnail(_ data: Data, pixels: Int, maxSide: Int = ContactPhotos.maxSide) -> CGImage? {
         let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
-        guard let data = safe(data),
+        guard let data = safe(data, maxSide: maxSide),
             let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary)
         else { return nil }
         let thumbnail: [CFString: Any] = [
@@ -85,7 +85,7 @@ extension ContactPhotos {
 
     /// `data` when it reads as an image no larger than `maxSide` either way, else nil. Only the
     /// header is read.
-    nonisolated static func safe(_ data: Data?) -> Data? {
+    nonisolated static func safe(_ data: Data?, maxSide: Int = ContactPhotos.maxSide) -> Data? {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let data, !data.isEmpty, let source = CGImageSourceCreateWithData(data as CFData, options),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

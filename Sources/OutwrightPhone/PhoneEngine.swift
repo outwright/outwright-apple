@@ -22,7 +22,7 @@ extension EngineLifecycle {
         EngineLifecycle(
             start: { await HostedEngine.open(build: build, home: home, syncing: true, binding: binding) },
             once: { await HostedEngine.open(build: build, home: home, syncing: false, binding: binding) },
-            patience: patience, askHome: { homeRequests.ask() })
+            patience: patience, home: homeRequests)
     }
 }
 
@@ -96,8 +96,12 @@ final class HostedEngine: StartedEngine {
         }
     }
 
-    func refresh(account: String, deadline: Date) async {
-        _ = try? await host.refresh(account: account, deadline: deadline)
+    func refresh(account: String, deadline: Date) async throws(EngineHostFailure) {
+        do throws(EngineHostError) {
+            _ = try await host.refresh(account: account, deadline: deadline)
+        } catch {
+            throw EngineHostFailure(reason: PhoneLog.cause(error))
+        }
     }
 
     func interrupt() {

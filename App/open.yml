@@ -12,6 +12,8 @@ settings:
     OUTWRIGHT_KEYCHAIN_GROUP: org.example.outwright
     OUTWRIGHT_RELAY: ""
     OUTWRIGHT_APP_GROUP: ""
+    # No OAuth client document: an own server without dynamic registration gets the password form.
+    OUTWRIGHT_OAUTH_CLIENT_DOCUMENT: ""
     OUTWRIGHT_ATTEST_SERVICE: ""
     # No old app to hand over from.
     OUTWRIGHT_OLD_KEYCHAIN_SERVICE: ""
@@ -32,6 +34,25 @@ targets:
     sources:
       - Compositions/Open
       - PrivacyInfo.xcprivacy
+      - InfoPlist.xcstrings
+    info:
+      properties:
+        # The setup file (Settings › Back up and move): an encrypted file Outwright opens to restore
+        # accounts and keys. Opened in place, so tapping one in Files opens Outwright: a file in Files is
+        # read where it is and never removed; one from AirDrop or a mail is a copy in Documents/Inbox,
+        # removed once restored. The open build's alone: a setup moves by pairing alone in the full one.
+        UTExportedTypeDeclarations: &setupTypes
+          - UTTypeIdentifier: app.outwright.setup
+            UTTypeDescription: Outwright setup
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [outwright-setup]
+        CFBundleDocumentTypes: &setupDocuments
+          - CFBundleTypeName: Outwright setup
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes: [app.outwright.setup]
+        LSSupportsOpeningDocumentsInPlace: YES
   OutwrightNotificationService:
     templates: [Engine]
     sources:
@@ -40,3 +61,8 @@ targets:
   OutwrightMac:
     sources:
       - Compositions/MacOpen
+    info:
+      properties:
+        # The setup file, as on the phone (Settings › Advanced › Back up and move).
+        UTExportedTypeDeclarations: *setupTypes
+        CFBundleDocumentTypes: *setupDocuments

@@ -25,6 +25,15 @@ extension EngineClient {
     /// not an engine silent: the clock starts again.
     static let frozenGap: Duration = .seconds(2)
 
+    /// While paused, no call is given up (the engine is suspended and parks the calls until the
+    /// return); unpaused, the engine's silence is counted from now.
+    public func pauseAnswers(_ paused: Bool) {
+        answersPaused = paused
+        guard !paused else { return }
+        let now = clock.now()
+        for session in lastHeard.keys { lastHeard[session] = now }
+    }
+
     /// Ends the session's call as not answered once the engine has said nothing on it for `limit`
     /// while no question to the owner is open, and cancels the command. Time the app was frozen or
     /// the device asleep does not count.
@@ -32,12 +41,12 @@ extension EngineClient {
         while !Task.isCancelled, sessions[session] != nil {
             let now = clock.now()
             let heard = lastHeard[session] ?? now
-            if (asking[session] ?? 0) == 0, now - heard >= limit {
+            if (asking[session] ?? 0) == 0, !answersPaused, now - heard >= limit {
                 fail(prompt, .notAnswered)
                 await cancel(session: session)
                 return
             }
-            if (asking[session] ?? 0) > 0 { lastHeard[session] = now }
+            if (asking[session] ?? 0) > 0 || answersPaused { lastHeard[session] = now }
             let due = now + min(limit, max(.milliseconds(10), heard + limit - now))
             await clock.sleep(due)
             let woke = clock.now()

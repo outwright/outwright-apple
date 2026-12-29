@@ -143,7 +143,9 @@ public final class SearchModel {
     public private(set) var recentItems: [MailRow] = []
     public private(set) var frequentPeople: [Address]
     /// Everything found, staged messages too.
-    var allResults: [SearchResult] = []
+    var allResults: [SearchResult] = [] {
+        didSet { PerfMarks.shown(.search, content: allResults.map(\.id)) }
+    }
     /// What was found, without the messages (and their files) waiting out an undo.
     public var results: [SearchResult] {
         let hidden = staged?.hidden ?? []
@@ -169,6 +171,7 @@ public final class SearchModel {
     /// The accounts whose servers could not be searched in the last search on the servers, by id.
     var failedAccounts: [String] = []
 
+    @ObservationIgnored let limits: SearchLimits
     @ObservationIgnored let app: AppModel
     @ObservationIgnored let recents: RecentSearches
     @ObservationIgnored let debounce: Duration
@@ -201,8 +204,9 @@ public final class SearchModel {
     init(
         app: AppModel, recents: RecentSearches = RecentSearches(),
         debounce: Duration = .milliseconds(250), now: @escaping @Sendable () -> Date = { Date() },
-        staged: PendingMail? = nil
+        staged: PendingMail? = nil, limits: SearchLimits = SearchLimits()
     ) {
+        self.limits = limits
         self.app = app
         self.staged = staged
         self.recents = recents
@@ -244,8 +248,8 @@ public final class SearchModel {
         return order.compactMap { kind in
             let rows = results.filter { $0.kind == kind }
             guard !rows.isEmpty else { return nil }
-            let shown = capped ? Array(rows.prefix(Self.allLimit)) : rows
-            let more = capped && (rows.count > Self.allLimit || moreFound.contains(kind))
+            let shown = capped ? Array(rows.prefix(limits.all)) : rows
+            let more = capped && (rows.count > limits.all || moreFound.contains(kind))
             return SearchSection(kind: kind, results: shown, hasMore: more && kind != .suggestions)
         }
     }

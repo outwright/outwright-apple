@@ -28,7 +28,7 @@ actor OneShotWindow {
     /// Opens the engine for the work; once the window has ended, nothing opens, and an engine that
     /// opens after its end is closed at once.
     func opening() async -> OneShotOpening {
-        guard !ended else { return .failed }
+        guard !ended else { return .failed(cause: "the work's time was up") }
         let open = open
         let pending = Task { await self.settle(await open()) }
         self.pending = pending
@@ -42,7 +42,7 @@ actor OneShotWindow {
         guard !ended else {
             engine.interrupt()
             await close()
-            return .failed
+            return .failed(cause: "the work's time was up")
         }
         return .opened(OneShotEngine(
             connection: engine.connection, refresh: engine.refresh,

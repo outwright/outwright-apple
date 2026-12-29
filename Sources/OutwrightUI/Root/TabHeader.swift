@@ -122,6 +122,14 @@ struct AttentionBanners: View {
                         } else if let account = app.engineAccounts.first(where: { $0.id == item.account }) {
                             SignInAgainButton(app: app, account: account)
                         }
+                    } else if AppModel.turnsOff(item) {
+                        Button {
+                            Task { await app.turnOffAutoReplies(account: item.account) }
+                        } label: {
+                            Text(ui: "Turn off")
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("autoReplies.turnOff")
                     }
                 })
         }
@@ -143,7 +151,7 @@ struct AttentionBanners: View {
     private func hint(_ item: AttentionItem) -> Text {
         switch item.action {
         case .drafts: Text(ui: "Opens the account's Drafts")
-        case .signInAgain: Text(ui: "Signs in again")
+        case .signInAgain: Text(ui: app.setup.signsInFirst(item.account) ? "Signs in" : "Signs in again")
         case .accountSettings where item.address != nil: Text(ui: "Opens the address's settings")
         case .accountSettings: Text(ui: "Opens the account's settings")
         case .dismiss: Text(ui: "Dismisses this")
@@ -158,7 +166,8 @@ extension View {
         let isOpen = Binding(get: { page.wrappedValue != nil }, set: { if !$0 { page.wrappedValue = nil } })
         return closesForQuit(isOpen)
             .sheet(isPresented: isOpen) {
-                if let shown = page.wrappedValue { shown.sheetSize(.form) }
+                // A sheet of its own: its pages open in it, never in the Mac's Settings window behind it.
+                if let shown = page.wrappedValue { shown.environment(\.settingsNavigator, nil).sheetSize(.form) }
             }
     }
 }

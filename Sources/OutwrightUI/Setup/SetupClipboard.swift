@@ -17,14 +17,13 @@ protocol TextClipboard: AnyObject {
     var changeCount: Int { get }
     /// Whether the clipboard itself drops what it was given once it expires (the phone's does).
     var expiresByItself: Bool { get }
-    /// Puts `text` on the clipboard until `expires`; `localOnly` keeps it on this device and out of
-    /// clipboard history where the system can.
-    func setText(_ text: String, expires: Date, localOnly: Bool)
+    /// Puts `text` on the clipboard until `expires`.
+    func setText(_ text: String, expires: Date)
     func text() -> String?
     func clearContents()
 }
 
-/// A setup's code and words on the clipboard: copied until they expire, and on a clipboard that keeps
+/// A setup's pairing code on the clipboard: copied until it expires, and on a clipboard that keeps
 /// what it is given (the Mac's), cleared then, unless something else was copied since.
 @MainActor
 struct SetupClipboard {
@@ -41,8 +40,8 @@ struct SetupClipboard {
 
     /// Copies `text` until `expires`.
     @discardableResult
-    func copy(_ text: String, until expires: Date, localOnly: Bool = false) -> Copy {
-        board.setText(text, expires: expires, localOnly: localOnly)
+    func copy(_ text: String, until expires: Date) -> Copy {
+        board.setText(text, expires: expires)
         return Copy(changeCount: board.changeCount)
     }
 
@@ -62,8 +61,8 @@ struct SetupClipboard {
     private static var outstanding: [(board: any TextClipboard, copy: Copy)] = []
 
     /// Copies `text` and clears it again when it expires, or when the app quits before then.
-    func copyExpiring(_ text: String, until expires: Date, localOnly: Bool = false) {
-        let copy = copy(text, until: expires, localOnly: localOnly)
+    func copyExpiring(_ text: String, until expires: Date) {
+        let copy = copy(text, until: expires)
         let board = board
         Self.outstanding.append((board, copy))
         let wait = max(0, expires.timeIntervalSinceNow)
@@ -89,20 +88,6 @@ public func clearSetupClipboard() {
     SetupClipboard.expireOutstanding()
 }
 
-#if !canImport(UIKit) && canImport(AppKit)
-    /// The Mac's pasteboard, as the clipboard uses it.
-    @MainActor
-    protocol SystemPasteboard: AnyObject {
-        var changeCount: Int { get }
-        @discardableResult func prepareForNewContents(with options: NSPasteboard.ContentsOptions) -> Int
-        @discardableResult func setString(_ string: String, forType type: NSPasteboard.PasteboardType) -> Bool
-        func string(forType type: NSPasteboard.PasteboardType) -> String?
-        @discardableResult func clearContents() -> Int
-    }
-
-    extension NSPasteboard: SystemPasteboard {}
-#endif
-
 /// The system's clipboard.
 @MainActor
 final class SystemClipboard: TextClipboard {
@@ -112,34 +97,22 @@ final class SystemClipboard: TextClipboard {
         var changeCount: Int { UIPasteboard.general.changeCount }
         var expiresByItself: Bool { true }
 
-        func setText(_ text: String, expires: Date, localOnly: Bool) {
-            var options: [UIPasteboard.OptionsKey: Any] = [.expirationDate: expires]
-            if localOnly { options[.localOnly] = true }
-            UIPasteboard.general.setItems([[UTType.plainText.identifier: text]], options: options)
+        func setText(_ text: String, expires: Date) {
+            UIPasteboard.general.setItems([[UTType.plainText.identifier: text]], options: [.expirationDate: expires])
         }
 
         func text() -> String? { UIPasteboard.general.string }
 
         func clearContents() { UIPasteboard.general.items = [] }
     #elseif canImport(AppKit)
-        /// The type clipboard managers take to mean "keep no history of this" (nspasteboard.org).
-        private static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
-
-        private let pasteboard: any SystemPasteboard
-
-        init(pasteboard: any SystemPasteboard = NSPasteboard.general) {
-            self.pasteboard = pasteboard
-        }
+        private let pasteboard = NSPasteboard.general
 
         var changeCount: Int { pasteboard.changeCount }
         var expiresByItself: Bool { false }
 
-        /// Local only, the text stays on this Mac: never offered to the owner's other devices
-        /// through Universal Clipboard.
-        func setText(_ text: String, expires: Date, localOnly: Bool) {
-            pasteboard.prepareForNewContents(with: localOnly ? .currentHostOnly : [])
+        func setText(_ text: String, expires: Date) {
+            pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
-            if localOnly { pasteboard.setString("", forType: Self.concealed) }
         }
 
         func text() -> String? { pasteboard.string(forType: .string) }
@@ -148,7 +121,7 @@ final class SystemClipboard: TextClipboard {
     #else
         var changeCount: Int { 0 }
         var expiresByItself: Bool { true }
-        func setText(_ text: String, expires: Date, localOnly: Bool) {}
+        func setText(_ text: String, expires: Date) {}
         func text() -> String? { nil }
         func clearContents() {}
     #endif

@@ -14,7 +14,7 @@ Sending still goes through SMTP, and calendars and contacts through CalDAV and C
 
 ## Use JMAP
 
-The setting is in Settings, under the account, in **Server settings**. It shows only when the server offers JMAP, and it is on.
+The setting is in Settings › Accounts › your account › **Server settings**. It shows only when the server offers JMAP, and it is on.
 
 - **On:** the account's mail comes over JMAP.
 - **Off:** the account keeps to IMAP, whatever the server offers.

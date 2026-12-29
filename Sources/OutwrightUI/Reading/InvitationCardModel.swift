@@ -33,6 +33,10 @@ enum Headline: Equatable {
     case replied(name: String, response: Attendee.Response)
     /// A newer version of the meeting came since this message.
     case outdated
+    /// A guest proposed a new time for the owner's meeting.
+    case proposed(name: String)
+    /// The organiser declined the time the owner proposed.
+    case proposalDeclined(name: String)
 }
 
 /// The meeting card of a message read as an invitation (REQUEST, ADD, CANCEL or REPLY), from the
@@ -53,7 +57,7 @@ final class InvitationCardModel {
     /// The message: its sender (for a REPLY, the attendee who answered) and subject.
     private var row: MailRow?
 
-    @ObservationIgnored private let app: AppModel
+    @ObservationIgnored let app: AppModel
     @ObservationIgnored let message: String
     @ObservationIgnored let phone: Calendar
 
@@ -75,6 +79,10 @@ final class InvitationCardModel {
         let current = found?.event
         event = current
         if let current { shownRow = current }
+        let shown = current ?? shownRow
+        joinLink = shown.flatMap { held in
+            EventLinks.meeting(join: held.join, in: EventLinks.find(in: held.place + "\n" + held.notes))
+        }
         guard let event, let range = stripRange(of: event) else {
             around = []
             return
@@ -109,6 +117,7 @@ final class InvitationCardModel {
         if invitation.method == .reply, let email = invitation.replyEmail {
             return .replied(name: name(of: email), response: Self.response(invitation.replyResponse) ?? .needsAction)
         }
+        if let proposalHeadline { return proposalHeadline }
         if invitation.outdated { return .outdated }
         if invitation.method == .cancel { return .cancelled }
         if invitation.update { return .updated(timeMoved: invitation.timeMoved ?? false) }
@@ -127,6 +136,10 @@ final class InvitationCardModel {
     }
 
     var place: String { (invitation?.event ?? shownRow)?.place ?? "" }
+
+    /// The link that joins the meeting: the event's own, else a meeting service's link in its place
+    /// or notes (`EventLinks.meeting`), found once per read; nil for none.
+    private(set) var joinLink: URL?
 
     var timeText: String {
         guard let occurrence = meeting else { return "" }
@@ -148,8 +161,15 @@ final class InvitationCardModel {
         return name(of: organizer.email)
     }
 
+    /// Who forwarded the invitation (one of its guests), by name as `name(of:)` gives it; empty when
+    /// it came from its organiser.
+    var forwardedBy: String {
+        guard let email = invitation?.forwardedBy, !email.isEmpty else { return "" }
+        return name(of: email)
+    }
+
     /// An attendee's name as the meeting holds it, else as the message's sender gave it, else the address.
-    private func name(of email: String) -> String {
+    func name(of email: String) -> String {
         let line = (invitation?.event ?? shownRow)?.attendees.first { $0.email.lowercased() == email.lowercased() }
         var name = line?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if name.isEmpty, let sender = row?.from, sender.email.lowercased() == email.lowercased() {
@@ -211,7 +231,7 @@ final class InvitationCardModel {
         try await change { client throws(ClientError) in try await client.retryReply(id) }
     }
 
-    private func change(
+    func change(
         _ body: @Sendable (EngineClient) async throws(ClientError) -> Void
     ) async throws(InvitationError) {
         if case .failure(let error) = await app.onEngineResult(body) { throw InvitationError(error) }

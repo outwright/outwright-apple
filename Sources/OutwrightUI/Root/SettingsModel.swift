@@ -12,6 +12,8 @@ public final class SettingsModel: AppDomain {
     @ObservationIgnored weak var app: AppModel?
     /// The account being removed, while its mail is deleted (`removeAccount`).
     public internal(set) var removal: AccountRemoval?
+    /// The account being reset, while its mail is deleted (`resetAccount`).
+    public internal(set) var reset: AccountRemoval?
     /// A change kept as its page closed was not saved: Settings and the mail say so, where the owner
     /// now is, until the owner taps it away.
     public var notSaved = false

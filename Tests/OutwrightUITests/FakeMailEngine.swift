@@ -44,6 +44,16 @@ actor FakeMailEngine {
         var fromParts = false
         /// The message is marked phishing (`phishing`).
         var phishing = false
+        /// How it offers to leave its list (`unsubscribe`): its kind, list and page.
+        var unsubscribe: Unsubscribe?
+    }
+
+    struct Unsubscribe: Sendable {
+        var kind: String
+        var list: String
+        var link: String?
+        var done = false
+        var key = "news.example.org"
     }
 
     struct Part: Sendable {
@@ -100,6 +110,8 @@ actor FakeMailEngine {
     }
     /// The changes waiting for the server `mail.pending` answers, as its rows.
     private var pending: [JSONValue] = []
+    /// `mail.pending_discard` fails with this code (`not_found`: the send left already); nil takes it back.
+    var discardFailure: String?
     /// The downloads `mail.attachment` offered, by name: their bytes.
     private var downloads: [String: Data] = [:]
     /// The accounts whose folder change waits for the server, as `mail.folder_changes` answers.
@@ -126,6 +138,21 @@ actor FakeMailEngine {
     /// The senders whose pictures are downloaded without asking (`mail.allow_pictures`): addresses
     /// and domains, lowercased.
     private(set) var pictureSenders: [String] = []
+
+    /// A sender blocked on an account (`mail.block`): their mail goes to Junk.
+    struct Blocked: Sendable, Equatable {
+        var account: String
+        var address: String
+        var blockedAt: Date
+    }
+
+    /// The blocked senders, in the order blocked.
+    private(set) var blocked: [Blocked] = []
+
+    /// Blocks `address` on `account`, as another device did.
+    func block(_ address: String, on account: String, at date: Date = Date(timeIntervalSince1970: 1_800_000_000)) {
+        blocked.append(Blocked(account: account, address: address.lowercased(), blockedAt: date))
+    }
 
     // MARK: - Making the mail
 
@@ -240,6 +267,9 @@ actor FakeMailEngine {
         }
     }
 
+    /// The calendar commands that change what a message's card shows, answered here first.
+    static let cardCommands: Set<String> = ["calendar.respond", "calendar.accept_proposal", "calendar.decline_proposal"]
+
     func setInvitation(_ message: String, _ invitation: JSONValue) {
         invitations[message] = invitation
         if let index = messages.firstIndex(where: { $0.id == message }) { messages[index].invitation = true }
@@ -299,6 +329,10 @@ actor FakeMailEngine {
     @discardableResult
     func changeContacts<Answer: Sendable>(_ body: @Sendable (inout FakeContacts) -> Answer) -> Answer {
         body(&contacts)
+    }
+
+    func setDiscardFailure(_ code: String?) {
+        discardFailure = code
     }
 
     func setFolderChangesWait(_ wait: Bool) {
@@ -368,9 +402,45 @@ actor FakeMailEngine {
         newNotices[account] = notices
     }
 
-    func setPush(_ account: String, enabled: Bool) {
+    /// The engine this one answers through, which it broadcasts on.
+    private var scripted: ScriptedEngine?
+
+    func answering(through engine: ScriptedEngine) { scripted = engine }
+
+    /// A switch of push carried out behind its answer: told on its way, then (once a test lets the
+    /// `push.outcome` it holds go) how it ended.
+    private func carryOutPush(_ id: String, enabling: Bool) async {
+        await scripted?.broadcast("push", pushPayload(id, "pending"))
+        await holdIfAsked(CommandRequest(command: "push.outcome"))
+        let outcome = accountsFake.pushOutcome(id, enabling: enabling)
+        await scripted?.broadcast("push", pushPayload(id, outcome.state, code: outcome.code))
+    }
+
+    /// A `push` broadcast, as the engine sends one: the account's state, and a failure's code.
+    func broadcastPush(_ id: String, _ state: String, code: String? = nil) async {
+        await scripted?.broadcast("push", pushPayload(id, state, code: code))
+    }
+
+    /// A `fault` broadcast, as the engine sends one when it finds a fault of ours.
+    func broadcastFault(kind: String, detail: String) async {
+        await scripted?.broadcast("fault", .object(["kind": .string(kind), "detail": .string(detail)]))
+    }
+
+    private func pushPayload(_ id: String, _ state: String, code: String? = nil) -> JSONValue {
+        var entry: [String: JSONValue] = ["id": .string(id), "state": .string(state)]
+        if let code { entry["code"] = .string(code) }
+        return .object(["accounts": .array([.object(entry)])])
+    }
+
+    func setPush(_ account: String, enabled: Bool, coversFolders: Bool = true) {
         accountsFake.pushOffered = true
         accountsFake.push[account, default: FakeAccounts.Push()].enabled = enabled
+        accountsFake.push[account, default: FakeAccounts.Push()].folders = coversFolders
+    }
+
+    /// The folder's alerts as the engine holds them, set without the app asking.
+    func setAlerts(_ folder: String, _ on: Bool) {
+        if let index = folders.firstIndex(where: { $0.id == folder }) { folders[index].alerts = on }
     }
 
     func setVocabulary(_ words: [String]) {
@@ -400,7 +470,7 @@ actor FakeMailEngine {
         if let code = failing[request.command] { return [ScriptedEngine.error(code)] }
         let params = request.params
         await holdIfAsked(request)
-        if request.command != "calendar.respond", let answered = calendar.answer(request, chosen: chosen) {
+        if !Self.cardCommands.contains(request.command), let answered = calendar.answer(request, chosen: chosen) {
             return answered
         }
         if let answered = contacts.answer(request) {
@@ -415,6 +485,8 @@ actor FakeMailEngine {
         if let answered = accountsFake.answer(request, chosen: chosen) {
             // An account the engine added or removed has its folders, or none.
             syncAccounts()
+            let switches = accountsFake.takePendingPush()
+            if !switches.isEmpty { Task { for (id, on) in switches { await self.carryOutPush(id, enabling: on) } } }
             return answered
         }
         switch request.command {
@@ -448,7 +520,19 @@ actor FakeMailEngine {
         case "mail.suggest":
             let word = (params["text"] ?? "").lowercased()
             return result(["words": .array(vocabulary.filter { $0.hasPrefix(word) && $0 != word }.map(JSONValue.string))])
-        case "mail.mark", "mail.move", "mail.archive", "mail.delete", "mail.report": return change(request.command, params)
+        case "mail.mark", "mail.move", "mail.archive", "mail.delete", "mail.report", "mail.block":
+            return change(request.command, params)
+        case "mail.blocked":
+            return result(["senders": .array(blocked.map { entry in
+                .object([
+                    "account": .string(entry.account), "address": .string(entry.address),
+                    "blockedAt": .string(entry.blockedAt.formatted(.iso8601))
+                ])
+            })])
+        case "mail.unblock":
+            let address = (params["address"] ?? "").lowercased()
+            blocked.removeAll { $0.account == params["account"] && $0.address == address }
+            return result([:])
         case "mail.forget_found":
             let ids = (params["ids"] ?? "").split(separator: ",").map(String.init).filter { broughtIn.contains($0) }
             let gone = messages.filter { ids.contains($0.id) }
@@ -472,6 +556,15 @@ actor FakeMailEngine {
                 messages.append(newest)
             }
             return result(["more": .bool(older.count > 1)])
+        case "mail.unsubscribe":
+            guard let id = params["id"], let message = messages.first(where: { $0.id == id }),
+                var leave = bodies[id]?.unsubscribe, leave.kind != "link", !leave.done
+            else { return [ScriptedEngine.error("resolve_failed")] }
+            for other in messages where other.account == message.account && bodies[other.id]?.unsubscribe?.key == leave.key {
+                bodies[other.id]?.unsubscribe?.done = true
+            }
+            leave.done = true
+            return result(Self.unsubscribeJSON(leave).objectMembers)
         case "mail.read":
             guard let message = messages.first(where: { $0.id == params["id"] }) else {
                 return [ScriptedEngine.error("not_found")]
@@ -550,10 +643,24 @@ actor FakeMailEngine {
                 invitations[message] = .object(members)
             }
             return calendar.answer(request, chosen: chosen) ?? []
+        case "calendar.accept_proposal", "calendar.decline_proposal":
+            // The card's proposal is no longer current once it is answered.
+            for (message, invitation) in invitations {
+                guard case .object(var members) = invitation, members["event"]?["id"]?.string == params["id"]
+                else { continue }
+                members["proposal"] = nil
+                invitations[message] = .object(members)
+            }
+            return calendar.answer(request, chosen: chosen) ?? []
         case "mail.new_notices":
             let account = params["account"] ?? ""
             defer { newNotices[account] = nil }
             return result(["notices": .array(newNotices[account] ?? [])])
+        case "mail.pending_discard":
+            if let discardFailure { return [ScriptedEngine.error(discardFailure)] }
+            return result(["id": .string(params["id"] ?? "")])
+        case "mail.pending_release":
+            return result(["released": .number(1)])
         case "mail.pending":
             let account = params["account"]
             return result(["pending": .array(pending.filter { account == nil || $0["account"]?.string == account })])
@@ -563,6 +670,8 @@ actor FakeMailEngine {
             }
             folders[index].favorite = params["on"] == "yes"
             return result(folderJSON(folders[index]).objectMembers)
+        case "mail.folder_sync":
+            return folderSync(params)
         case "mail.folder_create", "mail.folder_rename", "mail.folder_move", "mail.folder_delete":
             return folderChange(request.command, params, chosen: chosen)
         case "mail.folder_changes":
@@ -629,6 +738,13 @@ actor FakeMailEngine {
     /// A piece of a download, as protocol.md bounds it.
     static let piece = 512 << 10
 
+    private static func unsubscribeJSON(_ leave: Unsubscribe) -> JSONValue {
+        var out: [String: JSONValue] = ["kind": .string(leave.kind), "list": .string(leave.list), "key": .string(leave.key)]
+        if let link = leave.link { out["link"] = .string(link) }
+        if leave.done { out["done"] = .bool(true) }
+        return .object(out)
+    }
+
     private func read(_ message: Message) -> JSONValue {
         let body = bodies[message.id] ?? Body()
         var members = row(message).objectMembers
@@ -649,6 +765,7 @@ actor FakeMailEngine {
         for (key, value) in body.protection { members[key] = value }
         if body.fromParts { members["from_parts"] = .bool(true) }
         if body.phishing { members["phishing"] = .bool(true) }
+        if let leave = body.unsubscribe { members["unsubscribe"] = Self.unsubscribeJSON(leave) }
         if body.picturesAllowed ?? (picturesMayBeAllowed(message, body) && onList(message)) {
             members["pictures_allowed"] = .bool(true)
         }
@@ -852,6 +969,12 @@ actor FakeMailEngine {
                 if let flagged = params["flagged"] { messages[index].flagged = flagged == "yes" }
             case "mail.move": messages[index].folder = params["folder"] ?? messages[index].folder
             case "mail.archive": messages[index].folder = folder(account, .archive)
+            case "mail.block":
+                let address = messages[index].from.lowercased()
+                if !blocked.contains(where: { $0.account == account && $0.address == address }) {
+                    blocked.append(Blocked(account: account, address: address, blockedAt: Date()))
+                }
+                messages[index].folder = folder(account, .junk)
             case "mail.report":
                 // Not junk takes mail out of Junk to the Inbox and leaves it anywhere else.
                 let junk = folder(account, .junk)
@@ -880,7 +1003,35 @@ actor FakeMailEngine {
             "favorite": .bool(folder.favorite)
         ]
         if let parent = folder.parent { members["parent"] = .string(parent) }
+        members["sync"] = .string((folder.sync ?? Self.defaultSync(folder.kind)).rawValue)
+        members["alerts"] = .bool(folder.alerts || folder.kind == .inbox)
         return .object(members)
+    }
+
+    /// A folder's sync when the owner chose none, as the engine has it: kept for the Inbox, Sent and
+    /// Archive, synced when opened for the rest.
+    static func defaultSync(_ kind: MailFolderKind) -> MailFolderSync {
+        [.inbox, .sent, .archive].contains(kind) ? .kept : .onOpen
+    }
+
+    /// `mail.folder_sync` as the engine answers it: the Inbox always kept and alerting, at most ten
+    /// alerting folders besides it.
+    private func folderSync(_ params: [String: String]) -> [JSONValue] {
+        guard let index = folders.firstIndex(where: { $0.id == params["folder"] }) else {
+            return [ScriptedEngine.error("not_found")]
+        }
+        let mode = params["mode"].flatMap(MailFolderSync.init(rawValue:))
+        let alerts = params["alerts"].map { $0 == "yes" }
+        if folders[index].kind == .inbox, mode.map({ $0 != .kept }) == true || alerts == false {
+            return [ScriptedEngine.error("special_folder")]
+        }
+        if alerts == true, !folders[index].alerts,
+           folders.filter({ $0.account == folders[index].account && $0.alerts && $0.kind != .inbox }).count >= 10 {
+            return [ScriptedEngine.error("too_many_alerts")]
+        }
+        if let mode { folders[index].sync = mode }
+        if let alerts { folders[index].alerts = alerts }
+        return result(folderJSON(folders[index]).objectMembers)
     }
 
     /// `mail.thread` as the engine answers it: with `opened`, the messages in Deleted and Junk only
@@ -942,6 +1093,7 @@ struct MailWorld {
         let mail = FakeMailEngine()
         await build(mail)
         let engine = ScriptedEngine(mail.script)
+        await mail.answering(through: engine)
         await engine.setSettingsScript { request in await mail.settingsAnswer(request) }
         // An undo window that ends only when a test commits it, never because a busy Mac ran slow.
         let app = AppModel(

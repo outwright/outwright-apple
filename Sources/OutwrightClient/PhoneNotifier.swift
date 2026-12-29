@@ -9,6 +9,21 @@ public protocol NoticeCenter: Sendable {
     func add(_ request: UNNotificationRequest, done: @escaping @Sendable ((any Error)?) -> Void)
     func removePending(_ identifiers: [String])
     func removeDelivered(_ identifiers: [String])
+    /// The notifications in Notification Centre.
+    func delivered() async -> [DeliveredNotice]
+}
+
+/// A notification in Notification Centre: its request, its thread and when it was delivered.
+public struct DeliveredNotice: Sendable, Equatable {
+    public let id: String
+    public let thread: String
+    public let date: Date
+
+    public init(id: String, thread: String, date: Date) {
+        self.id = id
+        self.thread = thread
+        self.date = date
+    }
 }
 
 /// The phone's notification center.
@@ -27,6 +42,17 @@ public struct SystemNoticeCenter: NoticeCenter {
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
+    public func delivered() async -> [DeliveredNotice] {
+        await withCheckedContinuation { (continuation: CheckedContinuation<[DeliveredNotice], Never>) in
+            UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
+                continuation.resume(returning: delivered.map {
+                    DeliveredNotice(
+                        id: $0.request.identifier, thread: $0.request.content.threadIdentifier, date: $0.date)
+                })
+            }
+        }
+    }
+
     /// Asks the owner to let Outwright notify, once a process and only while the owner has not been
     /// asked yet, without waiting for the answer (`NotificationPermission`).
     public static let permission = NotificationPermission(
@@ -35,7 +61,11 @@ public struct SystemNoticeCenter: NoticeCenter {
                 answer(settings.authorizationStatus == .notDetermined)
             }
         },
-        ask: { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in } })
+        ask: { answered in
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                answered(granted)
+            }
+        })
 }
 
 /// Reminders as local notifications, their info as the notification's user info. The owner is asked
@@ -48,13 +78,16 @@ public final class PhoneNotifier: Sendable {
     private let doNotDisturb: @Sendable () -> DoNotDisturb
     private let now: @Sendable () -> Date
     private let answerWithin: Duration
+    private let log: PhoneLog?
 
+    /// `log` notes a reminder notifications refused or did not answer for (nil notes none).
     public init(
         center: any NoticeCenter = SystemNoticeCenter(),
         askOnce: @escaping @Sendable () -> Void = { SystemNoticeCenter.permission.askOnce() },
         doNotDisturb: @escaping @Sendable () -> DoNotDisturb = { DoNotDisturbDefaults.load() },
-        now: @escaping @Sendable () -> Date = Date.init, answerWithin: Duration = .seconds(5)
+        now: @escaping @Sendable () -> Date = Date.init, answerWithin: Duration = .seconds(5), log: PhoneLog? = nil
     ) {
+        self.log = log
         self.center = center
         self.askOnce = askOnce
         self.doNotDisturb = doNotDisturb
@@ -93,14 +126,18 @@ public final class PhoneNotifier: Sendable {
         let done = DispatchSemaphore(value: 0)
         let failed = Failed()
         center.add(request) { error in
-            if error != nil { failed.mark() }
+            if let error { failed.mark(PhoneLog.cause(error)) }
             done.signal()
         }
         let (whole, fraction) = answerWithin.components
         guard done.wait(timeout: .now() + Double(whole) + Double(fraction) / 1e18) == .success else {
+            log?.note("reminder.schedule", "noAnswer")
             throw PlatformError(text: "no answer from notifications")
         }
-        if failed.isMarked { throw PlatformError(text: "notifications refused it") }
+        if let cause = failed.cause {
+            log?.note("reminder.schedule", cause)
+            throw PlatformError(text: "notifications refused it (\(cause))")
+        }
     }
 
     /// Takes the reminder `id` back, scheduled or shown.
@@ -111,11 +148,11 @@ public final class PhoneNotifier: Sendable {
     }
 }
 
-/// Whether the notification center refused the request.
+/// Whether the notification center refused the request, and the refusal's cause.
 private final class Failed: @unchecked Sendable {
     private let lock = NSLock()
-    private var marked = false
+    private var marked: String?
 
-    func mark() { lock.withLock { marked = true } }
-    var isMarked: Bool { lock.withLock { marked } }
+    func mark(_ cause: String) { lock.withLock { marked = cause } }
+    var cause: String? { lock.withLock { marked } }
 }

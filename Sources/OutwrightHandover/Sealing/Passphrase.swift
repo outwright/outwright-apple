@@ -39,11 +39,13 @@ enum WordList {
     }
 }
 
-/// The generated passphrase that protects a setup file: six words from the list (about 77 bits).
+/// The generated passphrase that protects a setup file: eight words from the list (about 103 bits).
 /// Generation skips the four hyphenated words of the list (drop-down, felt-tip, t-shirt, yo-yo),
 /// because the hyphen separates the words when typed; 7 772 words remain.
 struct Passphrase: Sendable, Equatable {
-    static let wordCount = 6
+    static let wordCount = 8
+    /// How many words a passphrase had before: six still read as the words.
+    static let oldWordCount = 6
 
     let words: [String]
 
@@ -63,11 +65,13 @@ struct Passphrase: Sendable, Equatable {
         return Passphrase(words: chosen)
     }
 
-    /// Reads what the owner typed: case, spaces and hyphens do not matter; every word must be in the list.
+    /// Reads what the owner typed: case, spaces and hyphens do not matter; every word must be in the list,
+    /// and there are eight of them (six in a file made before).
     init(typed: String) throws(SetupError) {
         let list = try WordList.wordSet()
         let parts = typed.lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "-" }).map(String.init)
-        guard parts.count == Passphrase.wordCount, parts.allSatisfy({ list.contains($0) }) else { throw .malformed }
+        guard [Passphrase.wordCount, Passphrase.oldWordCount].contains(parts.count),
+              parts.allSatisfy({ list.contains($0) }) else { throw .malformed }
         self.words = parts
     }
 

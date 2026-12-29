@@ -41,6 +41,14 @@ public enum PushPlaces {
         }
     }
 
+    /// Reports a build that names an app group whose container `lookup` does not find (an app not
+    /// signed with the group): our build's fault, which turns push off on every device.
+    @MainActor
+    public static func reportMissing(appGroup: String?, lookup: (String) -> URL?, faults: Faults?) {
+        guard let appGroup, lookup(appGroup) == nil else { return }
+        faults?.report(Fault(kind: "build.entitlement", detail: "no container for the app group"))
+    }
+
     /// The container of `appGroup`, found by `lookup` (the file manager's); nil without an app group.
     public static func container(appGroup: String?, lookup: (String) -> URL?) -> URL? {
         guard let appGroup else { return nil }

@@ -15,18 +15,28 @@ struct OwnServerFields: View {
                 TextField(text: $model.name) { Text(verbatim: "") }
                     .accessibilityIdentifier("addAccount.name")
             }
-            LabeledField("Password") {
-                SecureField(text: $model.password) { Text(verbatim: "") }
-                    .textContentType(.password)
-                    .accessibilityIdentifier("addAccount.password")
+            // A password comes first; the owner may choose the server's own page instead.
+            if model.offersServersPage {
+                Toggle(isOn: $model.prefersServersPage) { Text(ui: "Sign in on your server's page instead") }
+                    .accessibilityIdentifier("addAccount.useServersPage")
             }
-            LabeledField("User name") {
-                TextField(text: $model.user) { Text(verbatim: "") }
-                    .emailEntry()
-                    .accessibilityIdentifier("addAccount.user")
+            // A server that signs in on its own page asks for no password, and names the user itself.
+            if !model.usesBrowser {
+                LabeledField("Password") {
+                    SecureField(text: $model.password) { Text(verbatim: "") }
+                        .textContentType(.password)
+                        .accessibilityIdentifier("addAccount.password")
+                }
+                LabeledField("User name") {
+                    TextField(text: $model.user) { Text(verbatim: "") }
+                        .emailEntry()
+                        .accessibilityIdentifier("addAccount.user")
+                }
             }
         } footer: {
-            Text(ui: "The password is checked with both servers and kept in the keychain only when both accept it.")
+            if !model.usesBrowser {
+                Text(ui: "The password is checked with both servers and kept in the keychain only when both accept it.")
+            }
         }
         if model.discoveryFailed {
             Section { serverRows }

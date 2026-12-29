@@ -86,7 +86,9 @@ struct FakeContacts: Sendable {
         case "contacts.books":
             return result(["books": .array(books.map(Self.json))])
         case "contacts.list":
-            return result(["contacts": .array(listed(params).map { Self.json($0, full: false) })])
+            // A page: the first `limit`, as the engine's first page is.
+            let limit = params["limit"].flatMap(Int.init) ?? Int.max
+            return result(["contacts": .array(listed(params).prefix(limit).map { Self.json($0, full: false) })])
         case "contacts.search":
             let words = (params["query"] ?? "").lowercased().split(separator: " ")
             let found = sorted(contacts).filter { contact in

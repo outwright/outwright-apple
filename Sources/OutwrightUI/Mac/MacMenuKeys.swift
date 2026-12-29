@@ -18,5 +18,24 @@ public import AppKit
         text.interpretKeyEvents([event])
         return true
     }
+
+    /// A menu item whose key is a text key too (`keyBelongsToText`), chosen: its own work, unless
+    /// the text being typed in takes the key, in a text view or in a field of a message's page (which
+    /// is asked what has its focus first).
+    public static func route(_ event: NSEvent?, responder: NSResponder?, otherwise: @escaping @MainActor () -> Void) {
+        guard !keyBelongsToText(event, responder: responder) else { return }
+        guard let event, event.type == .keyDown, let page = responder as? any MacTypingResponder else {
+            otherwise()
+            return
+        }
+        page.whenTyping(event, otherwise: otherwise)
+    }
+}
+
+/// What a message's page is when it has the focus: it says whether one of its fields does, and
+/// types a key there if so.
+@MainActor public protocol MacTypingResponder: AnyObject {
+    /// `event` typed in the field of the page that has the focus; with none, `otherwise`.
+    func whenTyping(_ event: NSEvent, otherwise: @escaping @MainActor () -> Void)
 }
 #endif

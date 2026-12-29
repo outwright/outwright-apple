@@ -18,9 +18,12 @@ extension ThreadModel {
     var selection: MailSelection {
         let drafts = app.engineFolders.filter { $0.kind == .drafts }.map(\.id)
         let junk = app.engineFolders.filter { $0.kind == .junk }.map(\.id)
-        return MailSelection(conversation: items.map(\.row), draftFolders: Set(drafts), junkFolders: Set(junk))
+        return MailSelection(
+            conversation: items.map(\.row), draftFolders: Set(drafts), junkFolders: Set(junk),
+            ownAddresses: ownerAddresses)
     }
 
+    // swiftlint:disable cyclomatic_complexity
     /// A command of the menu bar or the toolbar, given on this conversation: answers open compose
     /// on the message they answer, the changes go to the engine.
     func perform(_ command: MailCommand) -> ConversationStep {
@@ -36,9 +39,11 @@ extension ThreadModel {
         case .flag: toggleFlag()
         case .move: return .picksFolder
         case .reportJunk, .reportPhishing, .notJunk: command.report.map(report)
+        case .blockSender: blockSender()
         }
         return .done
     }
+    // swiftlint:enable cyclomatic_complexity
 }
 
 /// A message chosen to go to in a conversation; the same message chosen again is another choice.

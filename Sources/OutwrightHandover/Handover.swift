@@ -97,7 +97,7 @@ public protocol OldSetupReading: Sendable {
     /// What the Swift engine left; nil when it left nothing (a new install, or the handover done).
     func readOldSetup() throws(HandoverError) -> OldSetup?
     /// Removes the old store, its parts' files and the Swift engine's keychain items (the App
-    /// Attest key id stays: the relay knows the device by it).
+    /// Attest key id an earlier build kept is left).
     func removeOldSetup() throws(HandoverError)
 }
 
@@ -130,8 +130,8 @@ public struct HandoverPlaces: Sendable {
 }
 
 /// The handover: the one frozen remnant of the Swift engine, which reads its store, keychain items
-/// and push registry once (no sync, no protocol) and writes them as a setup file in the format of
-/// `SETUP_FILE.md`, as the Swift engine's own setup parts wrote it. A build adds its closed parts.
+/// and push registry once (no sync, no protocol) and writes them as a setup file, as the Swift
+/// engine's own setup parts wrote it. A build adds its closed parts.
 public struct Handover: OldSetupReading {
     let places: HandoverPlaces
     let keychain: any OldKeychain

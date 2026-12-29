@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The layers below are enforced by the package itself: a module can only import what its
-// target lists as a dependency. Keep the graph as docs/architecture/apple-apps.md describes it.
+// target lists as a dependency.
 // OutwrightClientFakes and OutwrightHandoverFakes are test support and are never dependencies of
 // a product target.
 

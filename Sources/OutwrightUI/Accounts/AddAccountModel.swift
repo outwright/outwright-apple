@@ -19,6 +19,9 @@ public enum AddAccountError: Error, Sendable, Equatable {
     case unreachable
     /// The engine could not add it (it is not answering, or refused it otherwise).
     case notAdded
+    /// The sign-in on the server's own page ended without an account: closed by the owner, or
+    /// failed, with what to tell the owner.
+    case signIn(ProviderSignInError)
 }
 
 /// Adding an account: the address first, and Continue takes it to the sign-in of the provider
@@ -32,6 +35,9 @@ public enum AddAccountError: Error, Sendable, Equatable {
 /// the lookup found outside the address's domain is asked about at Connect, before anything goes
 /// to the engine, so no password goes there before the owner's yes; anything the engine itself
 /// still finds outside (`owner_choice`) is asked the same way, and the add made again with the yes.
+/// Where the servers offer a sign-in by OAuth (the lookup's `oauth`), the password is still asked
+/// first, and the owner may choose the server's page instead (`prefersServersPage`): Connect then
+/// signs in there in the browser (`accounts.signin`), after the same question.
 @Observable @MainActor
 public final class AddAccountModel {
     public var email = "" {
@@ -59,8 +65,24 @@ public final class AddAccountModel {
             isOnOfferedProvider = false
             providerPassword = ""
             refusedText = nil
+            prefersServersPage = false
         }
     }
+    /// The owner chose the sign-in on the page its servers offer over a password ("Sign in on your
+    /// server's page instead"): no password is asked. A password is the first choice, since it
+    /// travels to a new device with the setup and a token does not.
+    public var prefersServersPage = false
+    /// The owner's own server offers a sign-in in the browser, which the owner may take or not.
+    public var offersServersPage: Bool {
+        discovered?.oauth == true && appPassword == nil && !isOnOfferedProvider
+    }
+    /// The owner's own server offers a sign-in in the browser and the owner chose it: no password
+    /// is asked, and Connect signs in on the server's page.
+    public var usesBrowser: Bool {
+        offersServersPage && prefersServersPage
+    }
+    /// Connect can go: an address, and a password unless the server's page signs in.
+    public var isComplete: Bool { isAddressValid && (usesBrowser || !typedPassword.isEmpty) }
     /// One of the offered providers was chosen, so its app password is asked on a step of its own
     /// and the own server's form below it stays as the owner left it.
     public private(set) var isOnOfferedProvider = false
@@ -85,6 +107,9 @@ public final class AddAccountModel {
     public private(set) var discovered: EngineDiscovery?
     /// The owner's own server was looked up for the address in the field, and the form below it is shown.
     public private(set) var hasLookedUp = false
+    /// The form under the address has been shown once, so the first run's welcome does not come back
+    /// while the address is edited.
+    public private(set) var formShown = false
     /// The lookup found no server named for the domain, so the fields hold a guess, or nothing.
     public var discoveryFailed: Bool {
         hasLookedUp && (discovered?.isGuessed ?? true)
@@ -159,15 +184,8 @@ public final class AddAccountModel {
 
     /// One of the offered providers' sign-in, with the address typed.
     public func signIn(with provider: any AccountProvider) async throws(ProviderSignInError) -> EngineAccount {
-        guard let app else { throw .failed(L10n.string("Outwright couldn't sign in. Try again.")) }
+        guard let app else { throw .failed(L10n.string("Outwright couldn't sign in, and nothing was changed.")) }
         return try await app.setup.signIn(email: email.trimmingCharacters(in: .whitespaces), provider: provider.id)
-    }
-
-    /// The lower-case domain of `address`, when it has one.
-    public static func domain(of address: String) -> String? {
-        guard let atSign = address.lastIndex(of: "@") else { return nil }
-        let domain = address[address.index(after: atSign)...].trimmingCharacters(in: .whitespaces).lowercased()
-        return domain.contains(".") && !domain.hasPrefix(".") && !domain.hasSuffix(".") ? domain : nil
     }
 
     public var isAddressValid: Bool {
@@ -206,7 +224,10 @@ public final class AddAccountModel {
             autoFilledUser = user
         }
         // A lookup that was cancelled for the next one leaves the form to it.
-        if !Task.isCancelled { hasLookedUp = true }
+        if !Task.isCancelled {
+            hasLookedUp = true
+            formShown = true
+        }
     }
 
     /// The hosts outside the address's domain the password would go to and the owner has not said
@@ -235,71 +256,28 @@ public final class AddAccountModel {
         confirmedHosts.formUnion(hostsToConfirm)
     }
 
-    static func sameHost(_ first: String, _ second: String) -> Bool {
-        trimmedHost(first) == trimmedHost(second)
-    }
-
-    static func trimmedHost(_ host: String) -> String {
-        host.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
-    }
-
-    /// The host of a found address, while the field still names that host.
-    private static func sameHostOf(_ found: String?, _ field: String) -> String? {
-        guard let found, let foundHost = URL(string: found)?.host(),
-            let currentHost = URL(string: field.trimmingCharacters(in: .whitespaces))?.host(),
-            sameHost(foundHost, currentHost)
-        else { return nil }
-        return trimmedHost(foundHost)
-    }
-
-    /// Both servers have a host and a port.
-    private static func serversFilled(_ imap: EngineServer?, _ smtp: EngineServer?) -> Bool {
-        guard let imap, let smtp else { return false }
-        return !imap.host.isEmpty && !smtp.host.isEmpty && imap.port > 0 && smtp.port > 0
-    }
-
-    /// Whether the server is the one the lookup found, as found.
-    private static func isFound(_ server: EngineServer, _ found: EngineServer?) -> Bool {
-        guard let found else { return false }
-        return sameHost(server.host, found.host) && server.port == found.port && server.security == found.security
-    }
-
     /// Adds the account on the engine, which signs in to IMAP and SMTP first and keeps nothing
     /// unless both take the password. What the lookup found outside the domain throws
     /// `serversNotConfirmed` (the hosts in `hostsToConfirm`) before anything goes to the engine,
     /// until the owner says yes (`confirmServers`); servers left as found are found again by the
     /// engine, which asks about any other outside host the same way, and the add is then made with
     /// the yes. The calendars' and contacts' addresses go as the form has them; a side switched
-    /// off, or whose found address was blanked, is added off.
+    /// off, or whose found address was blanked, is added off. Servers that sign in on their own page are signed
+    /// in to there instead, once the same question is settled.
     public func connect() async throws(AddAccountError) -> EngineAccount {
-        // A provider's servers are the engine's; the own server's are the form's.
-        guard isAddressValid, !typedPassword.isEmpty,
-            appPassword != nil || Self.serversFilled(imap, smtp)
+        // A provider's servers are the engine's; the own server's are the form's. A server that
+        // signs in on its own page takes no password.
+        guard isAddressValid,
+            usesBrowser || !typedPassword.isEmpty && (appPassword != nil || Self.serversFilled(imap, smtp))
         else { throw .incomplete }
         guard let app else { throw .notAdded }
         let address = email.trimmingCharacters(in: .whitespaces)
-        guard !app.engineAccounts.contains(where: { $0.address.lowercased() == address.lowercased() }) else {
+        guard !app.heldAccounts.contains(where: { $0.address.lowercased() == address.lowercased() }) else {
             throw .alreadyAdded
         }
         guard !needsServerConfirmation else { throw .serversNotConfirmed }
-        let trimmedName = name.trimmingCharacters(in: .whitespaces)
-        let trimmedUser = user.trimmingCharacters(in: .whitespaces)
-        // Both as found: the engine finds them again; one the owner changed: both as the form has them.
-        // A provider's servers are the engine's.
-        let imapFound = imap.map { Self.isFound($0, discovered?.imap) } ?? false
-        let smtpFound = smtp.map { Self.isFound($0, discovered?.smtp) } ?? false
-        let asFound = appPassword != nil || imapFound && smtpFound
-        // An offered provider's step: the address, the app password and the provider's calendars
-        // and contacts (the engine's); nothing of the own server's form below it.
-        let own = !isOnOfferedProvider
-        let addition = AccountAddition(
-            email: address, password: typedPassword, senderName: trimmedName,
-            user: !own || trimmedUser.lowercased() == address.lowercased() ? "" : trimmedUser,
-            imap: asFound ? nil : imap, smtp: asFound ? nil : smtp,
-            calDAV: own ? keptAddress(calDAV, on: calendarOn, found: foundCalDAV) : nil,
-            cardDAV: own ? keptAddress(cardDAV, on: contactsOn, found: foundCardDAV) : nil,
-            calendars: !own || Self.isOn(calendarOn, calDAV, foundCalDAV),
-            contacts: !own || Self.isOn(contactsOn, cardDAV, foundCardDAV), provider: appPasswordProvider)
+        let addition = formAddition(address)
+        if usesBrowser { return try await signInOnServersPage(app, address, addition) }
         let chosen = !confirmedHosts.isEmpty
         isConnecting = true
         defer { isConnecting = false }
@@ -324,6 +302,51 @@ public final class AddAccountModel {
         return account
     }
 
+    /// The account as the form holds it, for `accounts.add` (and its servers and sides for
+    /// `accounts.signin`).
+    private func formAddition(_ address: String) -> AccountAddition {
+        let trimmedName = name.trimmingCharacters(in: .whitespaces)
+        let trimmedUser = user.trimmingCharacters(in: .whitespaces)
+        // Both as found: the engine finds them again; one the owner changed: both as the form has them.
+        // A provider's servers are the engine's.
+        let imapFound = imap.map { Self.isFound($0, discovered?.imap) } ?? false
+        let smtpFound = smtp.map { Self.isFound($0, discovered?.smtp) } ?? false
+        let asFound = appPassword != nil || imapFound && smtpFound
+        // An offered provider's step: the address, the app password and the provider's calendars
+        // and contacts (the engine's); nothing of the own server's form below it.
+        let own = !isOnOfferedProvider
+        return AccountAddition(
+            email: address, password: typedPassword, senderName: trimmedName,
+            user: !own || trimmedUser.lowercased() == address.lowercased() ? "" : trimmedUser,
+            imap: asFound ? nil : imap, smtp: asFound ? nil : smtp,
+            calDAV: own ? keptAddress(calDAV, on: calendarOn, found: foundCalDAV) : nil,
+            cardDAV: own ? keptAddress(cardDAV, on: contactsOn, found: foundCardDAV) : nil,
+            calendars: !own || Self.isOn(calendarOn, calDAV, foundCalDAV),
+            contacts: !own || Self.isOn(contactsOn, cardDAV, foundCardDAV), provider: appPasswordProvider)
+    }
+
+    /// Signs in on the own server's page in the browser (`accounts.signin` with the standard
+    /// provider), with the servers and sides the form holds, as `accounts.add` would take them;
+    /// the engine keeps the account only once the sign-in has worked. The user name is the
+    /// server's, so only the name typed goes with it.
+    private func signInOnServersPage(_ app: AppModel, _ address: String, _ form: AccountAddition)
+        async throws(AddAccountError) -> EngineAccount {
+        isConnecting = true
+        defer { isConnecting = false }
+        let account: EngineAccount
+        do throws(ProviderSignInError) {
+            account = try await app.setup.signIn(email: address, provider: AppModel.standard, servers: form)
+        } catch {
+            throw .signIn(error)
+        }
+        // The name typed goes with it; the account stands whether or not it was kept.
+        let trimmedName = name.trimmingCharacters(in: .whitespaces)
+        if !trimmedName.isEmpty {
+            try? await app.settings.updateAccount(account.id, AccountNames(senderName: trimmedName))
+        }
+        return account
+    }
+
     /// The address to give: none when blank, and none when switched off on a host outside the
     /// domain the owner never allowed (turned on later, it is looked for again and asked about).
     private func keptAddress(_ field: String, on switchedOn: Bool, found: String?) -> String? {
@@ -333,27 +356,6 @@ public final class AddAccountModel {
             return nil
         }
         return typed
-    }
-
-    /// On unless switched off, or a found address was blanked; on and blank with nothing found
-    /// stays on, for the engine to look for one.
-    private static func isOn(_ switchedOn: Bool, _ field: String, _ found: String?) -> Bool {
-        switchedOn && !(trimmed(field) == nil && found != nil)
-    }
-
-    private static func trimmed(_ text: String) -> String? {
-        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return typed.isEmpty ? nil : typed
-    }
-
-    /// Why the engine did not add it, by its code.
-    static func addError(_ error: ClientError) -> AddAccountError {
-        guard case .engine(let code, _, _) = error else { return .notAdded }
-        switch code {
-        case "sign_in_needed": return .refused
-        case "server_failed": return .unreachable
-        default: return .notAdded
-        }
     }
 }
 

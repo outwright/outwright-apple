@@ -4,11 +4,42 @@
 import Foundation
 
 /// What the formatting bar asks of the editor, applied to the selection.
-enum EditorCommand: Sendable, Equatable {
-    case bold, italic, underline, bulletList, numberedList
+enum EditorCommand: Sendable, Hashable {
+    case bold, italic, underline, strikethrough, bulletList, numberedList, indent, outdent
+    /// Takes the selection's character formatting off (bold to colour); paragraphs keep theirs.
+    case clearFormatting
+    case style(TextStyle)
+    /// nil: Default, the font taken off.
+    case font(EditorFont?)
+    case size(TextSize)
+    /// nil: Automatic, the colour taken off.
+    case colour(TextColour?)
+    case align(EditorAlignment)
     /// Links the selection to the address, or takes the link off it with nil; with no selection the
     /// link goes in at the caret, showing `text` (the address when nil).
     case link(URL?, text: String? = nil)
+}
+
+extension EditorCommand {
+    /// The commands that take no value, by the name the editing script knows them by.
+    private static let plain: [EditorCommand: String] = [
+        .bold: "bold", .italic: "italic", .underline: "underline", .strikethrough: "strikethrough",
+        .bulletList: "bulletList", .numberedList: "numberedList", .indent: "indent", .outdent: "outdent",
+        .clearFormatting: "clearFormatting"
+    ]
+
+    /// The script's name and value for every command but a link (which the controller checks first).
+    var wire: (name: String, value: String)? {
+        if let name = Self.plain[self] { return (name, "") }
+        switch self {
+        case .style(let style): return ("style", style.block)
+        case .font(let font): return ("font", font?.stack ?? "")
+        case .size(let size): return ("size", size.step)
+        case .colour(let colour): return ("colour", colour?.hex ?? "")
+        case .align(let alignment): return ("align", alignment.wire)
+        default: return nil
+        }
+    }
 }
 
 /// What the selection is, so the formatting bar shows it.
@@ -20,6 +51,17 @@ struct EditorSelection: Equatable, Sendable {
     var link: URL?
     /// Text is selected, not just a caret: a link goes on it.
     var hasRange = false
+    var strikethrough = false
+    /// nil: the selection spans paragraphs of different styles, or a block that is none of them.
+    var style: TextStyle? = .normal
+    /// nil: Default.
+    var font: EditorFont?
+    var size: TextSize = .normal
+    /// nil: Automatic.
+    var colour: TextColour?
+    var alignment: EditorAlignment = .left
+    /// In an indent or a nested list: outdent applies.
+    var indented = false
 
     enum ListKind: Sendable, Equatable {
         case bullet, numbered
@@ -143,6 +185,15 @@ enum EditorMessage: Equatable {
         }
         selection.link = (fields["link"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
         selection.hasRange = fields["range"] as? Bool ?? false
+        selection.strikethrough = fields["strike"] as? Bool ?? false
+        if let block = fields["block"] {
+            selection.style = (block as? String).flatMap(TextStyle.init(block:))
+        }
+        selection.font = (fields["font"] as? String).flatMap(EditorFont.init(declared:))
+        selection.size = (fields["size"] as? String).map(TextSize.init(declared:)) ?? .normal
+        selection.colour = (fields["colour"] as? String).flatMap(TextColour.init(declared:))
+        selection.alignment = (fields["align"] as? String).map(EditorAlignment.init(declared:)) ?? .left
+        selection.indented = fields["indented"] as? Bool ?? false
         return selection
     }
 

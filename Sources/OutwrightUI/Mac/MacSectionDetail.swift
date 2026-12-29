@@ -24,37 +24,70 @@ struct MacSectionDetail: View {
     /// The width an event's details were dragged to.
     @AppStorage(SettingsKeys.macEventPaneWidth) private var eventPaneWidth: Double = MacPaneBounds.event.standard
 
+    /// The calendar was opened once: its days are kept from then on.
+    @State private var calendarOpened = false
+
     var body: some View {
-        if navigation.section == .calendar {
-            calendarDetail
-        } else {
-            // The list, the reading pane and the Today pane are cards side by side in the one
-            // column, under the toolbar as Outlook's are; the list's edge is dragged as the
-            // split view's divider was, a divider that would reach up through the toolbar.
-            HStack(spacing: 0) {
-                MacContentColumn(
-                    app: app, section: navigation.section, search: search, inbox: inbox, mail: mail,
-                    commands: commands, conversations: conversations, contacts: contacts)
-                    .macPane(width: $listWidth, bounds: .list, edge: .trailing)
-                MacReadingPane(
-                    app: app, section: navigation.section, search: search, inbox: inbox, mail: mail, contacts: contacts)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).macPane()
-                if todayShown {
-                    MacTodayCard(
-                        app: app, model: todayCalendar, shownCalendars: calendar.shownCalendars,
-                        isShown: $showsToday)
-                }
+        // Each section's panes are kept once built, hidden under the one in view: a switch shows
+        // them as they were, where tearing one down and building it again took seconds.
+        let inCalendar = navigation.section == .calendar
+        ZStack {
+            listPanes.keptHidden(inCalendar)
+            if calendarOpened || inCalendar {
+                calendarDetail.keptHidden(!inCalendar)
             }
-            .padding(MacPaneStyle.inset)
-            .navigationSplitViewColumnWidth(
-                min: MacPaneBounds.list.narrowest + 360,
-                ideal: MacPaneBounds.list.standard + 640 + MacPaneBounds.today.standard)
+        }
+        .onChange(of: navigation.section, initial: true) { _, now in
+            if now == .calendar { calendarOpened = true }
+            // A kept section shown again shows what it held: marked once the switch is drawn, the
+            // main queue's next turn coming after the frame is committed (perf builds only).
+            let mark: PerfMark? = switch now {
+            case .calendar: .calendar
+            case .contacts: .contacts
+            case .mail: nil
+            }
+            if let mark {
+                DispatchQueue.main.async { PerfMarks.shown(mark, content: UUID()) }
+            }
         }
     }
 
-    /// The Today pane is shown: in Mail, while it is chosen, and not over search's results.
+    /// Mail's and the contacts' panes: the list, what is chosen in it, and the Today pane.
+    private var listPanes: some View {
+        // The list, the reading pane and the Today pane are cards side by side in the one
+        // column, under the toolbar as Outlook's are; the list's edge is dragged as the
+        // split view's divider was, a divider that would reach up through the toolbar.
+        HStack(spacing: 0) {
+            MacContentColumn(
+                app: app, section: navigation.section, search: search, inbox: inbox, mail: mail,
+                commands: commands, conversations: conversations, contacts: contacts)
+                .macPane(width: $listWidth, bounds: .list, edge: .trailing)
+            MacReadingPane(
+                app: app, section: navigation.section, search: search, inbox: inbox, mail: mail, contacts: contacts)
+                .frame(maxWidth: .infinity, maxHeight: .infinity).macPane()
+            if todayShown {
+                // Kept, with no width, while the contacts show: coming back to Mail does not build
+                // its days again.
+                let inContacts = navigation.section == .contacts
+                MacTodayCard(
+                    app: app, model: todayCalendar, shownCalendars: calendar.shownCalendars,
+                    isShown: $showsToday)
+                    .frame(width: inContacts ? 0 : nil)
+                    .clipped()
+                    .keptHidden(inContacts)
+            }
+        }
+        .padding(MacPaneStyle.inset)
+        .navigationSplitViewColumnWidth(
+            min: MacPaneBounds.list.narrowest + 360,
+            ideal: MacPaneBounds.list.standard + 640 + MacPaneBounds.today.standard)
+    }
+
+    /// The Today pane is shown: in Mail, while it is chosen, and not over search's results. It stays,
+    /// hidden, while the calendar or the contacts are in view, so coming back to Mail does not build
+    /// its days again.
     private var todayShown: Bool {
-        showsToday && navigation.section == .mail && !search.showsResults
+        showsToday && !search.showsResults
     }
 
     /// The calendar (its search results while the field holds a search), and the details of the event
@@ -94,16 +127,32 @@ struct MacContentColumn: View {
     let conversations: MacConversations
     let contacts: ContactsModel
 
+    /// The contacts were opened once: their column is kept from then on.
+    @State private var contactsOpened = false
+
     var body: some View {
-        switch section {
-        case .mail where search.showsResults:
-            if let model = app.search {
+        // Only Mail's own list, never under search's results, the contacts or the calendar.
+        let mailShown = section == .mail && !search.showsResults
+        // The mail list is kept under the others, hidden: coming back to it shows the table as it
+        // was, where building it again (every row measured and laid out) took seconds.
+        ZStack {
+            MacMailColumn(
+                app: app, inbox: inbox, selection: mail, commands: commands, conversations: conversations,
+                isShown: mailShown)
+                .keptHidden(!mailShown)
+            if section == .mail, search.showsResults, let model = app.search {
                 SearchView(app: app, model: model, inMacColumn: true)
+                    // Next and Previous Message go through the messages found.
+                    .focusedSceneValue(
+                        \.macListKeys, MacListKeys { [app] key in app.showNeighbourResult(key, of: model) })
             }
-        case .mail, .calendar:
-            MacMailColumn(app: app, inbox: inbox, selection: mail, commands: commands, conversations: conversations)
-        case .contacts:
-            MacContactsColumn(app: app, model: contacts)
+            if contactsOpened || section == .contacts {
+                MacContactsColumn(app: app, model: contacts)
+                    .keptHidden(section != .contacts)
+            }
+        }
+        .onChange(of: section, initial: true) { _, now in
+            if now == .contacts { contactsOpened = true }
         }
     }
 }
@@ -131,7 +180,11 @@ struct MacReadingPane: View {
             } else {
                 MacEmptyDetail(text: "No message selected", icon: Icons.search)
             }
-        case .mail, .calendar:
+        case .calendar:
+            // The mail's panes are hidden under the calendar: no conversation kept open there, so
+            // none prints, follows or marks new mail read out of sight.
+            Color.clear
+        case .mail:
             if let id = mail.conversation {
                 MessageView(
                     app: app, model: ThreadModel(app: app, message: id, seed: inbox.row(id)),
@@ -162,6 +215,14 @@ struct MacReadingPane: View {
     private func conversationKey(_ id: String) -> AnyHashable {
         guard let row = mail.chosenRows.first(where: { $0.id == id }) else { return id }
         return [AnyHashable(row.account), AnyHashable(row.thread)]
+    }
+}
+/// A view kept in place while another shows: not drawn, not touched, not read out.
+extension View {
+    func keptHidden(_ hidden: Bool) -> some View {
+        // Disabled too: out of the key-view loop, its shortcuts and its commands, so a key pressed
+        // in the section shown never reaches a hidden one.
+        opacity(hidden ? 0 : 1).allowsHitTesting(!hidden).accessibilityHidden(hidden).disabled(hidden)
     }
 }
 #endif

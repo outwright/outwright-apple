@@ -13,6 +13,8 @@ public enum AccountSettingsError: Error, Sendable, Equatable {
     case unreachable
     /// The owner did not give Outwright access to the iPhone's Contacts.
     case contactsDenied
+    /// The account has changes not on its server yet, so it is not turned off.
+    case unsentWork
     /// The iPhone's Contacts refused a change.
     case phoneContacts
     /// Blanking an address would lose changes not on the server yet: the owner says yes first.
@@ -31,6 +33,7 @@ public enum AccountSettingsError: Error, Sendable, Equatable {
         switch code {
         case "sign_in_needed": self = .refused
         case "server_failed": self = .unreachable
+        case "unsent_work": self = .unsentWork
         default: self = .notSaved
         }
     }
@@ -108,12 +111,12 @@ extension SettingsModel {
     /// and how far the deletion of its mail has got. A removal cut off part way (the app suspended)
     /// is no failure: the engine lists the account as leaving and finishes it (`finishRemovals`).
     public func removeAccount(_ id: String) async throws(AccountSettingsError) {
-        guard let app, removal == nil else { throw .notSaved }
-        let address = app.engineAccounts.first { $0.id == id }?.address
+        guard let app, removal == nil, reset == nil else { throw .notSaved }
+        let address = app.heldAccounts.first { $0.id == id }?.address
         // Named from the start, so no removal cut off is finished beside it meanwhile.
         removal = AccountRemoval(account: id)
         if app.push.support != nil {
-            await onEngine { client throws(ClientError) in try await client.disablePush(account: id) }
+            await onEngine { client throws(ClientError) in try await client.disablePush(account: id, wait: false) }
         }
         if await remove(id, address: address) { return }
         // Cut off by the app's suspension: the engine cannot be asked now, and the removal goes on
@@ -152,8 +155,9 @@ extension SettingsModel {
             removal = nil
         }
         guard let app else { return false }
+        let asks = removalAsks
         let removed = await onEngineResult { client throws(ClientError) in
-            try await client.removeAccount(id) { tell.yield($0) }
+            try await client.removeAccount(id, progress: { tell.yield($0) }, ask: asks)
         }
         if case .failure = removed { return false }
         // The phone contacts made for it go too; what fails now goes when its contacts next change.
@@ -172,12 +176,57 @@ extension SettingsModel {
         return true
     }
 
+    /// Turns the account off on this device, or on again: off, it leaves every screen but Settings
+    /// at once, and its sync and push stop here; nothing is removed, and the other devices keep it.
+    public func setAccountOff(_ id: String, off: Bool) async throws(AccountSettingsError) {
+        guard let app, app.heldAccounts.contains(where: { $0.id == id }) else { throw .notSaved }
+        // Changes not on the server yet would wait unseen: it stays on until they are sent.
+        if off, let work = await unsentWork(of: id), !work.isEmpty { throw .unsentWork }
+        guard let index = app.heldAccounts.firstIndex(where: { $0.id == id }) else { throw .notSaved }
+        // Shown at once; the engine's answer, or its refusal, follows.
+        app.heldAccounts[index].off = off
+        app.leaveAccountsNotShown()
+        let done = await onEngineResult { client throws(ClientError) in try await client.setAccountOff(id, off: off) }
+        if case .failure = done, let index = app.heldAccounts.firstIndex(where: { $0.id == id }) {
+            app.heldAccounts[index].off = !off
+        }
+        await app.reloadEngineAccounts()
+        app.accountShownChanged()
+        await app.followPhoneExport(account: id, off: off)
+        if case .failure(let error) = done { throw AccountSettingsError(error) }
+    }
+
+    /// Has the engine drop what it keeps of the account's mail, calendars and contacts and
+    /// download all of it again from the server; the account, its password, its push and its
+    /// settings stay. While it runs, `reset` names it and how far the deletion of its mail has
+    /// got, and no other reset or removal starts.
+    public func resetAccount(_ id: String) async throws(AccountSettingsError) {
+        guard let app, removal == nil, reset == nil else { throw .notSaved }
+        reset = AccountRemoval(account: id)
+        let (steps, tell) = AsyncStream.makeStream(of: RemoveProgress.self, bufferingPolicy: .bufferingNewest(1))
+        let shown = Task { for await step in steps { reset?.progress = step } }
+        defer {
+            tell.finish()
+            shown.cancel()
+            reset = nil
+        }
+        let done = await onEngineResult { client throws(ClientError) in
+            try await client.resetAccount(id) { tell.yield($0) }
+        }
+        // Read again whether it finished or not: one stopped partway dropped some of the mail.
+        await app.reloadEngineAccounts()
+        await app.reloadEngineFolders()
+        await app.reloadAccountDetails(only: id)
+        app.syncedAnew(id)
+        if case .failure = done { throw .notSaved }
+    }
+
     /// What would be lost by removing the account now: the engine's changes waiting for the server
     /// (`mail.pending`, `contacts.pending`, `calendar.pending`); nil when any of them could not be
     /// read, which is never taken as nothing to lose. An account the engine no longer has has none.
     public func unsentWork(of id: String) async -> UnsentWork? {
         guard let app else { return nil }
-        guard app.engineAccounts.contains(where: { $0.id == id }) else { return UnsentWork(changes: 0, messages: 0) }
+        guard app.heldAccounts.contains(where: { $0.id == id }) else { return UnsentWork(changes: 0, messages: 0) }
         let counted = await onEngineResult { client throws(ClientError) in
             let pending = try await client.pending(account: id)
             let events = try await client.pendingEventChanges(account: id)
@@ -196,6 +245,13 @@ extension SettingsModel {
             try await client.changePassword(id, password: password)
         }
         if case .failure(let error) = changed { throw AccountSettingsError(error) }
+    }
+
+    /// An account that signs in on its own server's page signs in with `password` instead, once
+    /// every server it uses takes it (`accounts.set`); refused, it stays as it was.
+    public func signInWithPassword(_ password: String, for id: String) async throws(AccountSettingsError) {
+        try await changePassword(password, for: id)
+        await app?.refresh()
     }
 
     /// What the owner changed of the account's name, sender name and initials (`accounts.set`).
@@ -324,7 +380,7 @@ extension SettingsModel {
     /// nothing else. The copy is brought in step at once.
     public func setSavesContactsToPhone(_ isOn: Bool, for account: String) async throws(AccountSettingsError) {
         guard let app, let phoneExport = app.phoneExport,
-            let address = app.engineAccounts.first(where: { $0.id == account })?.address
+            let address = app.heldAccounts.first(where: { $0.id == account })?.address
         else { return }
         if isOn {
             guard await phoneExport.requestAccess() else { throw .contactsDenied }
@@ -338,44 +394,5 @@ extension SettingsModel {
             if isOn { phoneExport.setSaves(false, address) }
             throw .contactsDenied
         }
-    }
-}
-
-/// What the account's Sync calendar or Sync contacts switch did.
-enum DAVSwitchOutcome: Equatable {
-    case done
-    /// Off with changes not on the server yet: nothing changed, the owner is asked first.
-    case asks(unsent: Int)
-    case notSaved
-}
-
-extension SettingsModel {
-    /// The account's calendar or contacts switch moved: off with unsent changes asks first, unless
-    /// the owner already said yes; else it is turned, and that side synced at once when on.
-    func switchDAV(_ kind: DAVKind, on isOn: Bool, for id: String, confirmed: Bool = false) async -> DAVSwitchOutcome {
-        if !isOn, !confirmed {
-            // Changes that cannot be counted may be lost: nothing is turned off until they can be.
-            guard let count = await unsentChanges(kind, of: id) else { return .notSaved }
-            if count > 0 { return .asks(unsent: count) }
-        }
-        do throws(AccountSettingsError) {
-            try await setDAVOn(kind, isOn, for: id)
-        } catch {
-            return .notSaved
-        }
-        if isOn { await refreshDAV(kind, of: id) }
-        return .done
-    }
-
-    /// The owner's yes (used from the next sync, which follows at once) or no to the address found
-    /// outside the domain; false when it could not be kept.
-    func answerFoundDAVAddress(_ kind: DAVKind, yes: Bool, for id: String) async -> Bool {
-        do throws(AccountSettingsError) {
-            try await answerDAVAddress(kind, yes: yes, for: id)
-        } catch {
-            return false
-        }
-        if yes { await refreshDAV(kind, of: id) }
-        return true
     }
 }

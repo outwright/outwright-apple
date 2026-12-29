@@ -139,7 +139,8 @@ public struct SetupWording: Sendable, Hashable, Decodable {
 
 /// What a setup question asks: the list of what comes, the sending side's send, or a difference.
 public enum SetupQuestionKind: Sendable, Hashable {
-    case list, send, accountSecret, signature, servers
+    /// `code` is the confirmation code the other device shows, in a direct move.
+    case list, send, code, accountSecret, signature, servers
     /// A difference of a newer engine, by its name.
     case other(String)
 
@@ -147,6 +148,7 @@ public enum SetupQuestionKind: Sendable, Hashable {
         switch name {
         case "list": self = .list
         case "send": self = .send
+        case "code": self = .code
         case "accountSecret": self = .accountSecret
         case "signature": self = .signature
         case "servers": self = .servers
@@ -184,6 +186,8 @@ public struct SetupQuestion: Sendable, Hashable, Decodable {
     /// For the list, the titles of the parts left out: not read by this build, or unreadable.
     public var notInThisBuild: [String]
     public var unreadable: [String]
+    /// For the list from another device, the accounts (lower-cased) the owner may not leave off.
+    public var fixed: [String]
     public var title: SetupWording
     public var text: SetupWording
     /// The answer that takes the other side's, or brings the list here.
@@ -195,7 +199,7 @@ public struct SetupQuestion: Sendable, Hashable, Decodable {
         kind: SetupQuestionKind, source: SetupSource = .file, part: String = "", differenceID: String = "",
         account: String = "", device: String = "", created: Date? = nil, here: String = "", there: String = "",
         items: [SetupItem] = [], leftOff: [String] = [], notInThisBuild: [String] = [], unreadable: [String] = [],
-        title: SetupWording = .none, text: SetupWording = .none,
+        fixed: [String] = [], title: SetupWording = .none, text: SetupWording = .none,
         use: SetupWording = .none, keep: SetupWording = .none
     ) {
         self.kind = kind
@@ -211,6 +215,7 @@ public struct SetupQuestion: Sendable, Hashable, Decodable {
         self.leftOff = leftOff
         self.notInThisBuild = notInThisBuild
         self.unreadable = unreadable
+        self.fixed = fixed
         self.title = title
         self.text = text
         self.use = use
@@ -219,7 +224,7 @@ public struct SetupQuestion: Sendable, Hashable, Decodable {
 
     enum CodingKeys: String, CodingKey {
         case kind, source, part, differenceID = "id", account, device, created, here, there, items, leftOff,
-            notInThisBuild, unreadable, title, text, use, keep
+            notInThisBuild, unreadable, fixed, title, text, use, keep
     }
 
     public init(from decoder: any Decoder) throws {
@@ -241,6 +246,7 @@ public struct SetupQuestion: Sendable, Hashable, Decodable {
         leftOff = try question.decodeIfPresent([String].self, forKey: .leftOff) ?? []
         notInThisBuild = try question.decodeIfPresent([String].self, forKey: .notInThisBuild) ?? []
         unreadable = try question.decodeIfPresent([String].self, forKey: .unreadable) ?? []
+        fixed = (try question.decodeIfPresent([String].self, forKey: .fixed) ?? []).map { $0.lowercased() }
         title = try wording(.title)
         self.text = try wording(.text)
         use = try wording(.use)
@@ -254,6 +260,8 @@ public enum SetupAnswer: Sendable, Equatable {
     case use(leavingOff: [String])
     /// Keep this device's (a difference).
     case keep
+    /// The confirmation code the owner typed (the code question).
+    case code(String)
     /// Stop: nothing is brought here or sent.
     case cancel
 
@@ -263,6 +271,7 @@ public enum SetupAnswer: Sendable, Equatable {
         switch self {
         case .use(let leavingOff): EngineAnswer(text: "use", leaveOff: leavingOff)
         case .keep: EngineAnswer(text: "keep")
+        case .code(let typed): EngineAnswer(text: typed)
         case .cancel: EngineAnswer(text: "cancel")
         }
     }
@@ -281,13 +290,18 @@ public enum SetupStep: Sendable, Equatable {
     case connected
     /// This side's setup went; the other device brings it in now.
     case sent
+    /// The confirmation code this side shows, for the owner to type on the other device.
+    case confirm(code: String)
+    /// The other device asks for its sign-in to an account to be approved on this page (https), with
+    /// the code to type there when the page does not carry it.
+    case approve(page: URL, userCode: String, account: String)
+    /// This side waits for its sign-in to be approved on the other device.
+    case approving
 }
 
-/// A setup file made (`setup.export`): its bytes, the passphrase made for it ("" when one was
-/// given) and what it holds.
+/// A setup file made (`setup.export`): its bytes and what it holds.
 public struct SetupExport: Sendable, Equatable {
     public var file: Data
-    public var passphrase: String
     public var items: [SetupItem]
 }
 
@@ -301,8 +315,11 @@ public struct SetupPairing: Sendable, Equatable, Decodable {
     public var restored: Bool
     /// On the receiving side, what was brought here.
     public var report: SetupReport?
+    /// On the receiving side, how the account the kept setup is read on got its sign-in: "none",
+    /// "copied", "deviceGrant" or "deviceGrantFallback"; "" from an engine that does not say.
+    public var signIn: String
 
-    enum CodingKeys: String, CodingKey { case sent, device, restored, report }
+    enum CodingKeys: String, CodingKey { case sent, device, restored, report, signIn }
 
     public init(from decoder: any Decoder) throws {
         let pairing = try decoder.container(keyedBy: CodingKeys.self)
@@ -310,12 +327,13 @@ public struct SetupPairing: Sendable, Equatable, Decodable {
         device = try pairing.decodeIfPresent(String.self, forKey: .device) ?? ""
         restored = try pairing.decodeIfPresent(Bool.self, forKey: .restored) ?? false
         report = try pairing.decodeIfPresent(SetupReport.self, forKey: .report)
+        signIn = try pairing.decodeIfPresent(String.self, forKey: .signIn) ?? ""
     }
 }
 
 /// Why a setup failed, as the engine names it (protocol.md, Setup: a setup that fails).
 public enum SetupFailure: String, Sendable, Hashable {
-    case notAPassphrase, weakPassphrase, notACode, newerCode, notThisWay, wrongPassphrase
+    case notAPassphrase, weakPassphrase, notACode, newerCode, olderCode, wrongCode, notThisWay, wrongPassphrase
     case tooLarge, unsupported, malformed
     case noNeighbours, handshakeFailed, spent, timedOut, stopped, connectionLost
 }

@@ -75,7 +75,7 @@ extension AppModel {
 
     /// Reads every account's folders from the engine again.
     public func reloadEngineFolders() async {
-        guard let folders = await onEngine({ client throws(ClientError) in try await client.folders() }) else { return }
+        guard let folders = await readFolders() else { return }
         engineFolders = folders
         await reloadFolderChanges()
         // An upgrade's favourite folders, once their account's folders are here.
@@ -88,6 +88,7 @@ extension AppModel {
         switch event.type {
         case "mail":
             guard let change = event.payload?.decode(MailBroadcast.self) else { return }
+            if let unread = change.unread { reloads.toldUnread(max(0, unread), folder: change.folder) }
             if let unread = change.unread, let index = engineFolders.firstIndex(where: { $0.id == change.folder }) {
                 engineFolders[index].unread = max(0, unread)
             }
@@ -109,15 +110,27 @@ extension AppModel {
         }
     }
 
+    /// An account was turned off here or on again: every list, the calendar, the cards and the
+    /// contacts read again what they show, which now leaves it out or holds it again.
+    func accountShownChanged() {
+        mailListeners.removeAll { $0.listener == nil }
+        for entry in mailListeners { entry.listener?.broadcastsLost() }
+        calendarChanges &+= 1
+        cardsChanged(.all)
+        contactsChanged([])
+    }
+
     /// Broadcasts were lost: every list reads again what it shows, the calendar and the cards too,
     /// and what needs the owner's attention is looked at again.
     func broadcastsLost() {
         mailListeners.removeAll { $0.listener == nil }
         for entry in mailListeners { entry.listener?.broadcastsLost() }
         calendarChanges &+= 1
+        blockedSendersChanges &+= 1
         cardsChanged(.all)
         Task { await reloadEngineAccounts() }
         lookAgainAtAttention()
+        push.pushBroadcastsLost()
     }
 
     /// Hands the undo window's changes to the engine, as suspended as it may be about to be: the
@@ -153,7 +166,7 @@ extension AppModel {
     func onEngineResult<Answer: Sendable>(
         _ body: @Sendable (EngineClient) async throws(ClientError) -> Answer
     ) async -> Result<Answer, ClientError> {
-        guard engineStatus == .ready, !engineSuspended else { return .failure(.closed) }
+        guard await engineThere() else { return .failure(Self.cancelledCall) }
         let client = client
         do throws(ClientError) {
             return .success(try await body(client))
@@ -163,13 +176,9 @@ extension AppModel {
         }
     }
 
-    /// Whether a call's failure is only the engine not answering yet: still starting (a launch), or
-    /// suspended (the app in the background). No failure to show, as the screens ask again once it
-    /// answers (`engineAnsweredAgain`).
-    func engineAnswersLater(_ error: ClientError) -> Bool {
-        guard error == .closed else { return false }
-        return engineStatus == .starting || (engineSuspended && engineStatus == .ready)
-    }
+    /// What a call ends with when its task is cancelled before the engine answers, as the engine's own
+    /// cancel.
+    static let cancelledCall = ClientError.engine(code: "cancelled", message: "", payload: nil)
 
     /// A folder change's refusal in the owner's words; never the engine's text.
     static func folderProblem(_ error: ClientError) -> String {

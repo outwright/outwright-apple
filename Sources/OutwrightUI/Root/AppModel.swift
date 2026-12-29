@@ -18,8 +18,17 @@ public final class AppModel {
     /// The daemon this app starts on demand, where it is one (the Mac).
     public var daemon: DaemonLifecycle? { host as? DaemonLifecycle }
     /// Whether the engine answers: a screen shows `gone` as its error state, never a spinner.
-    public internal(set) var engineStatus = EngineStatus.starting { didSet { keepCalendarReads() } }
-    /// The accounts as the engine has them, in the owner's order.
+    public internal(set) var engineStatus = EngineStatus.starting { didSet { engineStatusChanged() } }
+    /// The calls waiting for the engine to answer (`engineThere`), by an id of their own.
+    @ObservationIgnored var engineWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    /// The accounts as the engine has them, in the owner's order, those turned off here too: Settings'.
+    public internal(set) var heldAccounts: [EngineAccount] = [] {
+        didSet {
+            let shown = heldAccounts.filter { !$0.off }
+            if shown != engineAccounts { engineAccounts = shown }
+        }
+    }
+    /// Those of `heldAccounts` that are on: every other screen's, kept as it changes.
     public internal(set) var engineAccounts: [EngineAccount] = [] { didSet { keepCalendarReads() } }
     /// The engine has answered which accounts there are at least once: none before is not taken for no account.
     public internal(set) var engineAccountsRead = false
@@ -40,6 +49,9 @@ public final class AppModel {
     /// Counts the engine's `calendar` broadcasts: what shows the calendar's events (the meeting card)
     /// reads them again when it moves.
     public internal(set) var calendarChanges = 0 { didSet { keepCalendarReads() } }
+    /// Counts the engine's `blocked` broadcasts (and lost broadcasts): the list of blocked senders
+    /// reads them again when it moves.
+    public internal(set) var blockedSendersChanges = 0
     /// Counts the engine's starts and resumes: a screen reads again what it asked in vain.
     public internal(set) var engineAnswers = 0 { didSet { keepCalendarReads() } }
     /// What the calendar's screens read on, set only when it is another (`keepCalendarReads`).
@@ -69,6 +81,8 @@ public final class AppModel {
     @ObservationIgnored var engineKnowsZone = false { didSet { keepCalendarReads() } }
     /// How often the engine was suspended, and whether a suspension cut `engineAnswered` short.
     @ObservationIgnored var engineSuspensions = 0
+    /// How many engines that closed themselves were started again since the app was in the background.
+    @ObservationIgnored var engineRestarts = 0
     /// The last suspension still held a file: work outliving its grace keeps a store connection
     /// until it ends, so the background task is kept for it.
     @ObservationIgnored public internal(set) var engineHeldFiles = false
@@ -76,6 +90,8 @@ public final class AppModel {
     @ObservationIgnored var metered = MeteredWord()
     /// Reads the engine's broadcasts while its connection lasts.
     @ObservationIgnored var engineWatch: Task<Void, Never>?
+    /// The reads of the folders and accounts under way, and what broadcasts told meanwhile.
+    @ObservationIgnored var reloads = EngineReloads()
     /// The last move or delete, waiting out its undo window.
     public let pendingMail: PendingMail
     /// The accounts whose sync has ended at least once since the engine started; see `isFirstSync`.
@@ -103,6 +119,12 @@ public final class AppModel {
     public internal(set) var composeWindows: [ComposeRequest] = []
     /// The messages open in windows of their own (the Mac), in the order they opened.
     public internal(set) var messageWindows: [MessageRequest] = []
+    /// The rows of the main window's mail list, in order (the Mac), read on a key press: a message's
+    /// own window goes through them with Next and Previous Message. Nil with no list.
+    @ObservationIgnored public internal(set) var mailListed: (@MainActor () -> [String])?
+    /// Search (⌘F) asked for from a window without a search field (a message's own): the main
+    /// window comes to the front and takes it, also when it opens for it.
+    public internal(set) var searchWaits = false
     /// The windows handed out to open (`windowsToOpen`).
     @ObservationIgnored var openedWindows: Set<UUID> = []
     /// A compose sheet went away without ✕ or send and its draft could not be kept: a banner over
@@ -118,6 +140,8 @@ public final class AppModel {
     /// A message just sent, while the toast says it is being sent. A refusal shows as the account's
     /// attention (`SyncProblem.notSent`, leading to Drafts), from this sync or any later one.
     public internal(set) var sending: SendingMail?
+    /// Waits out a held send's hold; a test gives its own, which it ends by hand.
+    @ObservationIgnored var sendHoldWait: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The person card to show: from the Contacts tab, or a sender or address in a message.
     public var personToShow: PersonRequest?
     /// Something to open once the sheet in front of it has gone (a second sheet can't be presented
@@ -171,20 +195,36 @@ public final class AppModel {
     var quickEvent: QuickEventRequest?
     /// Add account is open (Settings pushes its own page instead).
     public var isAddingAccount = false {
-        didSet { if isAddingAccount, !oldValue { addingFirstAccount = engineAccounts.isEmpty } }
+        didSet {
+            guard isAddingAccount, !oldValue else { return }
+            addingFirstAccount = heldAccounts.isEmpty
+            usage.setupBegan()
+        }
     }
     /// Add account opened with no account yet: a screen that cannot be left until one is added.
     public private(set) var addingFirstAccount = false
     public var isShowingSettings = false
     /// Counts the asks for the Mac's Settings window, which stands in for the Settings sheet there.
     public internal(set) var settingsWindowRequests = 0
+    /// Counts the asks for the phone's Settings sheet: one already open goes where it is asked to.
+    public internal(set) var settingsSheetRequests = 0
     /// Counts the asks for the Mac's main window to open or come to the front, for a sheet on it.
     public internal(set) var mainWindowRequests = 0
     /// Where settings opens over the list when settings opens; nil opens the list.
     public internal(set) var settingsPlace: SettingsPlace?
     public var isShowingHelp = false
+    /// The modules' restore at the first run (`Modules.firstRunRestore`): under way, or done and
+    /// shown until the owner closes it; nil otherwise.
+    public var firstRunRestore: FirstRunRestorePhase?
+    /// Its screen is up: the restore has taken longer than a moment (one with nothing to bring ends
+    /// before it shows), or it is done.
+    public internal(set) var firstRunRestoreShown = false
+    /// That restore, tried once per launch.
+    @ObservationIgnored var firstRunRestoreTask: Task<Void, Never>?
     /// Setting accounts up: the setup file, the direct move, signing in with a provider.
     public let setup = AccountSetupModel()
+    /// App lock on the phone and tablet: one for the app, shared by every window.
+    public let lock = AppLock()
     /// The search button in the header opens search.
     public var isSearching = false { didSet { searchChanged() } }
     /// The open search, kept while the window moves it between the cover and the columns.
@@ -202,8 +242,9 @@ public final class AppModel {
     /// What the last look found wrong with the accounts (sync problems, then the modules' items);
     /// `attention` adds what the accounts themselves say.
     var reportedAttention: [AttentionItem] = []
-    /// Sign in again from a banner failed: what to tell the owner.
-    public var signInFailure: String?
+    /// A sign-in started over a root (from a banner, or a switch to the server's sign-in) failed:
+    /// what to tell the owner.
+    public var signInFailure: SignInFailure?
     /// The accounts whose sign-in a banner started and that is still under way.
     var signingIn: Set<String> = []
     /// The look for attention under way, and whether another is wanted after it.
@@ -222,6 +263,10 @@ public final class AppModel {
     @ObservationIgnored var hasAppeared = false
     /// The last change of scene phase, which the next one waits for.
     @ObservationIgnored var phaseChange: Task<Void, Never>?
+    /// The last return to the front: a return waits for no trip to the background, only for this.
+    @ObservationIgnored var frontChange: Task<Void, Never>?
+    /// Counts the returns to the front: a trip to the background queued before one is dropped.
+    @ObservationIgnored var phaseGeneration = 0
     /// What a launch in the background leaves for the next return to the front (the badge, push's work).
     @ObservationIgnored var launchFollowUps: (@MainActor () async -> Void)?
     /// The time a trip to the background's grace is counted in (a test gives a clock it moves).
@@ -262,16 +307,26 @@ public final class AppModel {
     /// With the app on screen and the engine's answer of no account, Add account opens, unless a
     /// setup file is to open.
     func showFirstRunIfNoAccount() {
-        guard hasAppeared, engineAccountsRead, engineAccounts.isEmpty, !handover.pending, !handover.outstanding,
+        guard hasAppeared, engineAccountsRead, heldAccounts.isEmpty, !handover.pending, !handover.outstanding,
             handover.screen == nil
         else {
             return
         }
-        guard setup.setupFileToOpen == nil, setup.pendingSetupFile == nil else { return }
+        guard setup.setupFileToOpen == nil, setup.pendingSetupFile == nil, firstRunRestore == nil else { return }
+        // The modules bring the setup back first when they can; Add account opens only when they don't.
+        if let restore = modules.firstRunRestore, firstRunRestoreTask == nil {
+            firstRunRestore = .restoring
+            firstRunRestoreTask = Task { await restoreAtFirstRun(restore) }
+            Task {
+                try? await Task.sleep(for: Self.firstRunRestoreShows)
+                if firstRunRestore == .restoring { firstRunRestoreShown = true }
+            }
+            return
+        }
         isAddingAccount = true
     }
 
-    /// The engine has said there is no account (not merely not answered yet).
+    /// The engine has said there is no account that is on (not merely not answered yet).
     public var hasNoAccount: Bool {
         engineAccountsRead && engineAccounts.isEmpty
     }

@@ -163,6 +163,7 @@ struct ThreadItemView: View {
                     .foregroundStyle(Theme.secondaryText)
                     .frame(width: moreWidth, height: moreHeight)
             }
+            .menuIndicator(.hidden)
             .accessibilityLabel(Text(ui: "More"))
             .accessibilityIdentifier("message.more")
         }
@@ -188,7 +189,7 @@ struct ThreadItemView: View {
     /// Nothing at all while there is nothing to show, as before the body is asked for.
     @ViewBuilder private func content(bars showsBars: Bool) -> some View {
         let waiting = item.isLoading && item.content == nil
-        if waiting || item.content != nil || item.failed {
+        if waiting || item.content != nil || item.failed || item.bodyFailed {
             VStack(alignment: .leading, spacing: 12) { loaded(bars: showsBars, waiting: waiting) }
                 .overlay(alignment: .top) { WaitIndicator(waiting).padding(.top, Self.waitingPlace / 2) }
         }
@@ -206,6 +207,12 @@ struct ThreadItemView: View {
                 PhishingBanner { model.notPhishing(item.id) }
                     .padding(.horizontal, 16)
             }
+            if let offer = content.unsubscribe, !model.shutsContent {
+                UnsubscribeBanner(offer: offer, state: model.unsubscribing[item.id]) {
+                    if let page = model.unsubscribe(item.id) { onLink(page) }
+                }
+                .padding(.horizontal, 16)
+            }
             if item.row.invitation {
                 InvitationCard(app: app, message: item.id, hidesCalendarPart: $cardShown)
                     .padding(.horizontal, 16)
@@ -219,7 +226,7 @@ struct ThreadItemView: View {
                     account: app.engineAccounts.first { $0.id == item.row.account }
                 ).padding(.horizontal, 16)
             }
-        } else if item.failed {
+        } else if item.failed || item.bodyFailed {
             Text(ui: "This message couldn't be loaded. Pull down in the list to try again.")
                 .foregroundStyle(Theme.secondaryText)
                 .padding(.horizontal, 16)

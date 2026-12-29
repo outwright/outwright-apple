@@ -46,7 +46,7 @@ final class EventDetailsModel {
     /// The web links in the place and the notes, found once per load.
     private(set) var links: [URL] = []
     /// The link that joins the meeting (`EventLinks.meeting`), one of `links`.
-    var meeting: URL? { EventLinks.meeting(in: links) }
+    var meeting: URL? { EventLinks.meeting(join: event?.join, in: links) }
     /// The links but the meeting's, behind More links.
     var otherLinks: [URL] { links.filter { $0 != meeting } }
     /// The engine could not be read: the sheet may be out of date, and says so.
@@ -54,7 +54,7 @@ final class EventDetailsModel {
     /// The first read has ended.
     private(set) var loaded = false
 
-    @ObservationIgnored private let app: AppModel
+    @ObservationIgnored let app: AppModel
     @ObservationIgnored let request: EventRequest
     @ObservationIgnored let phone: Calendar
     /// Where the owner's calendar colours are kept (`CalendarColors`).
@@ -193,7 +193,7 @@ final class EventDetailsModel {
         try await invitationChange { client throws(ClientError) in try await client.retryReply(id) }
     }
 
-    private func invitationChange(
+    func invitationChange(
         _ change: @Sendable (EngineClient) async throws(ClientError) -> Void
     ) async throws(InvitationError) {
         if case .failure(let error) = await app.onEngineResult(change) { throw InvitationError(error) }

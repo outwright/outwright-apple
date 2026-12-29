@@ -11,7 +11,9 @@ final class PageReveal {
     static let patience = Duration.seconds(3)
 
     /// The page shown; any other is hidden.
-    private var shown: AnyHashable?
+    private var shown: AnyHashable? {
+        didSet { if let shown { PerfMarks.shown(.message, content: shown) } }
+    }
     /// The pages that have been whole once: their height is known, so while hidden they keep it,
     /// and only a page never whole stands as a placeholder with a spinner.
     private var measured: Set<AnyHashable> = []

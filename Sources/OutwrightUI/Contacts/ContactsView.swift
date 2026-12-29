@@ -59,6 +59,8 @@ struct ContactsView: View {
                 .onChange(of: model.path) { _, now in if !now.isEmpty { model.isListInView = false } }
             }
         }
+        // Shown again with the contacts it holds: content on screen, though no read changed it.
+        .onAppear { if !model.sections.isEmpty { PerfMarks.shown(.contacts, content: UUID()) } }
         .task { await model.observe() }
         // The engine back after it was gone: the list is read again.
         .onChange(of: app.engineStatus) { _, status in if status == .ready { model.reload() } }

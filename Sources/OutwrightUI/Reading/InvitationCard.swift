@@ -12,8 +12,11 @@ struct InvitationCard: View {
     let app: AppModel
     /// Set while the card is shown, so the message does not list the calendar part as well.
     @Binding var hidesCalendarPart: Bool
-    @State private var model: InvitationCardModel
+    @State var model: InvitationCardModel
     @State private var failure: InvitationError?
+    @State var proposing: ProposeTimeModel?
+    @State var forwarding = false
+    @State var seriesAction: SeriesAction?
 
     init(app: AppModel, message: String, hidesCalendarPart: Binding<Bool>) {
         self.app = app
@@ -24,9 +27,9 @@ struct InvitationCard: View {
     var body: some View {
         // A stack, not a Group: an empty Group has no view to carry the read below, so the card
         // would never be read and never show.
-        VStack(spacing: 0) {
+        proposalSheets(VStack(spacing: 0) {
             if model.isShown { card }
-        }
+        })
         .onChange(of: model.isShown) { _, shown in hidesCalendarPart = shown }
         // Read when it shows, and again whenever the engine says the calendar changed.
         .task(id: app.calendarChanges) {
@@ -49,6 +52,7 @@ struct InvitationCard: View {
                     color: { Color(calendar: model.color(of: $0)) })
             }
             actions
+            proposalPart
             problems
         }
         .padding(14)
@@ -63,13 +67,22 @@ struct InvitationCard: View {
     }
 
     @ViewBuilder private var headline: some View {
-        HStack(spacing: 8) {
-            Image(systemName: Self.headlineIcon(model.headline))
-                .foregroundStyle(Self.headlineColor(model.headline))
-                .accessibilityHidden(true)
-            headlineText
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Self.headlineColor(model.headline))
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Image(systemName: Self.headlineIcon(model.headline))
+                    .foregroundStyle(Self.headlineColor(model.headline))
+                    .accessibilityHidden(true)
+                headlineText
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Self.headlineColor(model.headline))
+            }
+            if !model.forwardedBy.isEmpty {
+                Text(ui: "Forwarded by \(model.forwardedBy)")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("invitation.forwardedBy")
+            }
         }
     }
 
@@ -93,6 +106,10 @@ struct InvitationCard: View {
             }
         case .outdated:
             return Text(ui: "This invitation is out of date. The calendar has a newer version.")
+        case let .proposed(name):
+            return Text(ui: "\(name) proposed a new time")
+        case let .proposalDeclined(name):
+            return Text(ui: "\(name) declined the time you proposed.")
         }
     }
 
@@ -113,6 +130,9 @@ struct InvitationCard: View {
             }
             if !model.place.isEmpty {
                 line(Icons.place) { Text(verbatim: model.place).lineLimit(2) }
+            }
+            if let join = model.joinLink {
+                JoinButton(url: join)
             }
             if !model.organizer.isEmpty {
                 line(Icons.organizer) { Text(verbatim: model.organizer).lineLimit(1) }
@@ -166,7 +186,7 @@ struct InvitationCard: View {
         }
     }
 
-    private func attempt(_ change: @escaping () async throws(InvitationError) -> Void) {
+    func attempt(_ change: @escaping () async throws(InvitationError) -> Void) {
         Task {
             do throws(InvitationError) {
                 try await change()
@@ -179,7 +199,7 @@ struct InvitationCard: View {
 
     /// For a message about one occurrence of a series, that occurrence: the answer asks whether it
     /// is for it or the whole series.
-    private var occurrenceScope: EventScope? {
+    var occurrenceScope: EventScope? {
         guard model.forOccurrence, let token = model.event?.occurrence else { return nil }
         return .occurrence(token)
     }
@@ -207,6 +227,8 @@ struct InvitationCard: View {
         case .cancelled: Icons.eventCancelled
         case let .replied(_, response): Icons.response(response)
         case .outdated: Icons.recent
+        case .proposed: Icons.time
+        case .proposalDeclined: Icons.close
         }
     }
 
@@ -214,7 +236,8 @@ struct InvitationCard: View {
         switch headline {
         case .cancelled: Theme.delete
         case let .replied(_, response): EventDetailsView.color(response)
-        case .invited, .updated, .outdated: Theme.secondaryText
+        case .proposalDeclined: Theme.delete
+        case .invited, .updated, .outdated, .proposed: Theme.secondaryText
         }
     }
 }

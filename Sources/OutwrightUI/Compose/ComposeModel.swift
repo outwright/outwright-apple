@@ -66,7 +66,9 @@ public final class ComposeModel {
     /// address.
     public var from: String {
         didSet {
-            guard from != oldValue, !isChoosing else { return }
+            guard from != oldValue else { return }
+            readPeople()
+            guard !isChoosing else { return }
             let old = ComposeSender(account: oldValue, address: fromAddress)
             isChoosing = true
             fromAddress = ""
@@ -101,6 +103,9 @@ public final class ComposeModel {
     public internal(set) var hasContent = false
     /// The formatting where the editor's selection is, for the formatting bar.
     var selection = EditorSelection()
+    /// The bar's link is asked for (by its button, or the Mac's Format menu): the toolbar's alert shows
+    /// while it is set.
+    var linkAsked = false
     /// The owner is writing in the body (the editor has the focus).
     var isWriting = false
     public var attachments: [MailAttachmentData] = []
@@ -114,6 +119,10 @@ public final class ComposeModel {
     public internal(set) var isFinished = false
     /// The engine took the message to send.
     public internal(set) var isSent = false
+    /// Seconds a send waits in the engine before it goes, for Undo (Settings › Undo send); 0 for none.
+    public var sendHold = 0
+    /// The send the engine holds for Undo, once Send was taken with a hold; nil otherwise.
+    public internal(set) var held: HeldSend?
     /// The message is being kept on close (✕'s Save draft, or the sheet gone): the sheet shows it.
     public internal(set) var isClosing = false
     /// The keeps for the Mac's Quit under way, which it waits for (and may stay over).
@@ -300,6 +309,17 @@ public final class ComposeModel {
     var senderEmail: String? { fromAddress.isEmpty ? account?.email : fromAddress }
 
     // MARK: - Closing and sending
+
+    /// File › Save: kept now, as `keep`, and its failure handed back; nothing while a send is under way.
+    func keepNow() async -> ComposeError? {
+        guard !isSending else { return nil }
+        do throws(ComposeError) {
+            try await keep()
+            return nil
+        } catch {
+            return error
+        }
+    }
 
     /// Keeps the message in Drafts and queues it for the server, and stays open (the app is going to
     /// the background). Closing it later saves it again only when it changed meanwhile.

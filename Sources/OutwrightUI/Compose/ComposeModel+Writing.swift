@@ -49,7 +49,7 @@ extension ComposeModel {
         let message = WriteRequest(
             kind: draftID == nil ? startKind : .draft, id: draftID ?? startID, account: from, from: senderEmail,
             to: to, cc: cc, bcc: bcc, subject: subject, text: body.text, html: body.html, files: outgoingFiles,
-            send: send, protect: protect)
+            send: send, protect: protect, hold: send && sendHold > 0 ? sendHold : nil)
         let client = client
         let (written, unconfirmed) = await EngineClient.writing { () throws(ClientError) in
             try await client.write(message, chosen: chosen)
@@ -57,6 +57,9 @@ extension ComposeModel {
         switch written {
         case .success(let answer):
             draftID = answer.draft
+            if send, sendHold > 0, let pending = answer.pending {
+                held = HeldSend(pending: pending, draft: answer.draft, account: from, hold: .seconds(sendHold))
+            }
             if let protect { protectionMemo.kept = protect }
             return .success(answer)
         case .failure(let error):

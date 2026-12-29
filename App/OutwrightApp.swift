@@ -24,6 +24,8 @@ struct OutwrightApp: App {
         WindowGroup {
             if let app {
                 RootView(app: app)
+                    // App lock's cover, in a window of its own over this scene.
+                    .background(LockWindowInstaller(lock: app.lock, covered: app.lock.isCovered))
                     // A new day, or another time zone: the events are laid out again, and the reminders follow.
                     .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
                         .receive(on: DispatchQueue.main)) { _ in
@@ -45,11 +47,18 @@ struct OutwrightApp: App {
                     description: Text("Restart the app. If it happens again, reinstall it."))
             }
         }
+        // App lock follows the app in and out of the front, in sample mode too; from the first
+        // phase on, so a cold launch asks at once.
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            app?.lock.sceneChanged(to: phase)
+        }
         .onChange(of: scenePhase) { _, phase in
             guard let app, !Self.isSample else { return }
             switch phase {
             case .active:
                 let change = app.sceneChanged(toActive: true)
+                // The nothing-new notices of earlier pushes go when the app comes to the front.
+                Task { await QuietNotices().clear() }
                 // Once the engine is back: push renewed at most every 12 hours.
                 Task {
                     await change.value
@@ -78,6 +87,14 @@ struct OutwrightApp: App {
     /// The app runs on a sample (the end-to-end build's `--sample`).
     @MainActor static var isSample: Bool { hooks.startsSample }
 
+    /// The phone's services for the app's engine: the sign-in sheet, Bonjour while it syncs, and the
+    /// build's security chip.
+    nonisolated static func engineBinding(syncing: Bool) -> (any EngineBinding)? {
+        EngineServices.make(browser: SignInBrowser.shared, neighbours: syncing, chip: Composition.chip(),
+            deviceKey: Composition.deviceKey())
+            .map(GoBinding.init)
+    }
+
     /// The sample when a hook gives one; otherwise the app on its engine, which takes over what an
     /// upgraded phone's Swift engine kept (the handover).
     @MainActor
@@ -99,9 +116,7 @@ struct OutwrightApp: App {
             build: EngineBuild.values { settings.value($0) ?? ($0 == "OutwrightVersion" ? EngineBuild.version : nil) },
             home: { () throws(EngineHostError) in try EngineHost.home(appGroup: appGroup) },
             homeRequests: appGroup.map { DarwinHomeRequests(appGroup: $0) as any HomeRequests } ?? NoHomeRequests(),
-            binding: { syncing in
-                EngineServices.make(browser: SignInBrowser.shared, neighbours: syncing).map(GoBinding.init)
-            })
+            binding: engineBinding)
         phoneEngine = engine
         let model = AppModel(client: AppModel.engineClient(DeferredConnection(engine)), host: engine)
         // The sign-in sheet closes when the engine's sign-in answers; the owner's Cancel ends it.
@@ -116,13 +131,17 @@ struct OutwrightApp: App {
         // The modules are made after the model: they reach the engine through it (`model.engine`).
         var modules = Composition.modules(engine: model.engine, folder: folder, hooks: hooks.hooks)
         modules.providers = hooks.providers(modules.providers)
-        model.modules = modules
+        install(modules, in: model, settings: settings)
         model.now = clock
         model.push.support = AppPush.support()
+        model.push.backgroundRefreshAllowed = { UIApplication.shared.backgroundRefreshStatus == .available }
+        model.push.openSystemSettings = {
+            if let settings = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(settings) }
+        }
         // The phone's copy of the contacts, kept by the app beside its store.
         let phoneRecords = PhoneExportRecords(file: folder.appending(path: "phone-contacts.json"))
         model.phoneExport = PhoneExport(phone: SystemPhoneContacts(), records: phoneRecords)
-        model.postNotices = { await NewMailPosting.post($0) }
+        model.postNotices = { await NewMailPosting.post($0, log: Self.log) }
         // A test's hooks work on the engine first (the accounts it starts with), then the app reads it.
         let engineHooks = hooks.hooks.compactMap { $0 as? any EngineLaunchHooks }
         Task {
@@ -165,6 +184,9 @@ struct OutwrightApp: App {
     /// The app's engine, which background work opens the one-shot engine beside.
     @MainActor static var phoneEngine: PhoneEngine?
 
+    /// The phone's log of failures outside the engine, in the engine's home (`PhoneLog`).
+    nonisolated static let log = PhoneLog.at(appGroup: BuildSettings.main.appGroup)
+
     /// The keychain services the Swift engine kept its secrets under, as the build names them (none in
     /// the open build), which the handover reads.
     static func oldKeychainNames(_ settings: BuildSettings) -> OldKeychainNames {
@@ -173,10 +195,29 @@ struct OutwrightApp: App {
             push: settings.value("OutwrightOldPushKeychainService"))
     }
 
+    /// Gives the model its modules, and reports a fault of our build in the app group's container to
+    /// their faults.
+    @MainActor
+    private static func install(_ modules: Modules, in model: AppModel, settings: BuildSettings) {
+        model.modules = modules
+        let faults = modules.faults
+        appFaults = faults
+        model.push.buildNamesRelay = settings.relay != nil
+        PushPlaces.reportMissing(
+            appGroup: settings.appGroup,
+            lookup: { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }, faults: faults)
+    }
+
+    /// The app's one `Faults`, set when the modules are installed, so a refresh refused for our build
+    /// reports whichever way the app was launched.
+    @MainActor private static var appFaults: Faults?
+
     /// Asks for the next background refresh (`BackgroundRefresh`).
     @MainActor
     static func scheduleRefresh() {
-        BackgroundRefresh.schedule(on: SystemRefreshScheduler(), defaults: .standard, now: Date())
+        BackgroundRefresh.schedule(
+            on: SystemRefreshScheduler(), defaults: .standard, now: Date(), log: Self.log,
+            faults: appFaults)
     }
 
     /// The app's background work (a refresh, the relay's wake) on its own model and engine, never
@@ -187,7 +228,7 @@ struct OutwrightApp: App {
         return PhoneBackground(
             app: app, oneShot: { await engine.oneShot() },
             inBackground: { Self.inBackground() },
-            post: { await NewMailPosting.post($0) }, tasks: { UIKitGraceTasks() })
+            post: { await NewMailPosting.post($0, log: Self.log) }, log: Self.log, tasks: { UIKitGraceTasks() })
     }
 
     /// A background refresh (`PhoneBackground.refresh`).

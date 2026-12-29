@@ -162,7 +162,13 @@ public final class CalendarModel {
         }
     }
     /// The days shown.
-    public internal(set) var days: [DayColumn] = []
+    public internal(set) var days: [DayColumn] = [] {
+        didSet {
+            PerfMarks.shown(.calendar, content: days.map { day in
+                [day.day.timeIntervalSince1970, Double(day.allDay.count), Double(day.timed.count)]
+            })
+        }
+    }
     /// Day and 3 Day: the days shown with a week either side, which the grid pages through.
     public internal(set) var pageDays: [DayColumn] = []
     /// Counts the times a day was chosen to go to (the month, the week strip), which the views scroll to.
@@ -309,11 +315,15 @@ public final class CalendarModel {
         }
     }
 
-    /// Waits for the reads under way.
+    /// Waits for the reads under way, a read begun while it waits among them.
     func settled() async {
-        await loading?.value
-        await loadingDays?.value
-        await loadingMonth?.value
+        while true {
+            let (calendars, days, month) = (loading, loadingDays, loadingMonth)
+            await calendars?.value
+            await days?.value
+            await month?.value
+            if loading == calendars, loadingDays == days, loadingMonth == month { return }
+        }
     }
 
     /// An anchor that follows today is today's start, after midnight and after a zone change alike. An

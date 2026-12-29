@@ -3,6 +3,9 @@
 
 import OutwrightClient
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// A recipient line: its label, the people added as chips (wrapping onto more lines), and a field for
 /// the next one. A typed address becomes a chip on return, a comma, a semicolon or a space. Backspace
@@ -40,12 +43,17 @@ struct RecipientField<Field: Hashable, Trailing: View, Person: RecipientAddress>
                 }
                 AddressEntry(
                     text: $typing, focus: focus, field: field, identifier: "\(identifierPrefix).\(field)",
-                    submit: submit, emptyBackspace: backspace)
+                    submit: submit, emptyBackspace: backspace, chipKey: chipKey)
                     .focused(focus, equals: field)
                     .frame(minWidth: 120)
-                    .onChange(of: typing) { _, text in
+                    .onChange(of: typing) { old, text in
                         if !text.isEmpty { selected = nil }
-                        if let last = text.last, [",", ";", " "].contains(last) { commit() }
+                        if let last = text.last, [",", ";", " "].contains(last) {
+                            commit()
+                        } else if Self.pastesAList, Self.isPastedList(text, after: old) {
+                            // A list pasted (more than one address, or lines) becomes chips at once.
+                            commit()
+                        }
                     }
             }
             .padding(.vertical, 10)
@@ -75,6 +83,41 @@ struct RecipientField<Field: Hashable, Trailing: View, Person: RecipientAddress>
         }
     }
 
+    #if os(macOS)
+    private func copy(_ address: Person) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(RecipientClipboard.text([address]), forType: .string)
+    }
+    #endif
+
+    /// A list pasted into the field becomes chips at once (the Mac, where the field is a plain one).
+    #if os(macOS)
+    private static var pastesAList: Bool { true }
+    #else
+    private static var pastesAList: Bool { false }
+    #endif
+
+    private static func isPastedList(_ text: String, after old: String) -> Bool {
+        guard text.count > old.count + 1 else { return false }
+        return text.contains(where: \.isNewline)
+            || RecipientClipboard.recipients(from: text, as: Person.self).count > 1
+    }
+
+    /// ⌘C or ⌘X on the chip Backspace selected (the Mac); false with none selected.
+    private func chipKey(_ key: ChipKey) -> Bool {
+        #if os(macOS)
+        guard let index = selected, addresses.indices.contains(index) else { return false }
+        copy(addresses[index])
+        if key == .cut {
+            addresses.remove(at: index)
+            selected = nil
+        }
+        return true
+        #else
+        return false
+        #endif
+    }
+
     /// Backspace in the empty field: selects the last chip, or removes the chip selected.
     private func backspace() {
         if let index = selected {
@@ -93,6 +136,16 @@ struct RecipientField<Field: Hashable, Trailing: View, Person: RecipientAddress>
                     ModuleLabel("This person's key has changed", systemImage: Icons.warning)
                 }
             }
+            #if os(macOS)
+            Button { copy(address) } label: { ModuleLabel("Copy", systemImage: Icons.copy) }
+            Button {
+                copy(address)
+                if addresses.indices.contains(index) { addresses.remove(at: index) }
+                selected = nil
+            } label: {
+                ModuleLabel("Cut", systemImage: Icons.cut)
+            }
+            #endif
             Button(role: .destructive) {
                 if addresses.indices.contains(index) { addresses.remove(at: index) }
                 selected = nil

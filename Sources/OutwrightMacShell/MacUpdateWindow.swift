@@ -80,6 +80,12 @@ struct MacUpdateView: View {
                 Button { Task { await updates.check() } } label: { Text(mac: "Try Again") }
                     .keyboardShortcut(.defaultAction)
             }
+        case .ourFault(told: true):
+            Text(mac: "Couldn't check for updates because of a fault on our side. We've been told and are fixing it.")
+            buttons { okButton }
+        case .ourFault(told: false):
+            Text(mac: "Couldn't check for updates because of a fault on our side. Try again later.")
+            buttons { okButton }
         case .confirmUninstall:
             Text(mac: "Uninstall Outwright?").font(.headline)
             Toggle(isOn: $updates.removeData) { Text(mac: "Also remove my accounts, mail and passwords") }
@@ -155,6 +161,7 @@ extension MacUpdates {
                     }
                 }
             },
-            quit: { MacAppDelegate.quit(whateverIsOpen: $0) }, running: .live, device: InstallID.current())
+            quit: { MacAppDelegate.quit(whateverIsOpen: $0) }, running: .live, device: InstallID.current(),
+            faults: app.modules.faults)
     }
 }

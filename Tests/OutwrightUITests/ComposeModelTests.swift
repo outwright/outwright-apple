@@ -174,6 +174,7 @@ import Testing
         #expect(model.draftID == "m901")
         #expect(!model.isFinished)
         #expect(await host.calls == ["suspend"])
+        await rig.engine.resume()
     }
 
     /// Delete draft while a keep is on its way deletes the draft that keep makes.
@@ -300,6 +301,25 @@ import Testing
         // Every write the model started has ended: none more came.
         await model.writesDone()
         #expect(await rig.writes().count == 1)
+    }
+
+    /// With a hold, Send asks the engine to hold the send and keeps the change it queued, for Undo;
+    /// without one, it asks for no hold.
+    @Test func testHeldSendCarriesTheHold() async throws {
+        let rig = try await ComposeRig.make()
+        let model = try await rig.model()
+        model.sendHold = 10
+        model.to = [address("bo@example.org")]
+        try await model.send()
+        #expect(await rig.writes().last?["hold"] == "10")
+        #expect(model.held?.pending == "p1")
+        #expect(model.held?.draft == model.draftID)
+        #expect(model.held?.hold == .seconds(10))
+        let plain = try await rig.model()
+        plain.to = [address("bo@example.org")]
+        try await plain.send()
+        #expect(await rig.writes().last?["hold"] == nil)
+        #expect(plain.held == nil)
     }
 
     /// The engine asks the owner's word to send unencrypted: the sheet's choice shows, and the yes

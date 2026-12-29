@@ -188,7 +188,7 @@ final class LockedPageView: WKWebView {
     }
 
     /// The key to the web view as if the pane had not looked at it.
-    private func passOn(_ event: NSEvent) {
+    fileprivate func passOn(_ event: NSEvent) {
         passedOn.add(event)
         super.keyDown(with: event)
     }
@@ -246,6 +246,30 @@ final class LockedPageView: WKWebView {
     static func lockDown(_ menu: NSMenu) {
         for item in menu.items where !menuKept.contains(item.identifier?.rawValue ?? "") {
             menu.removeItem(item)
+        }
+    }
+}
+
+extension LockedPageView: MacTypingResponder {
+    /// A menu key that is a text key too (⌘⌫): typed in the page's field when one has the focus,
+    /// else the menu item's own work. No answer in time does nothing: the item may destroy.
+    func whenTyping(_ event: NSEvent, otherwise: @escaping @MainActor () -> Void) {
+        var answered = false
+        let settle: @MainActor (Bool) -> Void = { [weak self] typing in
+            guard !answered else { return }
+            answered = true
+            if typing, let self {
+                self.passOn(event)
+            } else {
+                otherwise()
+            }
+        }
+        evaluateJavaScript(Self.focusScript) { value, _ in
+            settle(PageFocus(rawValue: value as? String ?? "") == .field)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: Self.patience)
+            answered = true
         }
     }
 }

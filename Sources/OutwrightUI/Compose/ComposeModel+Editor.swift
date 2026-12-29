@@ -49,6 +49,18 @@ extension ComposeModel: ComposeEditorEvents {
         editor?.apply(command)
     }
 
+    /// Asks for a link to put on the selection, or in at the caret.
+    func askForLink() {
+        linkAsked = true
+    }
+
+    /// The selection's size a step bigger or smaller (the Mac's Bigger and Smaller); nothing past the
+    /// largest or the smallest.
+    func stepSize(bigger: Bool) {
+        guard let size = bigger ? selection.size.bigger : selection.size.smaller else { return }
+        format(.size(size))
+    }
+
     /// The bar's link, as typed: on the selection, or in at the caret showing `text` (the address
     /// when empty). False when it is neither a web nor a mail address.
     func addLink(_ typed: String, text: String) -> Bool {

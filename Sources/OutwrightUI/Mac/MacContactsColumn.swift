@@ -52,6 +52,11 @@ struct MacContactsColumn: View {
         } primaryAction: { ids in
             if ids.count == 1, let id = ids.first { edit(id) }
         }
+        // Edit › Copy (⌘C): the chosen contact's name and address as text.
+        .onCopyCommand {
+            let chosen = model.sections.flatMap(\.contacts).filter { $0.id == model.selected }
+            return MacListCopy.items(MacListCopy.text(chosen))
+        }
         .accessibilityIdentifier("mac.contactList")
     }
 

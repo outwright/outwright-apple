@@ -16,16 +16,31 @@ public final class AccountSetupModel: AppDomain {
     /// Bring my setup from another device, opened from an empty screen. Shown from the root, so it stays
     /// while the empty screen goes as the accounts arrive.
     var isBringingSetup = false
+    /// Settings' file picker for a setup file to restore, asked by a row of Settings or of a module's
+    /// section; Settings presents it, so it outlives the row.
+    var isPickingSetupFile = false
     /// The first run's Bring my setup is restoring or showing its report: a setup file opened meanwhile
     /// waits instead of closing the first run over it, and opens once the owner leaves it.
-    var firstRunHeld = false {
+    public var firstRunHeld = false {
         didSet {
+            if firstRunHeld { app?.usage.setupBegan() }
             guard oldValue, !firstRunHeld, let app, app.isAddingAccount, app.addingFirstAccount,
                 pendingSetupFile != nil
             else { return }
             app.isAddingAccount = false
         }
     }
+    /// A screen that sets something up (pairing, a restore, a vault's sheet) came or went.
+    public func setupScreen(_ id: UUID, isOpen: Bool) {
+        if isOpen {
+            openSetupScreens.insert(id)
+            app?.usage.setupBegan()
+        } else {
+            openSetupScreens.remove(id)
+        }
+    }
+    /// The setup screens open now.
+    private(set) var openSetupScreens: Set<UUID> = []
     /// The providers whose sign-in in the browser is under way.
     var signingInProviders: Set<String> = []
     /// The system's sign-in sheet, as the app shell reaches it; nil in a test.
@@ -51,14 +66,25 @@ public final class AccountSetupModel: AppDomain {
     /// The model of sending the setup straight to another device, unlocking with the device's own lock.
     func sendSetupModel() -> SendSetupModel? {
         guard let app else { return nil }
-        return SendSetupModel(client: app.client, unlock: SystemDeviceUnlock())
+        return SendSetupModel(
+            client: app.client, unlock: SystemDeviceUnlock(),
+            addsDevice: { [weak app] in SendSetupView.adds(keeping: app?.modules.setupKeeping) },
+            others: app.modules.setupKeeping?.asks,
+            paired: { [weak app] outcome in
+                app?.usage.signal(.devicePaired(
+                    UsagePairing(side: .sent, outcome: outcome, kept: app?.modules.setupKeeping?.keepsSetup ?? false)))
+            })
     }
 
     /// The model of receiving the setup straight from another device: brought here as a file is, and
     /// the accounts it added read and watched at once.
     func receiveSetupModel() -> ReceiveSetupModel? {
         guard let setup = setupModel() else { return nil }
-        return ReceiveSetupModel(setup: setup, restored: { [weak self] in await self?.restoredFromSetup() })
+        let keeper = app?.modules.setupKeeping
+        return ReceiveSetupModel(
+            setup: setup, restored: { [weak self] in await self?.restoredFromSetup() },
+            arrived: { await keeper?.arrived() }, others: keeper?.asks,
+            paired: { [weak app] pairing in app?.usage.signal(.devicePaired(pairing)) })
     }
 
     /// Restored accounts that came with saving their contacts to the phone on (the engine's report):
@@ -82,11 +108,17 @@ public final class AccountSetupModel: AppDomain {
     }
 
     /// A setup file was opened from elsewhere. It replaces the first-run screen, which closes for
-    /// it; over another sheet it waits until that sheet is closed.
+    /// it; over another sheet it waits until that sheet is closed. Where a keeper is the only way to
+    /// bring a setup, nothing is restored from it.
     public func openSetupFile(_ url: URL) {
+        guard SetupSection.offersFiles(keeping: app?.modules.setupKeeping) else {
+            SetupModel.discardHandedOver(url)
+            return
+        }
         let request = SetupFileRequest(url: url)
         // The newer file takes the place of one still waiting, whose handed-over copy goes.
         if let waiting = pendingSetupFile { SetupModel.discardHandedOver(waiting.url) }
+        pendingSetupFile = nil
         if let app, app.isAddingAccount, app.addingFirstAccount, !firstRunHeld {
             pendingSetupFile = request
             app.isAddingAccount = false
@@ -112,7 +144,7 @@ public final class AccountSetupModel: AppDomain {
         app?.openPending()
         sweepSetupFiles(inbox: inbox)
         guard let app, setupFileToOpen == nil, pendingSetupFile == nil, !app.isAddingAccount else { return }
-        if app.engineAccounts.isEmpty { app.isAddingAccount = true }
+        if app.heldAccounts.isEmpty { app.isAddingAccount = true }
     }
 
     /// Accounts were restored from a setup: they show at once, as a new account does. Their

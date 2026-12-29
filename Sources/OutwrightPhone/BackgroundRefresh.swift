@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 public import Foundation
-import OutwrightUI
+public import OutwrightClient
+public import OutwrightUI
 
 /// iOS's scheduler of background app refresh (BackgroundTasks), as the app has it.
 public protocol RefreshScheduling {
     /// Forgets the refresh asked for under `identifier`.
     func cancel(_ identifier: String)
-    /// Asks for a refresh under `identifier`, not before `earliest`.
-    func submit(_ identifier: String, earliest: Date)
+    /// Asks for a refresh under `identifier`, not before `earliest`; a refusal says its cause
+    /// (`PhoneLog.cause`).
+    func submit(_ identifier: String, earliest: Date) throws(PlatformError)
 }
 
 /// Background app refresh: iOS wakes the app now and then to fetch new mail. The identifier is
@@ -33,12 +35,27 @@ public enum BackgroundRefresh {
     }
 
     /// Asks for the next refresh 15 minutes from `now` (iOS decides when it really runs); turned
-    /// off, cancels the one asked for instead.
-    public static func schedule(on scheduler: any RefreshScheduling, defaults: UserDefaults, now: Date) {
+    /// off, cancels the one asked for instead. A refusal is noted in `log` (nil notes none), and
+    /// reported to `faults` when it is our build's.
+    @MainActor
+    public static func schedule(
+        on scheduler: any RefreshScheduling, defaults: UserDefaults, now: Date, log: PhoneLog? = nil,
+        faults: Faults? = nil
+    ) {
         guard isOn(defaults) else {
             scheduler.cancel(identifier)
             return
         }
-        scheduler.submit(identifier, earliest: now.addingTimeInterval(interval))
+        do throws(PlatformError) {
+            try scheduler.submit(identifier, earliest: now.addingTimeInterval(interval))
+        } catch {
+            log?.note("refresh.submit", error.text)
+            // The identifier missing from the permitted ones is our build's fault.
+            if error.isBuildFault {
+                faults?.report(Fault(
+                    kind: "build.entitlement",
+                    detail: "BGTaskScheduler refused \(identifier): not in BGTaskSchedulerPermittedIdentifiers"))
+            }
+        }
     }
 }

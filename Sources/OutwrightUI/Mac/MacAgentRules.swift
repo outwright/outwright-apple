@@ -56,12 +56,16 @@ extension AppModel {
 /// only save drafts or are never allowed, and a running timed leave with a way to end it.
 struct MacAgentRulesSettings: View {
     let app: AppModel
-    @State private var rules: [AgentRule] = []
-    @State private var failed = false
+    @State private var model: AgentRulesModel
+
+    init(app: AppModel) {
+        self.app = app
+        _model = State(initialValue: AgentRulesModel(app: app))
+    }
 
     var body: some View {
         ForEach(app.engineAccounts) { account in
-            let own = rules.filter { $0.account == account.id }
+            let own = model.rules.filter { $0.account == account.id }
             if !own.isEmpty {
                 Section {
                     ForEach(own) { rule in row(rule) }
@@ -70,7 +74,7 @@ struct MacAgentRulesSettings: View {
                 }
             }
         }
-        if failed {
+        if model.failed {
             Text(ui: "Could not be saved").foregroundStyle(.red)
         }
         Section {
@@ -80,7 +84,7 @@ struct MacAgentRulesSettings: View {
         // Read again while shown, so a leave given meanwhile appears and one run out goes.
         .task {
             while !Task.isCancelled {
-                await reload()
+                await model.reload()
                 try? await Task.sleep(for: .seconds(15))
             }
         }
@@ -88,7 +92,8 @@ struct MacAgentRulesSettings: View {
 
     @ViewBuilder private func row(_ rule: AgentRule) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Picker(selection: Binding(get: { rule.value }, set: { value in Task { await change(rule, to: value) } })) {
+            let choice = Binding(get: { rule.value }, set: { value in Task { await model.change(rule, to: value) } })
+            Picker(selection: choice) {
                 ForEach(rule.choices, id: \.value) { choice in
                     Self.title(choice).tag(choice.value)
                 }
@@ -101,7 +106,7 @@ struct MacAgentRulesSettings: View {
                     Text(ui: "Allowed without asking until \(until.formatted(date: .omitted, time: .shortened))")
                         .font(.footnote).foregroundStyle(.secondary)
                     Spacer()
-                    Button { Task { await end(rule) } } label: { Text(ui: "End now") }
+                    Button { Task { await model.end(rule) } } label: { Text(ui: "End now") }
                         .controlSize(.small)
                 }
             }
@@ -117,18 +122,49 @@ struct MacAgentRulesSettings: View {
         default: Text(verbatim: choice.title)
         }
     }
+}
 
-    private func reload() async {
-        if let read = await app.agentRules() { rules = read }
+/// The rules Settings shows, as the daemon has them, and the owner's changes to them.
+@MainActor @Observable
+final class AgentRulesModel {
+    @ObservationIgnored let app: AppModel
+    private(set) var rules: [AgentRule] = []
+    /// The last change was not taken.
+    private(set) var failed = false
+    /// Changes on their way to the daemon.
+    @ObservationIgnored private var changing = 0
+
+    init(app: AppModel) {
+        self.app = app
     }
 
-    private func change(_ rule: AgentRule, to value: String) async {
+    /// Reads the rules again; a read that fails keeps what is shown, and none is read while a
+    /// change is on its way, which would show the rule as it was.
+    func reload() async {
+        guard changing == 0, let read = await app.agentRules(), changing == 0 else { return }
+        rules = read
+    }
+
+    /// The choice shows at once and stays while it is saved; refused, the rule goes back to what
+    /// it was.
+    func change(_ rule: AgentRule, to value: String) async {
+        set(rule.id, to: value)
+        changing &+= 1
         failed = await !app.setAgentRule(rule, to: value)
+        changing = max(0, changing - 1)
+        if failed { set(rule.id, to: rule.value) }
         await reload()
     }
 
-    private func end(_ rule: AgentRule) async {
+    func end(_ rule: AgentRule) async {
+        changing &+= 1
         failed = await !app.endAgentLeave(rule)
+        changing = max(0, changing - 1)
         await reload()
+    }
+
+    private func set(_ id: String, to value: String) {
+        guard let index = rules.firstIndex(where: { $0.id == id }) else { return }
+        rules[index].value = value
     }
 }

@@ -88,8 +88,9 @@ public final class MacMailSelection {
 
     /// What the commands may do with the chosen rows (`drafts`: the Drafts folders, whose mail is
     /// written on, not answered).
-    public func actions(drafts: Set<String>, junk: Set<String> = []) -> MailActions {
-        MailActions(selection: MailSelection(rows: chosenRows, draftFolders: drafts, junkFolders: junk))
+    public func actions(drafts: Set<String>, junk: Set<String> = [], own: Set<String> = []) -> MailActions {
+        MailActions(
+            selection: MailSelection(rows: chosenRows, draftFolders: drafts, junkFolders: junk, ownAddresses: own))
     }
 }
 #endif
@@ -102,11 +103,29 @@ extension PendingMail {
     /// its bar: there, named as the bar names it, while one waits; gone once it has gone. The window
     /// follows the batch wherever it was made (the list, a search result's conversation), whatever
     /// is in view.
+    /// Redo (⇧⌘Z) stages the batch again, while nothing else was staged since.
     @MainActor public func followUndo(on manager: UndoManager?) {
-        manager?.removeAllActions(withTarget: self)
-        guard let text = current?.text else { return }
-        manager?.registerUndo(withTarget: self) { pending in pending.undo() }
-        manager?.setActionName(text)
+        guard let manager else { return }
+        guard let text = current?.text else {
+            // Just undone: the redo the undo left stays on the manager that undid it.
+            if !canRedo || undoneOn != ObjectIdentifier(manager) { manager.removeAllActions(withTarget: self) }
+            return
+        }
+        manager.removeAllActions(withTarget: self)
+        registerUndo(on: manager, named: text)
+    }
+
+    @MainActor private func registerUndo(on manager: UndoManager, named text: String) {
+        manager.registerUndo(withTarget: self) { pending in
+            pending.undo()
+            pending.undoneOn = ObjectIdentifier(manager)
+            manager.registerUndo(withTarget: pending) { pending in
+                pending.redo()
+                pending.registerUndo(on: manager, named: text)
+            }
+            manager.setActionName(text)
+        }
+        manager.setActionName(text)
     }
 }
 #endif

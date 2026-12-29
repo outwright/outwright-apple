@@ -12,6 +12,8 @@ struct EventDetailsView: View {
     let app: AppModel
     @State var model: EventDetailsModel
     @State var seriesAction: SeriesAction?
+    @State var proposing: ProposeTimeModel?
+    @State var forwarding = false
     @State private var confirmsDelete = false
     @State private var actionFailed = false
     @State private var invitationFailure: InvitationError?
@@ -29,11 +31,12 @@ struct EventDetailsView: View {
     }
 
     var body: some View {
-        framed
+        proposalSheets(framed)
         .seriesScopeDialog($seriesAction, occurrence: model.occurrenceScope) { action, scope in
             switch action {
             case .edit: edit(scope)
             case .delete: delete(scope)
+            case .propose: proposing = model.proposeTime(scope: scope)
             }
         }
         .closesForQuit($confirmsDecline)
@@ -140,6 +143,7 @@ struct EventDetailsView: View {
             banners
             if model.conflictChanges > 0 { conflictBanner }
             if model.canAnswer { rsvp }
+            proposeRow
             row(Icons.time) {
                 Text(verbatim: model.timeText)
                 if let note = model.zoneNote {
@@ -166,6 +170,7 @@ struct EventDetailsView: View {
                     Text(verbatim: String(details.notes.prefix(20_000))).textSelection(.enabled)
                 }
             }
+            forwardButton
             deleteButton
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -257,7 +262,7 @@ extension EventDetailsView {
         }
     }
 
-    private func answering(_ change: @escaping () async throws(InvitationError) -> Void) {
+    func answering(_ change: @escaping () async throws(InvitationError) -> Void) {
         Task {
             do throws(InvitationError) {
                 try await change()
@@ -350,6 +355,12 @@ extension EventDetailsView {
                         Text(verbatim: attendee.name ?? attendee.email).lineLimit(1)
                     }
                 }
+                ForEach(Array(model.proposals(for: attendee.email).enumerated()), id: \.offset) { _, proposal in
+                    proposalLine(proposal)
+                }
+            }
+            ForEach(Array(model.unlistedProposals.enumerated()), id: \.offset) { _, proposal in
+                proposalLine(proposal, named: true)
             }
             if model.moreAttendees > 0 {
                 Text(String(localized: "\(model.moreAttendees) more guests", bundle: .module))

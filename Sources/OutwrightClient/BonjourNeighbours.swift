@@ -50,7 +50,7 @@ public final class BonjourNeighbours: @unchecked Sendable {
         }
     }
 
-    /// Browses the setup type for the instance named service, as SETUP_FILE.md has it.
+    /// Browses the setup type for the instance named service, as the setup file's format has it.
     public func browse(_ service: String?, found: @escaping Found) throws(PlatformError) {
         guard let service else { throw PlatformError(text: "no service") }
         let parameters = NWParameters.tcp

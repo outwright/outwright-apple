@@ -68,7 +68,8 @@ public final class MacAppDelegate: NSObject, NSApplicationDelegate {
             forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
     }
 
-    /// One of the app's own links (`MacLink`), as the daemon opens one when its notice is clicked.
+    /// A link opened on the app (`MacLink`): one of its own, as the daemon opens one when its notice
+    /// is clicked, or a mailto link another app opened.
     @MainActor @objc
     private func linkEvent(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let text = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
@@ -191,6 +192,9 @@ extension MacAppDelegate {
         case .event(let request):
             if !anyWindowVisible { openWindow?(id: "main") }
             model.showEvent(request)
+        case .compose(let link):
+            // Its window is opened here: the app may have no window open to open it.
+            MacMenu.mailto(link, model) { openWindow?(id: $0, value: $1) }
         }
     }
 

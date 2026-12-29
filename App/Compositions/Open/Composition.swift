@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import Foundation
+import OutwrightClient
 import OutwrightGmail
 import OutwrightHandover
 import OutwrightUI
@@ -23,4 +24,10 @@ enum Composition {
 
     /// The client id each OAuth provider of this build signs in with: none.
     static func oauthClientIDs() -> [String: String] { [:] }
+
+    /// The security chip that seals the engine's secrets: none in the open build.
+    static func chip() -> (any DeviceChip)? { nil }
+
+    /// The device's own key, by which a build's services know it: none in the open build.
+    static func deviceKey() -> (any DeviceKey)? { nil }
 }

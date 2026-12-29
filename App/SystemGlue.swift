@@ -3,6 +3,7 @@
 
 import BackgroundTasks
 import Foundation
+import OutwrightClient
 import OutwrightPhone
 import OutwrightUI
 import UIKit
@@ -34,9 +35,15 @@ struct SystemRefreshScheduler: RefreshScheduling {
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
     }
 
-    func submit(_ identifier: String, earliest: Date) {
+    func submit(_ identifier: String, earliest: Date) throws(PlatformError) {
         let request = BGAppRefreshTaskRequest(identifier: identifier)
         request.earliestBeginDate = earliest
-        try? BGTaskScheduler.shared.submit(request)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+        } catch {
+            // The identifier missing from BGTaskSchedulerPermittedIdentifiers is our build's fault.
+            let missing = (error as? BGTaskScheduler.Error)?.code == .notPermitted
+            throw PlatformError(text: PhoneLog.cause(error), isBuildFault: missing)
+        }
     }
 }

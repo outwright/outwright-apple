@@ -18,9 +18,7 @@ struct SidebarColumn: View {
     /// The column of accounts (the drawer); on an iPad the rail holds them instead.
     var showsAccounts = true
     @State private var isEditingFavorites = false
-    @State var folderSheet: FolderSheet?
-    @State var deleting: (folder: MailFolder, warning: DeleteWarning)?
-    @State var folderProblem: String?
+    @State var folderEdit = FolderEditFlow()
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The round badges and the column they stand in grow with the text, up to a limit the drawer can hold.
     @ScaledMetric(relativeTo: .title2) private var badgeSize: CGFloat = 52
@@ -46,39 +44,7 @@ struct SidebarColumn: View {
             isPresented: $isEditingFavorites, onDismiss: { app.openPending() },
             content: { FavoritesEditor(model: model).sheetSize(.form) })
         .closesForEvents(isOpen: isEditingFavorites, inDrawer: true) { isEditingFavorites = false }
-        .sheet(item: $folderSheet) { folderSheetView($0).sheetSize(.card) }
-        .closesForQuit($folderProblem)
-        .alert(
-            Text(ui: "The folder couldn't be changed."),
-            isPresented: Binding(
-                get: { folderProblem != nil || model.problem != nil },
-                set: { if !$0 { folderProblem = nil; model.problem = nil } }),
-            presenting: folderProblem ?? model.problem
-        ) { _ in
-            Button { folderProblem = nil; model.problem = nil } label: { Text(ui: "OK") }
-        } message: { problem in
-            Text(problem)
-        }
-        .closesForEvents(isOpen: folderSheet != nil, inDrawer: true) { folderSheet = nil }
-        .closesForQuit($deleting)
-        .confirmationDialog(
-            Text(ui: "Delete folder?"),
-            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-            titleVisibility: .visible, presenting: deleting
-        ) { chosen in
-            Button(role: .destructive) {
-                let folder = chosen.folder
-                Task {
-                    folderProblem = await app.deleteFolder(folder)
-                    model.reload()
-                }
-            } label: {
-                Text(ui: "Delete")
-            }
-            .accessibilityIdentifier("folderEdit.delete")
-        } message: { chosen in
-            Text(chosen.warning.message(FolderNames.name(chosen.folder)))
-        }
+        .folderEditing(folderEdit, app: app, drawer: model, inDrawer: true)
     }
 
     // MARK: Accounts

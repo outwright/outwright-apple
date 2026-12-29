@@ -24,14 +24,16 @@ import Foundation
     /// The most pages kept; past it the one asked for longest ago goes.
     static let held = 16
 
+    private let held: Int
     private let build: Build
     private var made: [Key: Task<String, Never>] = [:]
     /// The keys of `made`, the one asked for longest ago first.
     private var order: [Key] = []
 
-    init(build: @escaping Build = { html, remote, dark, adapts in
+    init(held: Int = ReadingPages.held, build: @escaping Build = { html, remote, dark, adapts in
         ReadingConfiguration.page(html: html, allowRemote: remote, dark: dark, adaptsColors: adapts)
     }) {
+        self.held = held
         self.build = build
     }
 
@@ -48,7 +50,7 @@ import Foundation
         }
         made[key] = task
         order.append(key)
-        if order.count > Self.held {
+        if order.count > held {
             made[order.removeFirst()] = nil
         }
         return await task.value

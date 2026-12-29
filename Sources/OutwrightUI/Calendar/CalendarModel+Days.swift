@@ -324,11 +324,28 @@ extension CalendarModel {
     func forgetGoneCalendars() -> Bool {
         guard let shown = shownCalendars else { return false }
         let every = Set(everyCalendar.map(\.id))
-        let kept = shown.intersection(every)
-        let next = kept.isEmpty || kept == every ? nil : kept
+        let next = Self.choice(shown.intersection(every), of: every)
         guard next != shown else { return false }
         shownCalendars = next
         return true
+    }
+
+    /// Shows these calendars; none, or every one, is all.
+    public func show(calendars shown: Set<String>) {
+        shownCalendars = Self.choice(shown, of: Set(everyCalendar.map(\.id)))
+    }
+
+    /// Ticks a calendar, or unticks it: ticking the last unticked one is the same as all, and
+    /// unticking every one shows all again.
+    public func toggle(calendar id: String) {
+        var shown = shownCalendars ?? Set(everyCalendar.map(\.id))
+        if shown.remove(id) == nil { shown.insert(id) }
+        show(calendars: shown)
+    }
+
+    /// A choice of calendars as kept: nil (all) for none or every one.
+    private static func choice(_ shown: Set<String>, of every: Set<String>) -> Set<String>? {
+        shown.isEmpty || shown == every ? nil : shown
     }
 
     /// The day chosen in Month: the anchor, with its events below the grid.

@@ -178,6 +178,15 @@ extension InboxModel {
             await Task.yield()
             let wanted = refetching
             refetching = Refetching()
+            // More conversations named than the list holds and than a page (the rest of mark all
+            // read, a large move): reading the list's own pages again costs less than reading each
+            // of them, most far below what it shows, and shows the same. A short list (a first
+            // sync, a filter of a few) merges what is named, so a burst never keeps reloading it.
+            if wanted.threads.count > max(list.count, pageSize) {
+                reload()
+                await loading?.value
+                return
+            }
             await merge(threads: Array(wanted.threads), removed: wanted.removed)
         }
     }
@@ -194,8 +203,7 @@ extension InboxModel {
         switch found {
         case .success(let fresh):
             put(fresh, threads: threads, removed: removed)
-        case .failure(let error):
-            guard !app.engineAnswersLater(error) else { return }
+        case .failure:
             failed = true
         }
     }

@@ -131,7 +131,7 @@ extension ComposeModel {
     nonisolated static let maxPixels = 4_096
 
     /// A picture as JPEG at quality 0.85, turned upright and at most `maxPixels` on its longer side.
-    nonisolated static func jpeg(from data: Data) -> Data? {
+    nonisolated static func jpeg(from data: Data, maxPixels: Int = ComposeModel.maxPixels) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0
         else { return nil }
         let size = [

@@ -2,58 +2,75 @@
 
 ## Unreleased
 
-## 0.3.6 (2026-12-23)
+## 0.4.0 (2026-12-29)
 
-Merry Christmas from Outwright!
+This is the first beta release of Outwright for iOS and iPadOS.
 
-We planned to start the beta before Christmas, but Christmas got in the way. It will start after New Year instead. This update also fixes a crash that could happen while the app was in the background.
+In this first release we expect the most common features to fully work, including our unique features:
 
-### Outwright Vault: encrypted mail on every device
+- Encrypted mail: OpenPGP, signed and encrypted, with anyone who has a key.
+- Outwright Vault: your accounts, calendars and OpenPGP keys backed up and kept the same on your devices, encrypted in your main mailbox. Print the security sheet, and it brings everything back if you lose every device.
+- Mail: JMAP or IMAP and SMTP, with Inbox, Sent and Archive downloaded ahead so mail opens at once.
+- Microsoft 365 and Outlook.com: mail, calendar and contacts, straight to Microsoft, never through our servers.
+- Gmail and Google Workspace: mail, calendar and contacts with an app password, straight to Google.
+- New mail: notifications as mail arrives on Stalwart, Dovecot, Microsoft, and any IMAP server with a small program of your own.
+- Accounts: as many as you have, with All inboxes. Sign in on your own server's page, turn an account off on one device, or reset it.
+- Formatted mail: fonts, colours, headings, lists, links and pictures.
+- Conversations: a mail and its replies together.
+- Favorites: the folders you use most, at the top.
+- Swipe actions: choose what a swipe left and right does.
+- Everyday mail: undo send, one-tap unsubscribe, block sender, automatic replies, and sync and alerts per folder.
+- Calendar: agenda, day, three-day and month views, week views on iPad and in landscape, and subscribed calendars.
+- Meetings: answer invitations from the message, join online, propose a new time, forward.
+- Contacts: your address books, with suggestions as you write.
+- Contacts on your iPhone: save your contacts to the phone's own Contacts app.
+- App lock: Face ID or your passcode when the app opens.
+- Sync status: a ring on the account's icon shows what the app is doing; tap it for details.
+- Fast on large mailboxes, with hundreds of thousands of messages.
 
-We believe encrypted mail should be easy for anyone to use, without big tech companies being involved. That is why we built the Outwright Vault.
+### Beta testing
 
-The vault seamlessly syncs all your devices, so you can always read and send encrypted mail on any of them. It doesn't sync your mail, which is handled as usual by your own mail server. It syncs your encryption keys, along with your accounts and calendars.
+Please report any issues in the app (Help › Report an Issue…) or by email to support@outwright.app.
 
-Each device has its own key, protected by state-of-the-art post-quantum encryption. If a device is ever lost, you can lock it out at any time from another one.
+Please try to test the following:
 
-That is what we mean by Simple Digital Independence.
-
-Here is more of what's new in the beta:
-
-- App lock with Face ID or your passcode.
-- Unsubscribe from a mailing list in one tap, right from the message.
-- Automatic replies when you're away, sent by your own server.
-- Join online meetings from the invitation, and propose a new time when the one you got doesn't suit you.
-
-By the way, did you know that the Mac version of Outwright can be connected to your AI agent and read and send mails on your behalf?
-
-Which feature do you want the most? Tell us at support@outwright.app, and we will try to prioritize it in our future releases.
-
-Thank you for testing Outwright. We wish you a merry Christmas and a happy New Year!
-
-## 0.3.5 (2026-12-16)
-
-This is a correction release for Alpha-2 of Outwright for iOS and iPadOS. 
-
-A known fault is a rare crash while the app is in the background. This release adds better handling of crash reports and correction of possible reasons for that crash to happen.
-
-### Alpha testing
-
-The engine is new in 0.3.0 and more performant. Test it for performance, if possible with several large mailboxes.
-
-Full support for encrypted mail. Please test it if possible towards other OpenPGP compatible software.
-
-Please report any issues in the app (Help › Report an Issue…) or by email to support@outwright.
-
-The beta is planned to commence before Christmas.
+- Different mail servers: your own, Gmail, Microsoft 365 or Outlook.com.
+- Encrypted mail, sent and received, with Outwright and with other OpenPGP apps.
+- Your vault: turn it on, add a device, add an account or key on one and see it on the other, remove the device again, and bring the vault back with your security sheet on a fresh install.
+- Meeting invitations, sent and received.
+- Contacts: add, edit and delete one.
+- Subscribed calendars.
+- Notifications for new mail.
 
 For more info see https://outwright.app
 
+Alpha testers are asked five short questions on the first launch of the beta, once.
+
 ### Mac app
 
-The mac app is now available for alpha testing. For more info see https://outwright.app/mac
+The Mac app is in beta too: https://outwright.app/mac
 
-## Changes
+### Changes compared to alpha
+
+- Settings is regrouped.
+- Reset an account: its mail, calendars and contacts downloaded again, its settings kept.
+- One-tap unsubscribe from a mailing list.
+- Join online meetings, also from Google and Microsoft links outside the event's notes.
+- Turn on the Outwright Vault: your OpenPGP keys are backed up, and your accounts, calendars and keys stay in sync on all your devices. A device you already used pairs once after the update.
+- Turn an account off on one device while your other devices keep it.
+- Automatic replies, for a time period if you like; your server sends them.
+- Propose a new time for a meeting, and accept or decline the times your guests propose.
+- Forward a meeting, or invite more people to your own event.
+- Crash reports are sent to support automatically.
+- App lock: Face ID or your passcode each time Outwright opens.
+- Undo send: a few seconds to take a message back; you can turn it off in Settings.
+- Have an OpenPGP key already? Outwright offers the vault once.
+- The backup file is under Settings › Advanced and asks for a sentence of your own.
+- Outwright opens mailto links from other apps.
+
+- Various bug fixes and improvements
+
+## 0.3.5 (2026-12-16)
 
 - Notifications could stop working
 - Outwright was not ready after opening it from background
@@ -71,7 +88,7 @@ The mac app is now available for alpha testing. For more info see https://outwri
 - Bug fixes
 
 ## 0.3.2 (2026-12-12)
-1
+
 - Crash report improvments
 
 ## 0.3.1 (2026-12-11)
@@ -105,9 +122,6 @@ Alpha-2 of Outwright for iOS and iPadOS.
 - What's new shows after each update, and again from Settings.
 - Various bug fixes and improvements.
 
-
-
-
 ## 0.2.3 (2026-11-21)
 
 - Outwright no longer crashes at launch when an Outlook.com or Microsoft 365 calendar has recurring events.
@@ -127,6 +141,7 @@ Alpha-2 of Outwright for iOS and iPadOS.
 ## 0.2.0 (2026-11-18)
 
 Across the app:
+
 - Add Microsoft 365 and Outlook.com accounts, with mail, calendar and contacts.
 - Send and read OpenPGP-encrypted and signed mail, with Proton Mail users and anyone else with a key.
 - Outwright runs on iPad, with folders, the message list and the message side by side.
@@ -144,6 +159,7 @@ Across the app:
 - Push through your own program is "Push for a server without push", under an account's Notifications switch while push from the server is not on.
 
 Mail:
+
 - A new-mail notification now shows the right message, and tapping it opens that message.
 - Undo after moving or deleting, multi-select with bulk actions, and clearer unread rows.
 - The reading view hides the tab bar, wraps the subject and shows the message at once.
@@ -152,10 +168,12 @@ Mail:
 - Compose asks before discarding, warns before Send stops, wraps recipients, keeps the original when forwarding, and attaches photos and camera shots.
 
 Calendar:
+
 - Jump to any date, scroll the agenda both ways, and create an event by tapping a time.
 - Event details join online meetings and open people; the editor has show as, private and custom repeat.
 
 Contacts:
+
 - A contact whose phone number has no label can be saved again; the Microsoft limits warning no longer shows for your own server's address books.
 - A contact opens as a page, its buttons work in two panes, and its card lists events.
 - Job title and photo for Microsoft contacts, and a read-only address book says why.
@@ -163,6 +181,7 @@ Contacts:
 ## 0.1.5 (2026-11-16)
 
 Features:
+
 - Push for any IMAP server through your own push worker: "Use your own push worker" on every IMAP account.
 
 - Bug fixes and improvements
@@ -174,6 +193,7 @@ Features:
 ## 0.1.3 (2026-11-16)
 
 Features:
+
 - New-mail notifications for every account, when iOS lets the app check (may be late or missed).
 - Background refresh switch in Settings.
 - Bug fixes and improvements
@@ -186,6 +206,7 @@ Features:
 ## 0.1.0 (2026-11-12)
 
 Features:
+
 - Dovecot support.
 - General IMAP support.
 - Basic Microsoft support.
@@ -193,6 +214,7 @@ Features:
 - Send diagnostics.
 
 Improvements:
+
 - Addresses with non-ASCII characters are sent with SMTPUTF8.
 - An organiser's update or cancellation by mail reaches the calendar on the server at once.
 - Invitation answers reach the organiser as RFC 6638 says.

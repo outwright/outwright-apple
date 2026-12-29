@@ -15,11 +15,27 @@ public final class NotificationsModel: AppDomain {
     /// where push cannot work (no relay or app group, or the sample). Whether push is offered is
     /// the engine's (`push.status`).
     @ObservationIgnored public var support: PushSupport?
+    /// The build names a relay (`OUTWRIGHT_RELAY`), so the engine must offer push: it not doing so is
+    /// our build's fault.
+    @ObservationIgnored public var buildNamesRelay = false
     /// Asks the owner to let Outwright notify, where there is no push to ask through.
     @ObservationIgnored public var notifyPermission: @Sendable () async -> Bool = {
         await NotificationsModel.askNotificationPermission()
     }
     @ObservationIgnored public var notifyAtStart = NotifyAtStart()  // `askToNotifyIfAnyOn`
+    /// Whether iOS lets Outwright refresh in the background (Settings › Outwright › Background App
+    /// Refresh, and Low Power Mode); true where the platform has no such switch.
+    @ObservationIgnored public var backgroundRefreshAllowed: @MainActor () -> Bool = { true }
+    /// Opens Outwright's page in the system's Settings; nil where there is none to open.
+    @ObservationIgnored public var openSystemSettings: (@MainActor () -> Void)?
+    /// Whether the phone lets Outwright notify now; nil where it cannot tell (outside an app bundle).
+    @ObservationIgnored public var notifyAllowed: @Sendable () async -> Bool? = {
+        await NotificationsModel.notificationsAllowedNow()
+    }
+    /// Whether notifying was allowed when the app last came to the front; nil before it looked.
+    @ObservationIgnored var lastAllowed: Bool?
+    /// The look `cameToFront` started, which the next one follows (a test waits on it).
+    @ObservationIgnored var allowedLook: Task<Void, Never>?
     /// The device token APNs gave, and whether the engine has it on this connection.
     @ObservationIgnored public internal(set) var token: Data?
     @ObservationIgnored var tokenHanded = false
@@ -42,6 +58,16 @@ public final class NotificationsModel: AppDomain {
     }
     /// The reminders planned again after the bell changed.
     @ObservationIgnored var doNotDisturbReplan: Task<Void, Never>?
+    /// How each account's push stands as the engine's `push` broadcast told it; none for an account it
+    /// has not told of (or whose switch was just asked for, until the engine answers).
+    public internal(set) var pushStates: [String: PushState] = [:]
+    /// What the owner last asked of each account's push (on or off) in this run.
+    @ObservationIgnored var pushWanted: [String: Bool] = [:]
+    /// How many `push` broadcasts of each account the switches are still being shown.
+    var pushShowing: [String: Int] = [:]
+    @ObservationIgnored var toggles: [WeakNotificationsToggle] = []
+    /// What waits for an account's switch to end (`awaitPushEnd`).
+    @ObservationIgnored var pushEndWaits: [String: [PushEndWait]] = [:]
     /// The engine did not keep the owner's last Do Not Disturb: over the list until it keeps one or
     /// the owner taps it away.
     public var doNotDisturbNotTold = false
@@ -93,17 +119,6 @@ extension NotificationsModel {
             // A renewal that finished meanwhile already had the token.
             guard let self, lastRenewal == nil else { return }
             _ = await renew(after: !handedBefore)
-        }
-    }
-
-    /// Waits until the engine has the device token, for `limit` at most: switching push on right
-    /// after registering can come before APNs has answered.
-    func waitForPushToken(within limit: Duration = .seconds(5)) async {
-        let step = Duration.milliseconds(50)
-        var waited = Duration.zero
-        while !tokenHanded, waited < limit {
-            try? await Task.sleep(for: step)
-            waited += step
         }
     }
 
@@ -203,6 +218,48 @@ extension NotificationsModel {
         }
     }
 
+    /// The app came to the front: when notifying is allowed now and was not yet seen allowed in this
+    /// launch (the owner answered the question, which the first reminder asks without waiting, or
+    /// turned it on in Settings), the engine hands every reminder over again, those the phone refused
+    /// while not allowed included (#322). Once a launch at most, unless it is turned off again.
+    public func cameToFront() {
+        let previous = allowedLook
+        let read = notifyAllowed
+        allowedLook = Task {
+            await previous?.value
+            guard let now = await read() else { return }
+            // Not yet seen allowed in this launch (nil too: a slow launch's first look can come after
+            // the answer, the reminders handed over while the question was open refused).
+            guard now, lastAllowed != true else {
+                lastAllowed = now
+                return
+            }
+            // Kept as not allowed until the engine took the hand-over, so the next look tries again.
+            if await onEngine({ client throws(ClientError) in try await client.remindersAgain() }) != nil {
+                lastAllowed = true
+            }
+        }
+    }
+
+    /// The owner allowed notifications in answer to the question the first reminder asked: every
+    /// reminder is handed over again, those refused while it was open included (#322).
+    public func notificationsGranted() {
+        let previous = allowedLook
+        allowedLook = Task {
+            await previous?.value
+            if await onEngine({ client throws(ClientError) in try await client.remindersAgain() }) != nil {
+                lastAllowed = true
+            }
+        }
+    }
+
+    /// Whether the phone lets Outwright notify now; nil outside an app bundle (a test run).
+    nonisolated static func notificationsAllowedNow() async -> Bool? {
+        guard ["app", "appex"].contains(Bundle.main.bundleURL.pathExtension) else { return nil }
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        return status == .authorized || status == .provisional
+    }
+
     /// Asks the owner to allow notifications, where there is no push to ask through.
     nonisolated static func askNotificationPermission() async -> Bool {
         // Outside an app bundle (a test run) there is no notification centre.
@@ -211,9 +268,9 @@ extension NotificationsModel {
             ?? false
     }
 
-    /// The account's Notifications switch, with the build's alternative.
+    /// The account's Notifications switch.
     func notificationsToggle(for account: EngineAccount) -> NotificationsToggleModel {
-        NotificationsToggleModel(account: account, app: app, alternative: app?.modules.pushAlternative)
+        NotificationsToggleModel(account: account, app: app)
     }
 
     /// A new account's notifications go on at once, as its Notifications switch would put them.
@@ -239,4 +296,90 @@ struct PushRenewing {
     let connection: ObjectIdentifier
     let number: Int
     let task: Task<PushRenewal?, Never>
+}
+
+/// Push's state as the engine's `push` broadcast tells it (`pushStates`), and the switches that show it.
+extension NotificationsModel {
+    /// A `push` broadcast: each account's state kept, what it ended with written as the switch's
+    /// setting (push on, or an account whose server has no push or never answered the owner's switch, is
+    /// switched on with local notices), and the switches shown told.
+    func pushBroadcast(_ changes: [PushChange]) {
+        guard !changes.isEmpty else { return }
+        // Each is shown to the switches before its account stops working, so a switch works until its message is there.
+        for change in changes {
+            pushStates[change.account] = change.state
+            pushShowing[change.account, default: 0] += 1
+        }
+        Task { [weak self] in
+            for change in changes { await self?.pushEnded(change) }
+        }
+    }
+
+    private func pushEnded(_ change: PushChange) async {
+        // No push to be had for the account (a server without it, an engine without it, or one that
+        // took it and never answered the owner's switch): its notices come from background refresh. A
+        // server that never answered a renewal or a webhook test leaves the switch as it is.
+        let noPush = [PushState.failed(code: "push_unsupported"), .failed(code: "push_not_offered")]
+        let unanswered = change.state == .failed(code: "push_not_set_up") && pushWanted[change.account] == true
+        let local = noPush.contains(change.state) || unanswered
+        if change.state == .enabled || local {
+            let key = "notifications.\(change.account)"
+            _ = await onEngineResult { client throws(ClientError) in try await client.setSetting(key, to: true) }
+        }
+        toggles.removeAll { $0.model == nil }
+        for entry in toggles where entry.model?.accountID == change.account {
+            await entry.model?.pushChanged(change.state)
+        }
+        defer { pushShowing[change.account] = (pushShowing[change.account] ?? 1) - 1 }
+        // Once ended, what the owner asked for is done with: a later failure is nobody's wish.
+        if !change.state.isOnItsWay {
+            pushWanted[change.account] = nil
+            for wait in pushEndWaits.removeValue(forKey: change.account) ?? [] { wait.end(change.state) }
+        }
+    }
+
+    /// Starts waiting for the account's switch to end: ask before the switch is asked of the engine, so
+    /// the broadcast that ends it is never missed.
+    func awaitPushEnd(_ account: String) -> PushEndWait {
+        let wait = PushEndWait()
+        pushEndWaits[account, default: []].append(wait)
+        return wait
+    }
+
+    /// The broadcasts that would tell are lost (or the engine is gone): what waits for a switch's end
+    /// gives up.
+    func endPushEndWaits() {
+        let waits = pushEndWaits
+        pushEndWaits = [:]
+        for entry in waits.values.joined() { entry.end(.failed(code: nil)) }
+    }
+
+    /// APNs gave no device token: the switches waiting for it end as failed, as the engine would
+    /// tell it, so none spins for a token that does not come.
+    public func pushRegistrationFailed() {
+        let waiting = pushStates.filter { $0.value == .failed(code: "no_device_token") }.keys
+        pushBroadcast(waiting.map { PushChange(account: $0, state: .failed(code: "no_registration")) })
+    }
+
+    /// The broadcasts were lost: a switch on its way is read from the engine again.
+    func pushBroadcastsLost() {
+        endPushEndWaits()
+        for (id, state) in pushStates where state.isOnItsWay { pushStates[id] = nil }
+        toggles.removeAll { $0.model == nil }
+        let shown = toggles.compactMap(\.model)
+        Task { for model in shown { await model.load() } }
+    }
+}
+
+extension PushState {
+    /// The switch is not settled: on its way, or waiting for the device token, which carries it out.
+    var isOnItsWay: Bool {
+        self == .pending || self == .failed(code: "no_device_token")
+    }
+}
+
+@MainActor
+final class WeakNotificationsToggle {
+    weak var model: NotificationsToggleModel?
+    init(_ model: NotificationsToggleModel) { self.model = model }
 }

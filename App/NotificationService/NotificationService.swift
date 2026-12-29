@@ -10,19 +10,26 @@ import UserNotifications
 /// the one-shot engine of this build's composition on the app group's home.
 final class NotificationService: UNNotificationServiceExtension {
     private let reception = PushReception(
-        words: PushWords(protectedBody: String(localized: "push.encrypted")) { count in
+        words: PushWords(
+            protectedBody: String(localized: "push.encrypted"),
+            nothingNew: PushNoticeText(
+                title: String(localized: "push.nothingNew.title"), body: String(localized: "push.nothingNew.body"))
+        ) { count in
             String(localized: "push.newMessages \(count)")
         },
         hasContainer: { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil },
         homeRequests: EngineBuild.value("OutwrightAppGroup").map {
             DarwinHomeRequests(appGroup: $0) as any HomeRequests
         } ?? NoHomeRequests(),
+        log: PhoneLog.at(appGroup: EngineBuild.value("OutwrightAppGroup")),
         open: { appGroup in await NotificationService.open(appGroup: appGroup) })
 
     override func didReceive(
         _ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
     ) {
-        reception.receive(request.content, appGroup: EngineBuild.value("OutwrightAppGroup"), deliver: contentHandler)
+        reception.receive(
+            request.content, id: request.identifier, appGroup: EngineBuild.value("OutwrightAppGroup"),
+            deliver: contentHandler)
     }
 
     override func serviceExtensionTimeWillExpire() {
@@ -34,7 +41,7 @@ final class NotificationService: UNNotificationServiceExtension {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 guard let services = ExtensionComposition.services() else {
-                    continuation.resume(returning: .failed)
+                    continuation.resume(returning: .failed(cause: "noServices"))
                     return
                 }
                 do throws(EngineHostError) {
@@ -45,7 +52,7 @@ final class NotificationService: UNNotificationServiceExtension {
                 } catch .running {
                     continuation.resume(returning: .held)
                 } catch {
-                    continuation.resume(returning: .failed)
+                    continuation.resume(returning: .failed(cause: PhoneLog.cause(error)))
                 }
             }
         }

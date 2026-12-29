@@ -86,10 +86,9 @@ extension SearchModel {
         await resultsSettled()
     }
 
-    /// Whether a search on the servers ended by the engine failing it, not by being cancelled or by
-    /// an engine that is only suspended or starting.
+    /// Whether a search on the servers ended by the engine failing it, not by being cancelled.
     private func engineFailed(_ error: ClientError) -> Bool {
-        if Task.isCancelled || app.engineAnswersLater(error) { return false }
+        if Task.isCancelled { return false }
         if case .engine(code: "cancelled", _, _) = error { return false }
         return true
     }
@@ -219,12 +218,12 @@ extension SearchModel {
         }
         if chip == .all || chip == .events {
             // Under All one more than shown, to know whether there is more.
-            let events = await events(text, limit: chip == .all ? Self.allLimit + 1 : Self.peopleLimit)
+            let events = await events(text, limit: chip == .all ? limits.all + 1 : limits.people)
             if events == nil { broke = true }
             found.events = events ?? []
         }
         if chip == .all {
-            found.suggestions = await suggestions(text, limit: Self.allLimit + 1)
+            found.suggestions = await suggestions(text, limit: limits.all + 1)
         }
         guard wanted == generation, !Task.isCancelled else { return nil }
         return (found, broke)
@@ -233,8 +232,9 @@ extension SearchModel {
     /// The people known that `text` matches, and the contacts the engine finds for it (nil when its
     /// search failed).
     private func peopleFound(_ text: String) async -> (known: [Address], contacts: [SearchPerson]?) {
+        let limit = limits.people
         let contacts = await searched { client throws(ClientError) in
-            try await client.searchContacts(text, limit: Self.peopleLimit)
+            try await client.searchContacts(text, limit: limit)
         }
         // The people known are looked through off the main actor: there may be many.
         let known = people
@@ -277,21 +277,22 @@ extension SearchModel {
         return ask
     }
 
-    /// The mail the search finds, newest first, up to `localLimit` and at most `maxPages` pages; nil
+    /// The mail the search finds, newest first, up to `limits.local` and at most `limits.pages` pages; nil
     /// when the engine could not be searched.
     private func mail(_ ask: MailSearchAsk) async -> [MailRow]? {
+        let limits = limits
         let found = await searched { client throws(ClientError) -> [MailRow] in
             var page = try await client.search(ask, limit: 100)
             var all = page.rows
             var pages = 1
-            while all.count < Self.localLimit, pages < Self.maxPages, let cursor = page.next {
+            while all.count < limits.local, pages < limits.pages, let cursor = page.next {
                 page = try await client.search(ask, cursor: cursor)
                 all += page.rows
                 pages += 1
             }
             return all
         }
-        return found.map { Array($0.prefix(Self.localLimit)) }
+        return found.map { Array($0.prefix(limits.local)) }
     }
 
     /// The files of the mail the search finds whose bodies are held; nil when they could not be read.
@@ -311,14 +312,14 @@ extension SearchModel {
         switch chip {
         case .all:
             var more = Set<SearchSection.Kind>()
-            if found.people.count > Self.allLimit { more.insert(.people) }
-            if found.events.count > Self.allLimit { more.insert(.events) }
-            if found.suggestions.count > Self.allLimit { more.insert(.suggestions) }
+            if found.people.count > limits.all { more.insert(.people) }
+            if found.events.count > limits.all { more.insert(.events) }
+            if found.suggestions.count > limits.all { more.insert(.suggestions) }
             moreFound = more
-            return Array(found.suggestions.prefix(Self.allLimit)).map(SearchResult.suggestion)
-                + Array(found.people.prefix(Self.allLimit)).map(SearchResult.person)
+            return Array(found.suggestions.prefix(limits.all)).map(SearchResult.suggestion)
+                + Array(found.people.prefix(limits.all)).map(SearchResult.person)
                 + found.messages.map(SearchResult.message)
-                + Array(found.events.prefix(Self.allLimit)).map(SearchResult.event)
+                + Array(found.events.prefix(limits.all)).map(SearchResult.event)
                 + found.files.map(SearchResult.file)
         case .mail:
             return found.messages.map(SearchResult.message)
@@ -351,17 +352,18 @@ extension SearchModel {
             found.append(person)
         }
         let others = matched + senders.map { Address(name: $0.from.name, email: $0.from.email) }
-        for address in others where found.count < Self.peopleLimit {
+        for address in others where found.count < limits.people {
             let key = address.email.lowercased()
             guard !key.isEmpty, seen.insert(key).inserted else { continue }
             found.append(SearchPerson(address: address))
         }
-        return Array(found.prefix(Self.peopleLimit))
+        return Array(found.prefix(limits.people))
     }
 
     /// Completions of the word being typed (the letters and digits at the end of `text`), with all
     /// that comes before it kept as typed. None once the text ends in anything else.
-    func suggestions(_ text: String, limit: Int = allLimit) async -> [String] {
+    func suggestions(_ text: String, limit: Int? = nil) async -> [String] {
+        let limit = limit ?? limits.all
         var start = text.endIndex
         var count = 0
         while start > text.startIndex, count < 64 {

@@ -16,6 +16,8 @@ public struct PushAccountStatus: Sendable, Hashable, Decodable {
     public var isAddressActive: Bool
     /// The address was dropped since it was last handed out.
     public var isAddressDropped: Bool
+    /// Whether push wakes the phone for the alerting folders too, not the Inbox alone.
+    public var coversFolders: Bool = false
 
     public init(
         account: String, isEnabled: Bool, guide: String?, address: String?,
@@ -31,7 +33,7 @@ public struct PushAccountStatus: Sendable, Hashable, Decodable {
 
     enum CodingKeys: String, CodingKey {
         case account, isEnabled = "enabled", guide, address
-        case isAddressActive = "address_active", isAddressDropped = "address_dropped"
+        case isAddressActive = "address_active", isAddressDropped = "address_dropped", coversFolders = "folders"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -47,6 +49,7 @@ public struct PushAccountStatus: Sendable, Hashable, Decodable {
         address = try text(.address)
         isAddressActive = try flag(.isAddressActive)
         isAddressDropped = try flag(.isAddressDropped)
+        coversFolders = try flag(.coversFolders)
     }
 }
 
@@ -167,16 +170,26 @@ extension EngineClient {
             .changed ?? true
     }
 
-    /// Switches the account's push on (`push.enable`); answers whether it is on.
+    /// Switches the account's push on (`push.enable`); answers whether it is on. With `wait` false
+    /// the engine keeps the wish and answers it at once (`true`), and says how it went by the `push`
+    /// broadcast (`EngineEvent.pushChanges`).
     @discardableResult
-    public func enablePush(account: String) async throws(ClientError) -> Bool {
-        try await call("push.enable", ["account": account], as: PushSwitched.self).value.enabled
+    public func enablePush(account: String, wait: Bool = true) async throws(ClientError) -> Bool {
+        try await call("push.enable", Self.pushSwitchParams(account, wait: wait), as: PushSwitched.self).value.enabled
     }
 
-    /// Switches the account's push off (`push.disable`); answers whether it is still on.
+    /// Switches the account's push off (`push.disable`); answers whether it is still on. With `wait`
+    /// false the engine keeps the wish and answers it at once (`false`), and says how it went by the
+    /// `push` broadcast.
     @discardableResult
-    public func disablePush(account: String) async throws(ClientError) -> Bool {
-        try await call("push.disable", ["account": account], as: PushSwitched.self).value.enabled
+    public func disablePush(account: String, wait: Bool = true) async throws(ClientError) -> Bool {
+        try await call("push.disable", Self.pushSwitchParams(account, wait: wait), as: PushSwitched.self).value.enabled
+    }
+
+    private static func pushSwitchParams(_ account: String, wait: Bool) -> [String: String] {
+        var params = ["account": account]
+        if !wait { params["wait"] = "no" }
+        return params
     }
 
     /// Keeps the device and every subscription alive with the relay and the servers, and sets push up
@@ -244,5 +257,48 @@ extension EngineClient {
             params["upload"] = try await upload(registry)
         }
         return try await call("push.import_registry", params, as: PushRegistryImported.self).value
+    }
+}
+
+/// How an account's push stands as the `push` broadcast tells it.
+public enum PushState: Sendable, Equatable {
+    /// The switch is on its way.
+    case pending
+    /// Push is on.
+    case enabled
+    /// Push is off.
+    case disabled
+    /// The switch failed, with the failure's code when it has one (`push_limit`, `push_not_set_up`, …).
+    case failed(code: String?)
+}
+
+/// One account's push changed, from the `push` broadcast.
+public struct PushChange: Sendable, Equatable {
+    public let account: String
+    public let state: PushState
+
+    public init(account: String, state: PushState) {
+        self.account = account
+        self.state = state
+    }
+}
+
+extension EngineEvent {
+    /// The accounts a `push` broadcast tells of; none for any other event. An entry without an id or
+    /// with a state unknown here is left out, and a field unknown here is ignored.
+    public var pushChanges: [PushChange] {
+        guard type == "push", case .array(let entries)? = payload?["accounts"] else { return [] }
+        return entries.compactMap { entry in
+            guard let id = entry["id"]?.string, !id.isEmpty, let state = entry["state"]?.string else { return nil }
+            switch state {
+            case "pending": return PushChange(account: id, state: .pending)
+            case "on": return PushChange(account: id, state: .enabled)
+            case "off": return PushChange(account: id, state: .disabled)
+            case "failed":
+                let code = entry["code"]?.string
+                return PushChange(account: id, state: .failed(code: code?.isEmpty == false ? code : nil))
+            default: return nil
+            }
+        }
     }
 }

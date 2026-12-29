@@ -3,23 +3,22 @@
 
 import SwiftUI
 
-/// The sync settings' sections (L142), the same on the phone and the Mac: how far back mail is
-/// kept, and what is downloaded ahead and how much room it may take. Each row shows once the
-/// engine has given its setting.
+/// An account's sync settings on its page (L142), the same on the phone and the Mac: how far back its
+/// mail is kept, what is downloaded ahead, and its folders (L143). Each row shows once the engine has
+/// given its setting. The space the downloads may take is the device's, in General.
 struct MailSyncSections: View {
     let app: AppModel
-    /// The first section is headed "Mail sync"; off where the page is titled so already.
-    let headed: Bool
+    let account: String
     @State private var settings: MailSyncSettings
 
-    init(app: AppModel, headed: Bool = true) {
+    init(app: AppModel, account: String) {
         self.app = app
-        self.headed = headed
-        _settings = State(initialValue: MailSyncSettings(app: app))
+        self.account = account
+        _settings = State(initialValue: MailSyncSettings(app: app, account: account))
     }
 
     /// The downloads' settings, whose refusal shows under their section.
-    private static let downloads: [MailSyncSettings.Key] = [.fetchAhead, .onMobileData, .largestMessage, .space]
+    private static let downloads: [MailSyncSettings.Key] = [.fetchAhead, .onMobileData, .largestMessage]
 
     var body: some View {
         Group {
@@ -27,7 +26,7 @@ struct MailSyncSections: View {
                 Section {
                     Text(ui: "The list couldn't be read. Try again.").foregroundStyle(Theme.delete)
                 } header: {
-                    if headed { Text(ui: "Mail sync") }
+                    Text(ui: "Mail sync")
                 }
             }
             if let window = settings.select(.window) {
@@ -35,14 +34,14 @@ struct MailSyncSections: View {
                     picker(.window, window) { Text(ui: "Keep mail for the last") }
                         .accessibilityIdentifier("settings.sync.window")
                 } header: {
-                    if headed { Text(ui: "Mail sync") }
+                    Text(ui: "Mail sync")
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(
                             ui: """
                                 Mail from this time is kept up to date on this device and ready to read. \
                                 A longer time brings in older mail; a shorter one removes nothing. \
-                                Older mail still comes when you scroll to it. The same for every account.
+                                Older mail still comes when you scroll to it.
                                 """)
                         if settings.notSaved(.window) {
                             Text(ui: "Could not be saved").foregroundStyle(Theme.delete)
@@ -64,27 +63,18 @@ struct MailSyncSections: View {
                             .disabled(!ahead)
                             .accessibilityIdentifier("settings.sync.largestMessage")
                     }
-                    if let space = settings.select(.space) {
-                        picker(.space, space) { Text(ui: "Space for downloaded mail") }
-                            .disabled(!ahead)
-                            .accessibilityIdentifier("settings.sync.space")
-                    }
                 } header: {
                     Text(ui: "Downloads")
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(
-                            ui: """
-                                Mail is downloaded ahead so it opens at once. When the space is full, \
-                                the oldest mail you have not opened lately is removed from this device \
-                                to make room; nothing is removed from the server.
-                                """)
+                        Text(ui: "Mail is downloaded ahead so it opens at once.")
                         if Self.downloads.contains(where: settings.notSaved) {
                             Text(ui: "Could not be saved").foregroundStyle(Theme.delete)
                         }
                     }
                 }
             }
+            FolderSyncSection(app: app, account: account)
         }
         // Read again each time the engine answers again, so a page opened while it was starting or
         // suspended fills once it answers.
@@ -116,16 +106,46 @@ struct MailSyncSections: View {
     }
 }
 
-/// The sync settings on a page of their own, as the phone's Settings opens them.
-struct MailSyncView: View {
+/// The space downloaded mail may take, one limit for the device: General's row.
+struct DownloadSpaceSection: View {
     let app: AppModel
+    @State private var settings: MailSyncSettings
+
+    init(app: AppModel) {
+        self.app = app
+        _settings = State(initialValue: MailSyncSettings(app: app))
+    }
 
     var body: some View {
-        Form {
-            MailSyncSections(app: app, headed: false)
+        Group {
+            if let space = settings.select(.space) {
+                Section {
+                    Picker(selection: Binding {
+                        space.value
+                    } set: { value in
+                        Task { await settings.set(.space, to: value) }
+                    }) {
+                        ForEach(space.choices) { choice in
+                            choice.amount.text.tag(choice.value)
+                        }
+                    } label: {
+                        Text(ui: "Space for downloaded mail")
+                    }
+                    .accessibilityIdentifier("settings.sync.space")
+                } footer: {
+                    if settings.notSaved(.space) {
+                        Text(ui: "Could not be saved").foregroundStyle(Theme.delete)
+                    } else {
+                        Text(
+                            ui: """
+                                When the space is full, the oldest mail you have not opened lately is removed \
+                                from this device to make room; nothing is removed from the server.
+                                """)
+                    }
+                }
+            }
         }
-        .navigationTitle(Text(ui: "Mail sync"))
-        .inlineNavigationTitle()
+        .task(id: app.engineAnswers) { await settings.load() }
     }
 }
 

@@ -7,16 +7,21 @@ public import SwiftUI
 /// module registers a topic with the id, so it never leads nowhere.
 public struct HelpLink: View {
     let id: String
+    /// The link's text; nil: "Learn more".
+    let label: String?
     @Environment(AppModel.self) private var app: AppModel?
     @State private var isOpen = false
 
-    public init(_ id: String) {
+    public init(_ id: String, label: String? = nil) {
         self.id = id
+        self.label = label
     }
 
     public var body: some View {
         if let topic = app.flatMap({ HelpTopic.topic(id, in: $0.modules.helpTopics) }) {
-            Button { isOpen = true } label: { Text(ui: "Learn more") }
+            Button { isOpen = true } label: {
+                if let label { Text(verbatim: label) } else { Text(ui: "Learn more") }
+            }
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier("help.learnMore.\(id)")
                 .closesForQuit($isOpen)

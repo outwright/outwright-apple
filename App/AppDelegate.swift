@@ -55,6 +55,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error
     ) {
         // No token: switching push on says it could not, and the next launch asks again.
+        OutwrightApp.log?.note("push.register", PhoneLog.cause(error))
+        Task { @MainActor in OutwrightApp.shared?.push.pushRegistrationFailed() }
     }
 
     /// The relay's background wake (`PhonePush.isWake`) a day before something of push lapses: push

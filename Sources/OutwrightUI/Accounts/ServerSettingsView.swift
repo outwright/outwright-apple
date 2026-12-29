@@ -73,10 +73,10 @@ struct ServerSettingsView: View {
         }
         .navigationTitle(Text(ui: "Server settings"))
         .inlineNavigationTitle()
-        // The hidden back button also stops the edge swipe; the Settings sheet is held the same way.
+        // The hidden back button also stops the edge swipe; the Mac's ‹ is held the same way.
         .navigationBarBackButtonHidden(model.isBlanking)
         .interactiveDismissDisabled(model.isBlanking)
-        .holdsPageSheet(model.isBlanking)
+        .holdsPage(model.isBlanking)
         .onChange(of: model.isBlanking, initial: true) { _, blanking in holdsSheet = blanking }
         .onDisappear { holdsSheet = false }
         .toolbar {

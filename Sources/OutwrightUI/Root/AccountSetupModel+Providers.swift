@@ -31,15 +31,18 @@ extension AccountSetupModel {
 
     /// Signs in with `provider` in the browser: a new account, or one signed in again (`email`
     /// fills in the page, and may be empty). Signing in again is told apart by the account
-    /// already being listed.
-    func signIn(email: String, provider: String) async throws(ProviderSignInError) -> EngineAccount {
+    /// already being listed. `servers` are a new own-server account's servers and sides as Add
+    /// account's form holds them.
+    func signIn(
+        email: String, provider: String, servers: AccountAddition? = nil, isSwitch: Bool = false
+    ) async throws(ProviderSignInError) -> EngineAccount {
         signingInProviders.insert(provider)
         defer { signingInProviders.remove(provider) }
         // A task of its own, so closing the sheet cancels the engine's sign-in (`cancelSignIn`).
         let task = Task { [weak self] () -> Result<EngineAccount, ClientError> in
             guard let self else { return .failure(.closed) }
             return await onEngineResult { client throws(ClientError) in
-                try await client.signIn(email: email, provider: provider)
+                try await client.signIn(email: email, provider: provider, servers: servers)
             }
         }
         signInTask = task
@@ -52,7 +55,9 @@ extension AccountSetupModel {
             return account
         case .failure(let error):
             // Closed by the owner: nothing to say.
-            throw task.isCancelled ? .cancelled : Self.signInError(error)
+            let told = await app?.modules.faults?.goes("signin.\(provider).registration") ?? false
+            throw task.isCancelled ? .cancelled : Self.signInError(
+                error, isSwitch: isSwitch, registrationTold: told)
         }
     }
 
@@ -63,12 +68,27 @@ extension AccountSetupModel {
     }
 
     /// A failed sign-in in the owner's words; a cancelled one says nothing. The engine's reason
-    /// (its payload's `reason`) tells apart what the owner can do about it.
-    static func signInError(_ error: ClientError) -> ProviderSignInError {
+    /// (its payload's `reason`) tells apart what the owner can do about it. A switch to the server's
+    /// sign-in (`isSwitch`) that the server's error stopped says the password still works.
+    static func signInError(
+        _ error: ClientError, isSwitch: Bool = false, registrationTold: Bool = false
+    ) -> ProviderSignInError {
         guard case .engine(let code, _, let payload) = error else {
-            return .failed(L10n.string("Outwright couldn't sign in. Try again."))
+            return .failed(L10n.string("Outwright couldn't sign in, and nothing was changed."))
         }
-        if let reason = payload?["reason"]?.string, let text = signInReasons[reason] {
+        if payload?["reason"]?.string == "not_granted" {
+            return .failed(notGrantedText(payload?["not_granted"]))
+        }
+        if payload?["reason"]?.string == "server_error", isSwitch {
+            // swiftlint:disable:next line_length
+            return .failed(L10n.string("Your server's sign-in answered with an error, so nothing was changed. The account still signs in with its password. Whoever runs the server can look into it."))
+        }
+        let reason = payload?["reason"]?.string
+        if reason == "registration" {
+            // Our app registration is at fault: said so, and that we know only when the report goes.
+            return .failed(L10n.string(registrationTold ? Self.registrationTold : Self.registrationUntold))
+        }
+        if let reason, let text = signInReasons[reason] {
             return .failed(L10n.string(text))
         }
         switch code {
@@ -76,15 +96,45 @@ extension AccountSetupModel {
         case "declined": return .failed(L10n.string(signInReasons["declined"] ?? ""))
         case "refused": return .failed(L10n.string(signInReasons["other_account"] ?? ""))
         case "resolve_failed": return .failed(L10n.string("This address can't be signed in to here."))
-        default: return .failed(L10n.string("Outwright couldn't sign in. Try again."))
+        default: return .failed(L10n.string("Outwright couldn't sign in, and nothing was changed."))
         }
     }
+
+    /// A switch to the own server's sign-in that granted less than the account uses: the sides not
+    /// granted (`mail`, `calendars`, `contacts`) in the owner's words, and the password kept.
+    private static func notGrantedText(_ sides: JSONValue?) -> String {
+        var named: [String] = []
+        if case .array(let items) = sides {
+            for side in items.prefix(8) {
+                guard let text = side.string.flatMap({ sideNames[$0] }) else { continue }
+                let word = L10n.string(text)
+                if !named.contains(word) { named.append(word) }
+            }
+        }
+        if named.isEmpty { named = [L10n.string(sideNames["mail"] ?? "")] }
+        let list = named.formatted(.list(type: .and))
+        return String(format: L10n.string("Your server didn't give access to %@. Your password is kept."), list)
+    }
+
+    /// The account's sides as a sentence names them.
+    static let sideNames: [String: String] = [
+        "mail": "your mail", "calendars": "your calendars", "contacts": "your contacts"
+    ]
+
+    /// The fault is ours (our registration with the provider), and we have been told.
+    static let registrationTold = "Outwright couldn't sign in because of a fault on our side, "
+        + "and nothing was changed. We've been told and are fixing it."
+    /// The same, when the report does not go to us.
+    static let registrationUntold = "Outwright couldn't sign in because of a fault on our side, "
+        + "and nothing was changed. Try again later."
 
     /// What the owner is told for each reason the engine gives a failed sign-in.
     static let signInReasons: [String: String] = [
         "declined": "You declined Outwright's access to the account.",
         "needs_approval": "Your organisation must approve Outwright first.",
         "unreachable": "Can't reach the sign-in. Check the connection and try again.",
+        // swiftlint:disable:next line_length
+        "server_error": "Your server's sign-in answered with an error, so nothing was changed. Whoever runs the server can look into it.",
         "no_address": "The sign-in didn't say which address signed in.",
         "already_added": DeviceKind.naming("This address is already on the phone."),
         "other_account": "That's another account. Sign in with this account's address; nothing was changed."
@@ -105,12 +155,32 @@ extension AccountSetupModel {
     /// password is changed as any password is, in the account's settings).
     func needsSignInAgain(_ account: String) -> Bool {
         guard let app, let found = app.engineAccounts.first(where: { $0.id == account }),
-            provider(of: found)?.signIn == .browser
+            provider(of: found)?.signIn == .browser || signsInOnOwnServersPage(found)
         else {
             return false
         }
         if found.sync.state == .signInNeeded { return true }
-        return app.syncProblems.contains { $0.id == account && $0.problem == .signInAgain }
+        return app.syncProblems.contains {
+            $0.id == account && ($0.problem == .signInAgain || $0.problem == .signInFirst)
+        }
+    }
+
+    /// The sign-in the account needs is its first on this device.
+    func signsInFirst(_ account: String) -> Bool {
+        app?.syncProblems.contains { $0.id == account && $0.problem == .signInFirst } ?? false
+    }
+
+    /// An account on the owner's own server that signs in on its server's page (OAuth), as its
+    /// settings say.
+    func signsInOnOwnServersPage(_ account: EngineAccount) -> Bool {
+        AppModel.isStandard(account.provider) && app?.accountDetails[account.id]?.signsInWithBrowser == true
+    }
+
+    /// Who signs the account in again in the browser: its provider in this build, or its own
+    /// server for one that signs in on its page; nil for one that signs in with a password.
+    func signInAgainProvider(of account: EngineAccount) -> String? {
+        if provider(of: account) != nil { return account.provider }
+        return signsInOnOwnServersPage(account) ? AppModel.standard : nil
     }
 
     /// A sign-in in the browser with the provider is under way.

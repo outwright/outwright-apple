@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Block Sender" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Blockera avsändare"
+          }
+        }
+      }
+    },
     "Outwright Help" : {
       "localizations" : {
         "en" : {
@@ -321,6 +331,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Spara"
+          }
+        }
+      }
+    },
+    "Send" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skicka"
+          }
+        }
+      }
+    },
+    "Print…" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skriv ut…"
           }
         }
       }
@@ -751,6 +781,54 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nyheter i Outwright"
+          }
+        }
+      }
+    },
+    "Format" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Format"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Format"
+          }
+        }
+      }
+    },
+    "Couldn't check for updates because of a fault on our side. We've been told and are fixing it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't check for updates because of a fault on our side. We've been told and are fixing it."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det gick inte att söka efter uppdateringar på grund av ett fel hos oss. Vi har fått veta det och åtgärdar det."
+          }
+        }
+      }
+    },
+    "Couldn't check for updates because of a fault on our side. Try again later." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't check for updates because of a fault on our side. Try again later."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det gick inte att söka efter uppdateringar på grund av ett fel hos oss. Försök igen senare."
           }
         }
       }

@@ -45,4 +45,25 @@ private func started(_ engine: ScriptedEngine) async throws -> EngineClient {
             #expect(try await client.run(CommandRequest(command: "still")).type == "result")
         }
     }
+
+    /// A `push` broadcast of any fields and values, or of random bytes, is read or left out, never a trap.
+    @Test func aPushBroadcastOfAnyFieldsReadsWithoutTrapping() async throws {
+        var rng = SystemRandomNumberGenerator()
+        let values = ["true", "null", "0", "\"\"", "\"on\"", "\"failed\"", "\"pending\"", "[]", "{}", "1e999", "\"\\u0000\""]
+        let keys = ["id", "state", "code", "other"]
+        for _ in 0..<300 {
+            let entries = (0..<Int.random(in: 0...4, using: &rng)).map { _ in
+                let fields = keys.filter { _ in Bool.random(using: &rng) }
+                    .map { "\"\($0)\":\(values.randomElement(using: &rng) ?? "null")" }
+                return "{\(fields.joined(separator: ","))}"
+            }
+            let accounts = Bool.random(using: &rng) ? "[\(entries.joined(separator: ","))]" : (values.randomElement(using: &rng) ?? "null")
+            let line = Data("{\"protocol\":1,\"type\":\"push\",\"payload\":{\"accounts\":\(accounts)}}".utf8)
+            if let event = try? JSONDecoder().decode(EngineEvent.self, from: line) { _ = event.pushChanges }
+        }
+        for _ in 0..<200 {
+            let bytes = Data((0..<Int.random(in: 0...300, using: &rng)).map { _ in UInt8.random(in: 0...255, using: &rng) })
+            if let event = try? JSONDecoder().decode(EngineEvent.self, from: bytes) { _ = event.pushChanges }
+        }
+    }
 }

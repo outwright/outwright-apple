@@ -19,6 +19,25 @@ records) is shown to the owner before a password goes there.
 
 Not read: RFC 6764's TXT `path=` records, Mozilla's autoconfig XML, Microsoft's Autodiscover.
 
+## Sign-in to the owner's own server
+
+Where the owner's own server offers it, an account signs in in the system browser instead of with a password, and keeps only a refresh token, on this device alone.
+
+| Spec | What Outwright does |
+|---|---|
+| draft-ietf-mailmaint-oauth-public-06 | The profile followed: the offer is found without credentials from the servers already found for the address, and asks for the scope `urn:ietf:params:oauth:scope:mail`, plus `…:calendars` and `…:contacts` where the account has that side and the server lists them, and `offline_access` where listed; `prompt=consent` and the typed address as `login_hint`. The token answer's `username` becomes the account's user name, and signing in again as another is refused. A token goes only to the resources the server's metadata names within the registrable domain (Public Suffix List) of the endpoint asked (§ 3.6), and to a host outside the address's domain only after the owner's yes. The refresh token never leaves the device: the setup file carries the account without it, and the receiving device signs in once. |
+| RFC 6749 | The authorization code grant and the refresh token grant, as a public client with no secret. Every metadata, registration and token answer is read up to 64 KiB, over `https` only, with no redirect followed. A refused refresh (`invalid_grant`) asks the owner to sign in again. |
+| RFC 7636 | PKCE with `S256` on every sign-in; a server whose metadata does not list `S256` in `code_challenge_methods_supported` is no offer. |
+| RFC 8252 | The sign-in page opens in the system browser (the sign-in sheet on the phone) and comes back to a listener on `http://127.0.0.1/` on any port. |
+| RFC 9728 | Protected-resource metadata: one request without credentials to the JMAP session (`/.well-known/jmap` on the IMAP host), else the CalDAV, else the CardDAV address; a 401's `WWW-Authenticate: Bearer resource_metadata` names the metadata, else its well-known URL is read. Its `resource` must equal the URL asked; `authorization_servers` names the issuer. |
+| RFC 8414 | The authorization server's metadata from `/.well-known/oauth-authorization-server` inserted between the issuer's host and path, else `/.well-known/openid-configuration` after it; `issuer` must equal the issuer named, exactly. It needs an authorization and a token endpoint and a way for the app to name itself (below); anything less, or any failure, is no offer, and Add account shows the password form. |
+| RFC 7591 | Dynamic registration wherever the server offers a `registration_endpoint`, with no initial access token: `client_name` Outwright, the loopback redirect, the grants `authorization_code` and `refresh_token`, `token_endpoint_auth_method` `none`. The client id is kept per account (two accounts on one server each register); `invalid_client` on a renewal drops it, and the owner signs in again, registering anew. |
+| RFC 8628 | The device authorization grant, for an own server's OAuth account brought to a new device by a pairing: the account carries no refresh token (draft-ietf-mailmaint-oauth-public § 3.10: each device obtains its own authorization, a refresh token never shared), so the new device registers its own client (the grants `authorization_code`, `refresh_token` and `urn:ietf:params:oauth:grant-type:device_code`), asks the server's `device_authorization_endpoint` for a code, and the device it paired with opens the approval page for the owner. It polls at the server's `interval` (5 seconds when none), five seconds more after each `slow_down`, until approved, `access_denied` or `expired_token` (at most 30 minutes). Offered only when the metadata lists the grant type and the endpoint; else the owner signs in on the new device. The profile draft says nothing of this grant; its registration requirements are kept. |
+| draft-ietf-oauth-client-id-metadata-document-03 | Only where the server offers no registration, its metadata says `client_id_metadata_document_supported`, and the build names a client document as its client id; the open-source build names none. |
+| RFC 7628 | OAUTHBEARER for IMAP and SMTP, with the host and port signed in to. For a server whose JMAP and DAV addresses name no metadata, and only in Add account or a sign-in the owner starts, an IMAP server that lists `AUTH=OAUTHBEARER` is sent one meaningless token: its failure answer's `openid-configuration` names the issuer. |
+| RFC 8707 | One `resource` parameter per endpoint the token is for: the JMAP and DAV URLs, and the bare IMAP and SMTP host names. A server that ignores them still works. |
+| RFC 9207 | The authorization response's `iss`, where present, must be the issuer exactly, and is required when the metadata says `authorization_response_iss_parameter_supported`. |
+
 ## Transport
 
 | Spec | What Outwright does |
@@ -51,6 +70,27 @@ Not read: RFC 6764's TXT `path=` records, Mozilla's autoconfig XML, Microsoft's 
 | RFC 4731 | ESEARCH: search answers as UID ranges, and a count without the list. |
 | RFC 3516 | BINARY: attachments decoded by the server, where offered. |
 | RFC 5530 | `[ALREADYEXISTS]`: creating a folder that exists is no failure; `[NONEXISTENT]`: deleting one already gone is none either. |
+
+## Mail: blocked senders
+
+Block sender files a sender's later mail into Junk on the server where it can, else the engine moves it as it syncs.
+
+| Spec | What Outwright does |
+|---|---|
+| RFC 5228 | Sieve: one rule, `if address :is :all "from" [...] { fileinto ...; stop; }`, first in the account's active script between two marker comments; the rest of the owner's script is kept byte for byte, and a script of its own (`outwright`) is made and activated only where none is active. A webmail filter editor that rewrites the script may drop the marked region; Outwright writes it back on its next flush. |
+| RFC 8579 | `fileinto :specialuse "\\Junk"`, where the server lists `special-use`; else the Junk folder's name. |
+| RFC 5804 | ManageSieve on the IMAP host's port 4190, STARTTLS required, SASL PLAIN (inside TLS) or XOAUTH2; CHECKSCRIPT before PUTSCRIPT, and the script read again right before it, merged again when another client changed it meanwhile. A host that refuses the port, or stays silent three times, gets the engine's moving instead. |
+| RFC 9661 | JMAP for Sieve Scripts, where the JMAP session offers it: the same script through `SieveScript/set` with `ifInState`. |
+| Microsoft Graph `messageRule` | One Inbox rule, `Outwright blocked senders`, at sequence 1, moving mail from the blocked addresses to the Junk folder by its id (written once the account's folders are synced); the owner's own rules are never renumbered, so one of theirs at the same sequence is ordered by Exchange. It needs the `MailboxSettings.ReadWrite` consent, and an account without it gets the engine's moving. |
+
+Automatic replies are kept on the server: a vacation rule in the same script where it has Sieve, else JMAP's or Graph's own setting.
+
+| Spec | What Outwright does |
+|---|---|
+| RFC 5230 | Sieve `vacation` with `:days` (7, or the period's days), `:from` the account's address, `:addresses` all its addresses and `:handle "outwright"`, in a region of its own after the blocked senders' rule, between marker comments. A `vacation` of another app's in the script (outside comments, strings and `if false`) is left alone: Outwright's own is taken out beside it, never doubled. |
+| RFC 5260, RFC 5231 | A period as `currentdate :zone "+0000" :value "ge"` and `"lt"` on `iso8601`, in UTC, where the server lists `date` and `relational`; elsewhere no period is offered. |
+| RFC 8621 › 8 | `VacationResponse` (`isEnabled`, `fromDate`, `toDate`, `textBody`), only on a JMAP server without Sieve: a server such as Stalwart runs it as a script of its own that replaces the owner's active one. One turned on there by another app is shown, never changed. |
+| Microsoft Graph `automaticRepliesSetting` | `status`, `externalAudience`, the two messages and the scheduled times (written in UTC) through `mailboxSettings`, with the `MailboxSettings.ReadWrite` consent; a message is written as escaped text with `<br>` per line, and one the owner did not change is not written back. |
 
 ## Mail: JMAP
 
@@ -87,6 +127,18 @@ A server that offers JMAP is synced over it, not over IMAP; sending stays SMTP s
 | IANA charsets | Every charset Go's `golang.org/x/text` knows by its IANA name or WHATWG label; text in another reads as UTF-8 when it is valid UTF-8, else as Latin-1, so it is never refused for its charset. |
 | RFC 5322 › 3.6.4 | Threads from References and In-Reply-To, else a reply's subject. |
 
+## Mail: leaving a list
+
+Unsubscribe, only when the owner taps it and confirms.
+
+| Spec | What Outwright does |
+|---|---|
+| RFC 2369 | `List-Unsubscribe`: its first eight angle-bracketed URIs; `https` and `mailto` only, none with credentials. A `mailto` leaves by a message from the account the list mail came to, to its first address alone, with its subject and body and no other field. An `https` page opens in the browser. |
+| RFC 8058 | One-click: a POST of `List-Unsubscribe=One-Click` to the `https` URI, no redirect followed, only when `List-Unsubscribe-Post` says so, each of the two headers comes once (DKIM signs the bottom-most of a repeated field, RFC 6376 › 5.4.2), and the owner's server vouches (RFC 8601) for a DKIM pass of a signature whose `h=` signs both headers, tied by `header.b`, else by `header.d` when one signature alone has that domain. Never to this computer, a private or shared network (also behind NAT64); never over Graph. |
+| RFC 6068 | `mailto` URIs: the address, `subject` and `body`. |
+| RFC 2919 | `List-Id`: the list's name, and the key a list left is kept by. |
+| RFC 6376 › 3.5 | `DKIM-Signature`'s `d=`, `b=` and `h=` are read to tie a vouched result to its signature; the signature is not verified here. |
+
 ## Calendars
 
 | Spec | What Outwright does |
@@ -98,8 +150,10 @@ A server that offers JMAP is synced over it, not over IMAP; sending stays SMTP s
 | RFC 4918 | WebDAV multistatus. |
 | RFC 9110 › 10.2.2 | A new event or contact kept where the server's `Location` says, when the server keeps it under a name of its own (Google's CardDAV). Google's CalDAV keeps a new event under its whole UID and says nothing, so Outwright names it so there from the start. |
 | RFC 6638 | CalDAV scheduling: `calendar-auto-schedule`, `Schedule-Tag`, `Schedule-Reply`, `SCHEDULE-AGENT`. A server that says it schedules sends the owner's answer; the app mails it when the server does not schedule, or the copy's ORGANIZER says `SCHEDULE-AGENT=CLIENT` (set when an answer goes without a response). The owner's own meetings likewise: the app mails their invitations and cancellations to the guests the server does not schedule for. The organiser's update or cancellation that came by mail is written to the owner's copy (› 3.2.2.2); a server that refuses it (› 3.2.2.1) keeps its copy and the phone shows the update. |
-| RFC 5546 | iTIP: REQUEST, ADD, CANCEL and REPLY are acted on; any other method is an ordinary attachment. A REPLY carries the owner's comment as COMMENT. |
-| RFC 6047 | iMIP: invitations read from mail and answers sent as mail; where the server does not schedule, the owner's invitations and cancellations sent as mail and guests' answers by mail written to the owner's meeting. |
+| RFC 7986 › 5.11 | `CONFERENCE`: the first for video or audio, else the first that is an `https` link, is the event's Join. Google's `X-GOOGLE-CONFERENCE` and Teams' `X-MICROSOFT-SKYPETEAMSMEETINGURL` are read where there is none, and Graph's `onlineMeeting.joinUrl` for a Microsoft account. Kept as they came when the owner edits the event. |
+| RFC 5546 | iTIP: REQUEST, ADD, CANCEL, REPLY, COUNTER and DECLINECOUNTER are acted on; any other method is an ordinary attachment. A REPLY carries the owner's comment as COMMENT. A proposal of a new time is a COUNTER (§ 3.2.7) mailed with the answer, taken only from a guest of the owner's meeting; its refusal a DECLINECOUNTER (§ 3.2.8), taken only from the organiser. A forward mails the organiser's REQUEST on unchanged (§ 3.2.2.6), and the answer of someone it reached adds them to the owner's meeting (§ 3.2.3). Outlook's `X-MICROSOFT-DISALLOW-COUNTER` turns proposals off. |
+| RFC 6047 | iMIP: invitations read from mail and answers sent as mail; where the server does not schedule, the owner's invitations and cancellations sent as mail and guests' answers by mail written to the owner's meeting. COUNTER, DECLINECOUNTER and forwards always go as mail, as a scheduling server (RFC 6638) takes none of them. |
+| Microsoft Graph event `proposedNewTime`, `allowNewTimeProposals`, `forward` | Over Graph a proposal of a new time is the answer's `proposedNewTime` (in UTC), a guest's is read from their attendee on the organiser's event, `allowNewTimeProposals` false turns proposals off, and a forward is the event's `forward` action, which tells the organiser. |
 | RFC 9110 › 13 | Subscribed calendars: fetched with `If-None-Match` / `If-Modified-Since` when the last answer gave an ETag or Last-Modified; 304 keeps what is held. |
 | `webcal` (IANA provisional URI scheme) | A pasted `webcal://` address is read as `https://`. |
 | Unicode CLDR `windowsZones` | Windows time zone names (as Outlook and Exchange write them) mapped to IANA zones. |
@@ -122,7 +176,7 @@ A server that offers JMAP is synced over it, not over IMAP; sending stays SMTP s
 
 ## Setup file
 
-The file that carries the owner's accounts and keys between devices, and the direct transfer between two devices at hand ([SETUP_FILE.md](SETUP_FILE.md)).
+The file that carries the owner's accounts and keys between devices, and the direct transfer between two devices at hand.
 
 | Spec | What Outwright does |
 |---|---|
@@ -137,6 +191,15 @@ The file that carries the owner's accounts and keys between devices, and the dir
 | RFC 6763 | DNS-SD: the device that shows the pairing code advertises `_outwright-setup._tcp` under the code's service name, and the scanning device browses for it. |
 | RFC 4648 | Base64, for a part's content inside the bundle. |
 | EFF large word list | The six-word passphrase is chosen from it (CC BY 3.0 US, credited in Settings › Licences). |
+
+## Keys shared between the owner's devices
+
+| Spec | What Outwright does |
+|---|---|
+| FIPS 203 | ML-KEM-1024, with X25519 (RFC 7748) as a hybrid: a shared key boxed to each device and to the security sheet (in the App Store app). |
+| RFC 9980 | Section 4.2's composite wrapping of that key: SHA3-256 over both shared secrets, then AES-256 key wrap. |
+| RFC 3394 | AES key wrap. |
+| FIPS 204 | ML-DSA-87, beside a P-256 ECDSA signature, both required, on every change of which devices and sheet open it. |
 
 ## Pictures from senders
 
@@ -165,7 +228,9 @@ domain; the list is kept by its keys, so a domain written two ways is one.
   step with what was read, moved or deleted. Outwright uses IMAP instead, which keeps the mail on
   the server. A server or a discovery answer that offers POP3 is not followed.
 - **Other sign-in methods and servers that need no sign-in.** The password goes only inside
-  TLS, so IMAP LOGIN and SMTP AUTH PLAIN or LOGIN are all Outwright uses; no AUTHENTICATE,
-  CRAM-MD5 or SCRAM, and no SMTP relay without AUTH. Certificates must be trusted by the
+  TLS, so IMAP LOGIN, SMTP AUTH PLAIN or LOGIN and ManageSieve AUTHENTICATE PLAIN are all
+  Outwright uses for a password; no other AUTHENTICATE mechanism, CRAM-MD5 or SCRAM, and no SMTP relay without AUTH. Certificates must be trusted by the
   iPhone.
 - **IMAP4rev2-only servers (RFC 9051).** IMAP4rev1 is required.
+- **DPoP (RFC 9449) with the owner's own servers.** Bearer tokens are what the own-server profile asks of a client (draft-ietf-mailmaint-oauth-public § 3.8), and a token goes only to the resources its server named, over TLS.
+- **draft-ietf-mailmaint-pacc.** Servers are found by their SRV records and the usual names, and their OAuth by RFC 9728 or the OAUTHBEARER failure answer; no configuration document is read.

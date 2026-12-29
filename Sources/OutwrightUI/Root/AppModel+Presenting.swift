@@ -18,6 +18,7 @@ extension AppModel {
 
     /// A sheet other than an event's details is in front.
     var isPresenting: Bool {
-        holdsWork || personToShow != nil || isShowingHelp || usage.whatsNew != nil || !openLocalSheets.isEmpty
+        holdsWork || personToShow != nil || isShowingHelp || usage.whatsNew != nil || usage.launchPrompt != nil
+            || !openLocalSheets.isEmpty
     }
 }

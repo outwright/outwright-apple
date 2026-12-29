@@ -104,11 +104,14 @@ extension AppModel {
 /// The app's new-mail notices as local notifications under the app's own name, shown at once, in
 /// the order given; under the bell's Do Not Disturb none are planned (`AppModel.plannedNotices`).
 /// The phone's: on the Mac the daemon posts them. Outside an app bundle (a test run) there is no
-/// notification centre, and nothing is posted.
+/// notification centre, and nothing is posted. A notice the centre refuses is noted in `log`.
 public enum NewMailPosting {
-    public static func post(_ notices: [PlannedNotice]) async {
-        guard Bundle.main.bundleURL.pathExtension == "app", !notices.isEmpty else { return }
-        let center = UNUserNotificationCenter.current()
+    public static func post(_ notices: [PlannedNotice], log: PhoneLog? = nil) async {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        await post(notices, center: SystemNoticeCenter(), log: log)
+    }
+
+    static func post(_ notices: [PlannedNotice], center: any NoticeCenter, log: PhoneLog?) async {
         for (index, notice) in notices.enumerated() {
             let content = UNMutableNotificationContent()
             content.title = notice.title
@@ -119,7 +122,11 @@ public enum NewMailPosting {
                 // One sound for the lot: the last, newest notice's.
                 content.sound = .default
             }
-            try? await center.add(UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil))
+            let request = UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil)
+            let refusal = await withCheckedContinuation { (added: CheckedContinuation<(any Error)?, Never>) in
+                center.add(request) { added.resume(returning: $0) }
+            }
+            if let refusal { log?.note("newMail.post", PhoneLog.cause(refusal)) }
         }
     }
 }

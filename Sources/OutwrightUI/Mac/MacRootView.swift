@@ -11,6 +11,8 @@ import OutwrightClient
 /// classes, no drawer.
 public struct MacRootView: View {
     @Bindable var app: AppModel
+    /// The Inbox showed its mail once: the contacts are read from then on.
+    @State private var inboxShown = false
     @State private var inbox: InboxModel
     @State private var drawer: DrawerModel
     @State private var calendar: CalendarModel
@@ -59,6 +61,16 @@ public struct MacRootView: View {
         .modifier(MacRootPresentations(app: app, navigation: navigation))
         .sheetRoom()
         .environment(app)
+        // The calendar and the contacts read as the app starts, kept current after: their sections
+        // open on what they hold, the first time too.
+        // Read once the Inbox has shown its mail, so it never competes with the first screen.
+        .onChange(of: inbox.sections.isEmpty, initial: true) { _, empty in if !empty { inboxShown = true } }
+        .task(id: inboxShown) { if inboxShown { await contacts.observe() } }
+        .onChange(of: app.calendarReads, initial: true) { _, reads in
+            if reads.ready { calendar.reload() }
+        }
+        // A perf run driven from inside (perf builds launched with --perf-drive only).
+        .task { await PerfDriver.run(app: app, inbox: inbox) }
     }
 }
 
@@ -100,6 +112,12 @@ struct MacWindowChrome: ViewModifier {
             }
             // Find (⌘F) in the menu bar puts the focus in the field.
             .focusedSceneValue(\.macFind, MacFind { searchFocused = true })
+            // ⌘F pressed in a message's own window.
+            .onChange(of: app.searchWaits, initial: true) { _, waits in
+                guard waits else { return }
+                app.searchWaits = false
+                searchFocused = true
+            }
             // The commands of a search result's conversation, read only while the results show: the
             // focus moving elsewhere (a sheet, another window) never makes the toolbar again.
             .background { if search.showsResults { MacResultCommands(search: search) } }
@@ -180,6 +198,9 @@ struct MacRootFollowing: ViewModifier {
                 }
                 if phase == .background { app.usage.foreground(false) }
             }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                app.usage.cameToFront()
+            }
     }
 }
 
@@ -222,14 +243,7 @@ struct MacRootPresentations: ViewModifier {
                 app.modules.usagePresentation?.consentPage().sheetSize(.card)
             })
             .whatsNewSheet(app)
-            .alert(
-                Text(ui: "Not signed in"), isPresented: .constant(app.signInFailure != nil),
-                presenting: app.signInFailure
-            ) { _ in
-                Button { app.signInFailure = nil } label: { Text(ui: "OK") }
-            } message: { text in
-                Text(text)
-            }
+            .signInFailureAlert(app)
             .modifier(MacRootSheets(app: app, navigation: navigation))
     }
 }
@@ -255,6 +269,7 @@ struct MacRootSheets: ViewModifier {
             .sheet(
                 item: $app.contactEditor, onDismiss: { app.openPending() },
                 content: { ContactEditorView(app: app, request: $0).sheetSize(.form) })
+            .firstRunRestoreCover(app)
             .sheet(
                 isPresented: $app.isAddingAccount, onDismiss: { app.openPending() },
                 content: {

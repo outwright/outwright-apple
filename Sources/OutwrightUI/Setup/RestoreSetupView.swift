@@ -4,7 +4,7 @@
 import OutwrightClient
 import SwiftUI
 
-/// Restoring a setup file: its six words, then what it holds, then what was added. The model is
+/// Restoring a setup file: its passphrase, then what it holds, then what was added. The model is
 /// made when the sheet appears and dismissed when it goes.
 struct RestoreSetupView: View {
     let app: AppModel
@@ -26,6 +26,7 @@ struct RestoreSetupView: View {
             Task { await model.open(url) }
         }
         .onDisappear { model?.dismissed() }
+        .countsAsSetup(app)
     }
 }
 
@@ -57,22 +58,24 @@ private struct RestoreSetupFlow: View {
             working(Text(ui: "Importing…"))
         case .report(let report):
             SetupReportForm(report: report, source: .file)
+                .setupActions { doneButton }
         case .unreadable:
             ContentUnavailableView {
                 Label { Text(ui: "Can't open this file") } icon: { Image(systemName: Icons.warning) }
             } description: {
                 Text(ui: "It isn't a setup file this version of Outwright reads, or it is damaged.")
             }
+            .setupActions { doneButton }
         }
     }
 
+    private var doneButton: some View {
+        SetupActionButton(title: Text(ui: "Done")) { dismiss() }
+            .accessibilityIdentifier("restore.done")
+    }
+
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        if isOver {
-            ToolbarItem(placement: .confirmationAction) {
-                Button { dismiss() } label: { Text(ui: "Done") }
-                    .accessibilityIdentifier("restore.done")
-            }
-        } else if model.state != .restoring {
+        if !isOver, model.state != .restoring {
             ToolbarItem(placement: .cancellationAction) {
                 Button { dismiss() } label: { Text(ui: "Cancel") }
             }
@@ -129,7 +132,11 @@ private struct RestoreSetupFlow: View {
                     Text(ui: "This passphrase doesn't open the file. Check it and try again.")
                         .foregroundStyle(Theme.delete)
                 case nil:
-                    Text(ui: "The six words shown on the device the file was made on, or the passphrase chosen there.")
+                    Text(
+                        ui: """
+                            The passphrase the file was made with, or the words an earlier version showed when it \
+                            made the file.
+                            """)
                 }
             }
             Section {
@@ -171,14 +178,12 @@ private struct RestoreSetupFlow: View {
                     Text(ui: "These parts of the file are damaged; they are left out and the rest is imported.")
                 }
             }
-            Section {
-                Button {
-                    Task { await restore() }
-                } label: {
-                    Text(ui: "Import")
-                }
-                .accessibilityIdentifier("restore.restore")
+        }
+        .setupActions {
+            SetupActionButton(title: Text(ui: "Import")) {
+                Task { await restore() }
             }
+            .accessibilityIdentifier("restore.restore")
         }
     }
 
@@ -226,9 +231,25 @@ struct SetupReportForm: View {
 
     let report: SetupReport
     let source: Source
+    /// What the report says first, when something matters more than what came; nil for nothing.
+    var note: Text?
+    /// What the report says first when all went as it should (the device now kept in sync); nil for
+    /// nothing.
+    var lead: Text?
 
     var body: some View {
         Form {
+            if let note {
+                Section {
+                    Label { note } icon: { Image(systemName: Icons.warning) }
+                        .accessibilityIdentifier("setup.reportNote")
+                }
+            } else if let lead {
+                Section {
+                    Label { lead } icon: { Image(systemName: Icons.succeeded) }
+                        .accessibilityIdentifier("setup.reportLead")
+                }
+            }
             if case .device(let origin?) = source {
                 Section {
                     LabeledContent {
@@ -324,7 +345,7 @@ struct SetupReportForm: View {
             Section {
                 rows(report.signInAgain)
             } header: {
-                Text(ui: "Sign in again")
+                Text(ui: "Sign in")
             } footer: {
                 Text(ui: "Their sign-in couldn't come along. Sign in from the account in Settings.")
             }

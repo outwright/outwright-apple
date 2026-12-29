@@ -85,12 +85,12 @@ struct SidebarState: Equatable {
     /// the expand button), and goes when it shows. `twoColumns`: the tab is the calendar's.
     mutating func toggle(_ layout: WideLayout, width: CGFloat, twoColumns: Bool = false) {
         if twoColumns {
-            choice = twoColumnVisibility(layout, width: width) != .all
+            chose(sidebar: twoColumnVisibility(layout, width: width) != .all, width: width)
             return
         }
         let shown = visibility(layout, width: width) == .all
         isExpanded = false
-        choice = !shown
+        chose(sidebar: !shown, width: width)
     }
 
     /// A folder was chosen in the sidebar: a sidebar over the list closes, a pinned one stays.

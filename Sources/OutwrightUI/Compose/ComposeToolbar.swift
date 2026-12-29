@@ -23,7 +23,6 @@ struct ComposeToolbar: View {
     /// Photos was chosen once: from then on the picker stands ready.
     @State private var photosAsked = false
     @State private var isShooting = false
-    @State private var isAskingLink = false
     @State private var linkText = ""
     @State private var link = ""
     @State private var linkRejected = false
@@ -49,7 +48,9 @@ struct ComposeToolbar: View {
     private var bar: some View {
         HStack(spacing: 0) {
             if isFormatting {
-                formatRow
+                ComposeFormatRow(model: model, tapWidth: tapWidth, tapHeight: tapHeight) {
+                    withAnimation(.snappy) { isFormatting = false }
+                }
             } else {
                 mainRow
             }
@@ -67,7 +68,8 @@ struct ComposeToolbar: View {
         .task { if cameraOffered { await camera.check() } }
         // Quit closes every picker, cover and alert of the toolbar.
         .closesForQuit {
-            (isImporting, isPickingPhotos, isShooting, isAskingLink, linkRejected) = (false, false, false, false, false)
+            (isImporting, isPickingPhotos, isShooting, linkRejected) = (false, false, false, false)
+            model.linkAsked = false
             failures = nil
         }
         .fileImporter(
@@ -88,7 +90,11 @@ struct ComposeToolbar: View {
             CameraPicker { jpeg in show(failed(model.attachShot(jpeg, at: Date()))) }
                 .ignoresSafeArea()
         }
-        .alert(Text(ui: "Add a link"), isPresented: $isAskingLink) {
+        // The link is asked for by the row's button or the Mac's Format menu: its fields start empty.
+        .onChange(of: model.linkAsked) { _, asked in
+            if asked { (linkText, link) = ("", "") }
+        }
+        .alert(Text(ui: "Add a link"), isPresented: Binding(get: { model.linkAsked }, set: { model.linkAsked = $0 })) {
             if !hasSelection {
                 TextField(text: $linkText) { Text(ui: "Text to show") }
             }
@@ -161,26 +167,9 @@ struct ComposeToolbar: View {
             Image(systemName: Icons.more)
                 .frame(width: tapWidth, height: tapHeight)
         }
+        .menuIndicator(.hidden)
         .accessibilityLabel(Text(ui: "More"))
         .accessibilityIdentifier("compose.lock")
-    }
-
-    private var formatRow: some View {
-        HStack(spacing: 0) {
-            // Seven buttons: a little narrower than the main row's, so the row fits a phone.
-            let width = tapWidth * 0.84
-            button("Back", Icons.back, width: width) { withAnimation(.snappy) { isFormatting = false } }
-            format("Bold", Icons.bold, .bold, width: width)
-            format("Italic", Icons.italic, .italic, width: width)
-            format("Underline", Icons.underline, .underline, width: width)
-            format("Bulleted list", Icons.bulletList, .bulletList, width: width)
-            format("Numbered list", Icons.numberedList, .numberedList, width: width)
-            button("Link", Icons.link, width: width, isOn: model.selection.link != nil) {
-                linkText = ""
-                link = ""
-                isAskingLink = true
-            }
-        }
     }
 
     private func button(
@@ -192,17 +181,13 @@ struct ComposeToolbar: View {
                 .foregroundStyle(isOn ? Theme.accent : Color.primary)
                 .frame(width: width ?? tapWidth, height: tapHeight)
                 .background(isOn ? Theme.accentSoft : Color.clear, in: .capsule)
+                // The whole capsule takes the tap, not only the glyph: a plain button's clear
+                // background is no part of its hit area.
+                .contentShape(.capsule)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(ui: label))
         .accessibilityAddTraits(isOn ? .isSelected : [])
-    }
-
-    /// A formatting button: applied to the selection, shown on where the selection has it.
-    private func format(
-        _ label: LocalizedStringKey, _ symbol: String, _ command: EditorCommand, width: CGFloat
-    ) -> some View {
-        button(label, symbol, width: width, isOn: Self.isOn(command, in: model.selection)) { model.format(command) }
     }
 
     // MARK: - Formatting
@@ -213,9 +198,11 @@ struct ComposeToolbar: View {
         case .bold: selection.bold
         case .italic: selection.italic
         case .underline: selection.underline
+        case .strikethrough: selection.strikethrough
         case .bulletList: selection.list == .bullet
         case .numberedList: selection.list == .numbered
         case .link: selection.link != nil
+        case .indent, .outdent, .clearFormatting, .style, .font, .size, .colour, .align: false
         }
     }
 

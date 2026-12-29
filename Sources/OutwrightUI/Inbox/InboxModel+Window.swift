@@ -108,10 +108,10 @@ extension InboxModel {
         guard let page = pagesAbove.last else { return .done }
         let (shown, wanted) = (switches, loads)
         let (folder, focus, filter) = (scope.folder, focus, filter)
-        let most = max(Self.pagesHeld - 1, 1)
+        let most = max(heldMost - 1, 1)
         let found = await app.onEngineResult { client throws(ClientError) -> ReadAbove in
             func top() async throws(ClientError) -> ReadPage {
-                let read = try await client.list(folder: folder, focus: focus, filter: filter, limit: Self.page)
+                let read = try await client.list(folder: folder, focus: focus, filter: filter, limit: pageSize)
                 return ReadPage(start: nil, rows: read.rows, next: read.next)
             }
             var pages = [page.start == nil ? try await top() : try await Self.read(page.start, client)]
@@ -142,7 +142,7 @@ extension InboxModel {
             pagesAbove.removeLast()
             put(above: pages, page: page)
             if hasMoreAbove != !pagesAbove.isEmpty { hasMoreAbove = !pagesAbove.isEmpty }
-            while heldPages.count > Self.pagesHeld { letGoOfBottomPage() }
+            while heldPages.count > heldMost { letGoOfBottomPage() }
         case .top(let first):
             startAtTop(first)
         }

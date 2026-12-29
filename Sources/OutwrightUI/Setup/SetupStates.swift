@@ -4,42 +4,20 @@
 public import Foundation
 public import OutwrightClient
 
-/// Why a setup file is made: a backup the owner keeps (the passphrase may be copied), or a move to
-/// another device (it never touches the clipboard).
+/// Why a setup file is made: a backup the owner keeps, or a move to another device.
 public enum SetupPurpose: Sendable, Equatable {
     case backup, move
 }
 
-/// The passphrase a setup file opens with: the six words the engine made (joined by hyphens), or
-/// "" when the owner chose their own, which is never shown again.
-public struct SetupPassphrase: Sendable, Equatable {
-    public let text: String
-
-    public init(_ text: String) {
-        self.text = text
-    }
-
-    /// Whether the owner chose it, so the engine made none.
-    public var isChosen: Bool { text.isEmpty }
-
-    /// The words, in order.
-    public var words: [String] {
-        text.split(whereSeparator: { $0 == "-" || $0.isWhitespace }).map(String.init)
-    }
-
-    /// The words as the owner copies them.
-    public var display: String { words.joined(separator: "-") }
-}
-
 /// How making a setup file ended.
 public enum ExportState: Sendable, Equatable {
-    /// The file, in a temporary place until the model is dismissed, and its passphrase.
-    case file(URL, SetupPassphrase)
+    /// The file, in a temporary place until the model is dismissed.
+    case file(URL)
     /// The owner did not unlock.
     case cancelled
     /// Something went wrong that may not the next time (the keychain, the disk): worth trying again.
     case failed
-    /// The passphrase the owner chose is too easy to guess; nothing was made.
+    /// The passphrase the owner chose is empty or too easy to guess; nothing was made.
     case weakPassphrase
     /// Something in the setup can never go in a file (too large, or out of shape): trying again
     /// would end the same.

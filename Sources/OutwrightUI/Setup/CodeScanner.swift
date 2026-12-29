@@ -11,6 +11,8 @@ import SwiftUI
 /// The camera, reading QR codes: each text it reads goes to `found` (the same one once while it stays in
 /// view). Without a camera, or without leave to use it, a message says so instead.
 struct CodeScanner: View {
+    /// Whether the build moves a setup as a file (`SetupSection.offersFiles`): the messages then say so.
+    let offersFiles: Bool
     let found: (String) -> Void
 
     #if canImport(UIKit)
@@ -28,12 +30,14 @@ struct CodeScanner: View {
                     ContentUnavailableView {
                         Label { Text(ui: "The camera couldn't be started") } icon: { Image(systemName: Icons.camera) }
                     } description: {
-                        Text(ui: "Try again later, or send your setup as a file instead.")
+                        offersFiles
+                            ? Text(ui: "Try again later, or send your setup as a file instead.")
+                            : Text(ui: "Try again later.")
                     }
                 case .refused:
                     refused
                 case .absent:
-                    CodeScanner.noCamera
+                    CodeScanner.noCamera(offersFiles: offersFiles)
                 }
             }
             .task { access = await CameraAccess.ask() }
@@ -54,14 +58,16 @@ struct CodeScanner: View {
             }
         }
     #else
-        var body: some View { CodeScanner.noCamera }
+        var body: some View { CodeScanner.noCamera(offersFiles: offersFiles) }
     #endif
 
-    static var noCamera: some View {
+    static func noCamera(offersFiles: Bool) -> some View {
         ContentUnavailableView {
             Label { Text(ui: "No camera") } icon: { Image(systemName: Icons.camera) }
         } description: {
-            Text(ui: "This device has no camera to scan the code with. Send your setup as a file instead.")
+            offersFiles
+                ? Text(ui: "This device has no camera to scan the code with. Send your setup as a file instead.")
+                : Text(ui: "This device has no camera to scan the code with.")
         }
     }
 }

@@ -26,6 +26,12 @@ struct MessageDetails: View {
                     Text(ui: "Date")
                 }
                 LabeledContent { Text(verbatim: row.subject) } label: { Text(ui: "Subject") }
+                if let text = content?.headerText, !text.isEmpty {
+                    Section {
+                        NavigationLink { MessageHeaders(text: text) } label: { Text(ui: "Show all headers") }
+                            .accessibilityIdentifier("details.headers")
+                    }
+                }
             }
             .navigationTitle(Text(ui: "Details"))
             .inlineNavigationTitle()

@@ -34,18 +34,20 @@ extension AppModel {
         await updateAttention()
     }
 
-    /// How the owner's Sync or pull went: a failure is told over the list, unless the engine is only
-    /// not answering yet (it is said apart, and the lists are read again once it does).
+    /// How the owner's Sync or pull went: a failure is told over the list, unless the engine is gone
+    /// (it is said apart).
     private func refreshTold(_ answer: Result<Void, ClientError>) {
         switch answer {
         case .success: refreshFailed = false
-        case .failure(let error): refreshFailed = !engineAnswersLater(error) && engineStatus != .gone
+        case .failure: refreshFailed = engineStatus != .gone
         }
     }
 
     /// The app came to the front (the engine resumed, which watches its Inboxes) or went to the
-    /// background (the engine suspended). Each change waits for the one before it, so a quick
-    /// trip to the background can't stop the watchers the return to the front started.
+    /// background (the engine suspended). A trip to the background waits for the change before it,
+    /// and is dropped when a return came after it was queued, so a quick trip can't stop the
+    /// watchers the return started. A return waits for no trip: it starts at once, and the engine
+    /// ends a suspension under way.
     /// In the background the engine is suspended within `grace`, the time the background task gives
     /// (what runs then gets it to end), counted from now: what waits before the suspension (an
     /// earlier change, the pending move, the drafts kept) spends it too, so the files are let go
@@ -59,36 +61,51 @@ extension AppModel {
         if !active {
             committed = pendingMail.commitNow()
         }
+        if active { return returnToFront(updatingAttention: true) }
         let previous = phaseChange
-        if !active {
-            // At once: nothing more is asked of the engine from here on.
-            engineSuspended = true
-        }
+        // At once: nothing more is asked of the engine from here on.
+        engineSuspended = true
+        let generation = phaseGeneration
         // What is written in an open message is kept before the engine is suspended.
-        let drafts = active ? [] : openCompose.compactMap(\.model)
+        let drafts = openCompose.compactMap(\.model)
         let clock = graceClock
         let deadline = clock() + grace
         let change = Task {
             await previous?.value
-            if active {
-                await engineToFront()
-            } else {
-                await committed?.value
-                for draft in drafts { await draft.keepInTheBackground() }
-                await engineToBackground(grace: max(deadline - clock(), .zero))
-            }
+            await committed?.value
+            for draft in drafts { await draft.keepInTheBackground() }
+            await releaseHeldSends()
+            await engineToBackground(grace: max(deadline - clock(), .zero), generation: generation)
         }
         phaseChange = change
-        if active {
+        return change
+    }
+
+    /// The return to the front, started at once: only another return, which may be reaching the
+    /// engine, goes before it. Later trips to the background wait for it.
+    @discardableResult
+    func returnToFront(updatingAttention: Bool = false) -> Task<Void, Never> {
+        phaseGeneration &+= 1
+        let previousReturn = frontChange
+        let change = Task {
+            await previousReturn?.value
+            await engineToFront()
+            // A launch in the background left the badge and push's work for this return.
+            if let followUps = launchFollowUps {
+                launchFollowUps = nil
+                await followUps()
+            }
+        }
+        frontChange = change
+        let previous = phaseChange
+        phaseChange = Task {
+            await previous?.value
+            await change.value
+        }
+        if updatingAttention {
             // What went wrong while away, and what the modules see now.
             frontFollowUps = Task {
                 await change.value
-                // A launch in the background left the badge and push's work for this return; a trip
-                // to the background meanwhile waits for none of it.
-                if !engineSuspended, let followUps = launchFollowUps {
-                    launchFollowUps = nil
-                    await followUps()
-                }
                 await updateAttention()
             }
         }
@@ -102,6 +119,9 @@ extension AppModel {
         let previous = phaseChange
         let change = Task {
             await previous?.value
+            // In the background, or before the engine answers, it does nothing: the return to the
+            // front is chained behind this, and a start watches on its own.
+            guard engineStatus == .ready, !engineSuspended else { return }
             await onEngine { client throws(ClientError) in try await client.networkChanged() }
         }
         phaseChange = change
@@ -136,6 +156,7 @@ extension AppModel {
     /// its start (`again`), and when the system's word differs from what it was told.
     func tellEngineTheConnection(again: Bool) async {
         guard let said = metered.said, again || metered.told != said else { return }
+        guard engineStatus == .ready, !engineSuspended else { return }
         if await onEngine({ client throws(ClientError) in try await client.connectionMetered(said) }) != nil {
             metered.told = said
         }

@@ -9,10 +9,13 @@ extension SetupModel {
     /// Whether the account (by address) is brought here.
     public func isIncluded(_ address: String) -> Bool { !leavingOff.contains(address.lowercased()) }
 
+    /// Whether the account (by address) must come: the kept setup is read on it.
+    public func isFixed(_ address: String) -> Bool { fixedAccounts.contains(address.lowercased()) }
+
     /// Brings the account (by address) here, or leaves it off this device; only while the list waits
     /// for the button.
     public func setIncluded(_ address: String, _ included: Bool) {
-        guard answeringList != nil, !isAdding, question == nil else { return }
+        guard answeringList != nil, !isAdding, question == nil, !isFixed(address) else { return }
         if included {
             leavingOff.remove(address.lowercased())
         } else {
@@ -35,9 +38,10 @@ extension SetupModel {
         case .list:
             guard answeringList == nil else { return .cancel }
             isAdding = false
-            leavingOff = Set(asked.leftOff.map { $0.lowercased() })
+            fixedAccounts = Set(asked.fixed)
+            leavingOff = Set(asked.leftOff.map { $0.lowercased() }).subtracting(fixedAccounts)
             return await withCheckedContinuation { answeringList = $0 }
-        case .send:
+        case .send, .code:
             return .cancel
         default:
             guard answering == nil else { return .cancel }

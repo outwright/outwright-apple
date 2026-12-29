@@ -36,6 +36,9 @@ public struct MessageWindowView: View {
     let app: AppModel
     let id: UUID
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @Environment(\.undoManager) private var undoManager
+    #endif
 
     public init(app: AppModel, id: UUID) {
         self.app = app
@@ -46,6 +49,8 @@ public struct MessageWindowView: View {
         Group {
             if let message = app.messageWindow(id)?.message {
                 MessageView(app: app, model: ThreadModel(app: app, message: message), ownWindow: true)
+                    // Next and Previous Message show another message here: a view of its own.
+                    .id(message)
             } else {
                 Color.clear.onAppear { dismiss() }
             }
@@ -53,5 +58,16 @@ public struct MessageWindowView: View {
         .frame(minWidth: 520, idealWidth: 760, minHeight: 420, idealHeight: 720)
         .environment(app)
         .onDisappear { app.windowClosed(id) }
+        #if os(macOS)
+        // Edit › Undo (⌘Z) in this window too, as in the main one: the move or delete waiting out
+        // its undo window, wherever it was made, so it is there whichever window comes in front.
+        .onChange(of: app.pendingMail.current?.id, initial: true) { _, _ in
+            app.pendingMail.followUndo(on: undoManager)
+        }
+        // Next and Previous Message (⌃] and ⌃[) go through the main window's list here too, and
+        // Search (⌘F) goes to the main window's field.
+        .focusedSceneValue(\.macListKeys, MacListKeys { [app, id] key in app.showNeighbour(key, inMessageWindow: id) })
+        .focusedSceneValue(\.macFind, MacFind { [app] in app.searchInMainWindow() })
+        #endif
     }
 }

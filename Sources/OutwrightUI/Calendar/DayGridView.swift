@@ -18,15 +18,22 @@ struct DayGridView: View {
     @ScaledMetric(relativeTo: .caption2) private var hourHeight: CGFloat = 56
     @ScaledMetric(relativeTo: .caption2) private var gutter: CGFloat = 46
 
-    /// How far the paging days are scrolled, which the headers and the all-day band follow.
+    /// How far the paging days are scrolled, which the headers and the all-day band follow: while a
+    /// finger moves them as the pager reports, and at rest from the day the pager shows, so a pager that
+    /// comes back (the tab left and opened again) without a scroll to report keeps them over its days.
     @State private var offset: CGFloat = 0
     /// The day at the leading edge of the paging days.
     @State private var position: Date?
+    /// The paging days are moving (a finger, a deceleration, an animated jump): the pager's reported
+    /// offset leads the headers until they come to rest.
+    @State private var scrolling = false
 
     /// The days laid out side by side: in Day and 3 Day a week more on each side to page into.
     private var columns: [DayColumn] { model.pages ? model.pageDays : model.days }
     private var shownCount: Int { model.pages ? model.pageWidth : max(model.days.count, 1) }
     private var shownDays: Set<Date> { Set(model.days.map(\.day)) }
+    /// The headers' and the all-day band's shift: only the paging days are scrolled.
+    private var bandOffset: CGFloat { model.pages ? offset : 0 }
 
     var body: some View {
         GeometryReader { geometry in
@@ -37,7 +44,7 @@ struct DayGridView: View {
                 if model.days.contains(where: { !$0.allDay.isEmpty }) {
                     AllDayBand(
                         app: app, model: model, columns: columns, shownDays: shownDays, width: width,
-                        shownCount: shownCount, offset: offset, gutter: gutter)
+                        shownCount: shownCount, offset: bandOffset, gutter: gutter)
                 }
                 Rectangle().fill(Theme.separator).frame(height: 1)
                 grid(width)
@@ -51,7 +58,7 @@ struct DayGridView: View {
             Color.clear.frame(width: gutter, height: 1)
             content()
                 .frame(width: width * CGFloat(columns.count), alignment: .leading)
-                .offset(x: -offset)
+                .offset(x: -bandOffset)
                 .frame(width: width * CGFloat(shownCount), alignment: .leading)
                 .clipped()
         }
@@ -121,14 +128,33 @@ struct DayGridView: View {
             offset = new
         }
         .onScrollPhaseChange { _, phase in
+            scrolling = phase != .idle
             // Once the days come to rest, the first one is the day in view.
-            if phase == .idle, let position, position != model.anchorDay { model.anchorDay = position }
+            guard phase == .idle, let position else { return }
+            if position != model.anchorDay { model.anchorDay = position }
+            settle(at: position, width)
         }
-        .onAppear { position = model.anchorDay }
-        .onDisappear { offset = 0 }
+        .onAppear {
+            position = model.anchorDay
+            settle(at: model.anchorDay, width)
+        }
         .onChange(of: model.anchorDay) { _, day in
+            // The scroll to the day reports its offset and comes to rest, where it settles.
             if position != day { position = day }
         }
+        // A reload or a new width while the days move is left to the scroll, which settles at rest.
+        .onChange(of: model.pageDays.first?.day) { _, _ in
+            if !scrolling { settle(at: position ?? model.anchorDay, width) }
+        }
+        .onChange(of: width) { _, new in
+            if !scrolling { settle(at: position ?? model.anchorDay, new) }
+        }
+    }
+
+    /// Puts the headers and the all-day band over `day`, the pager's first day in view.
+    private func settle(at day: Date, _ width: CGFloat) {
+        guard let index = model.pageDays.firstIndex(where: { $0.day == day }) else { return }
+        offset = CGFloat(index) * width
     }
 
     private func dayColumn(_ day: DayColumn) -> some View {

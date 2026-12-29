@@ -49,14 +49,18 @@ final class PersonCardModel {
     @ObservationIgnored private let request: PersonRequest
     /// Waits out a settle (`settle`) between a change and its look.
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+    /// The most files read for the card, the engine's bound unless a test sets less.
+    @ObservationIgnored private let fileLimit: Int
 
     init(
         app: AppModel, request: PersonRequest,
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        fileLimit: Int = 50
     ) {
         self.app = app
         self.request = request
         self.sleep = sleep
+        self.fileLimit = fileLimit
     }
 
     var name: String {
@@ -188,11 +192,12 @@ final class PersonCardModel {
 
     /// Reads the mail and files with the person, the events, or both.
     private func refresh(_ parts: CardParts) async {
-        let (addresses, now) = (addresses, app.now())
+        let (addresses, now, limit) = (addresses, app.now(), fileLimit)
         let (mail, events) = (parts.contains(.mail), parts.contains(.events))
         guard mail || events else { return }
         guard let found = await app.onEngine({ client throws(ClientError) in
-            (mail ? try await Self.mail(addresses, client) : nil, mail ? try await Self.files(addresses, client) : nil,
+            (mail ? try await Self.mail(addresses, client) : nil,
+                mail ? try await Self.files(addresses, client, limit: limit) : nil,
                 events ? try await Self.events(addresses, now: now, client) : nil)
         }) else {
             failed = true
@@ -255,10 +260,10 @@ final class PersonCardModel {
     }
 
     /// The attachments of that mail whose bodies are held, newest first, at most 50.
-    nonisolated private static func files(_ addresses: [String], _ client: EngineClient) async throws(ClientError)
-        -> [MailFile] {
+    nonisolated private static func files(_ addresses: [String], _ client: EngineClient, limit: Int)
+        async throws(ClientError) -> [MailFile] {
         guard !addresses.isEmpty else { return [] }
-        return try await client.files(search(addresses), limit: 50)
+        return try await client.files(search(addresses), limit: limit)
     }
 
     nonisolated static let eventsShown = 5

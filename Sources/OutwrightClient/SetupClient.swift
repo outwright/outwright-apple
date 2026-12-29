@@ -11,10 +11,21 @@ private struct WordsAnswer: Decodable, Sendable {
     let words: [String]?
 }
 
+/// How far a passphrase being typed has got toward what a setup file needs (`setup.strength`):
+/// `share` in percent, 0 to 100, and `enough` once a file made with it would take it.
+public struct PassphraseStrength: Decodable, Sendable, Equatable {
+    public let share: Int
+    public let enough: Bool
+
+    public init(share: Int, enough: Bool) {
+        self.share = share
+        self.enough = enough
+    }
+}
+
 private struct ExportAnswer: Decodable, Sendable {
     let download: String
     let size: Int
-    let passphrase: String?
     let items: [SetupItem]?
 }
 
@@ -37,11 +48,17 @@ extension EngineClient {
         try await call("setup.words", ["prefix": prefix], as: WordsAnswer.self).value.words ?? []
     }
 
-    /// Makes a setup file (`setup.export`) and reads it whole through its download. Without a
-    /// passphrase the engine makes one, answered once in `passphrase`.
-    public func exportSetup(passphrase: String? = nil) async throws(ClientError) -> SetupExport {
-        let params = passphrase.map { ["passphrase": $0] } ?? [:]
-        let made = try await call("setup.export", params, as: ExportAnswer.self).value
+    /// How far `passphrase`, being typed, has got toward what a setup file needs (`setup.strength`);
+    /// the share is held to 0 through 100.
+    public func passphraseStrength(_ passphrase: String) async throws(ClientError) -> PassphraseStrength {
+        let read = try await call("setup.strength", ["passphrase": passphrase], as: PassphraseStrength.self).value
+        return PassphraseStrength(share: min(100, max(0, read.share)), enough: read.enough)
+    }
+
+    /// Makes a setup file (`setup.export`) locked with the owner's own passphrase, and reads it whole
+    /// through its download.
+    public func exportSetup(passphrase: String) async throws(ClientError) -> SetupExport {
+        let made = try await call("setup.export", ["passphrase": passphrase], as: ExportAnswer.self).value
         guard made.size >= 0, made.size <= Self.setupFileLimit else { throw .malformed }
         var file = Data()
         // Each piece moves the offset on; a download that stops giving before its size ends. An
@@ -59,7 +76,7 @@ extension EngineClient {
             file.append(bytes)
         } while file.count < made.size
         guard file.count == made.size else { throw .malformed }
-        return SetupExport(file: file, passphrase: made.passphrase ?? "", items: made.items ?? [])
+        return SetupExport(file: file, items: made.items ?? [])
     }
 
     /// Brings a setup file here (`setup.import`): given whole when it fits one piece, else by
@@ -91,38 +108,42 @@ extension EngineClient {
 
     /// Brings a setup here from another device (`setup.pair`): without a code this side makes
     /// one, told to `step` with each step of the move as it comes; with the other device's code it
-    /// finds that device. Its questions go to `ask`.
+    /// finds that device. Its setup questions go to `ask`, and an ask of any other kind to
+    /// `others` (a module's own, put while the devices are connected); nil refuses those.
     public func pairSetup(
-        code: String? = nil, step: @escaping @Sendable (SetupStep) -> Void, ask: @escaping SetupAsker
+        code: String? = nil, step: @escaping @Sendable (SetupStep) -> Void, ask: @escaping SetupAsker,
+        others: AskHandler? = nil
     ) async throws(ClientError) -> SetupPairing {
-        try await move("setup.pair", code: code, step: step, ask: ask)
+        try await move("setup.pair", code: code, step: step, ask: ask, others: others)
     }
 
     /// Sends this device's setup to another device (`setup.send`), as `pairSetup` brings one here.
     public func sendSetup(
-        code: String? = nil, step: @escaping @Sendable (SetupStep) -> Void, ask: @escaping SetupAsker
+        code: String? = nil, step: @escaping @Sendable (SetupStep) -> Void, ask: @escaping SetupAsker,
+        others: AskHandler? = nil
     ) async throws(ClientError) -> SetupPairing {
-        try await move("setup.send", code: code, step: step, ask: ask)
+        try await move("setup.send", code: code, step: step, ask: ask, others: others)
     }
 
     private func move(
-        _ command: String, code: String?, step: @escaping @Sendable (SetupStep) -> Void, ask: @escaping SetupAsker
+        _ command: String, code: String?, step: @escaping @Sendable (SetupStep) -> Void, ask: @escaping SetupAsker,
+        others: AskHandler?
     ) async throws(ClientError) -> SetupPairing {
         let params = code.map { ["code": $0] } ?? [:]
         return try await asking(
-            command, params, as: SetupPairing.self, ask: ask,
+            command, params, as: SetupPairing.self, ask: ask, others: others,
             progress: { event in if let told = Self.step(event) { step(told) } })
     }
 
     /// Runs a setup command whose questions this client puts to the owner (`expect_owner`), and
-    /// reads its payload.
-    private func asking<R: Decodable & Sendable>(
+    /// reads its payload; a module's command that asks as a setup's import does runs through it too.
+    public func asking<R: Decodable & Sendable>(
         _ command: String, _ params: [String: String], as type: R.Type, ask: @escaping SetupAsker,
-        progress: (@Sendable (EngineEvent) -> Void)? = nil
+        others: AskHandler? = nil, progress: (@Sendable (EngineEvent) -> Void)? = nil
     ) async throws(ClientError) -> R {
         let end = try await run(
             CommandRequest(command: command, params: params, expectOwner: true), progress: progress,
-            ask: Self.setupAsks(ask))
+            ask: Self.setupAsks(ask, others: others))
         guard let value = (end.payload ?? .object([:])).decode(type) else { throw .malformed }
         return value
     }
@@ -135,15 +156,34 @@ extension EngineClient {
         case "finding": return .finding(device: payload["device"]?.string ?? "")
         case "connected": return .connected
         case "sent": return .sent
+        default: return confirming(payload)
+        }
+    }
+
+    /// The steps of a move once the devices are connected: the code shown, a sign-in to approve here,
+    /// or one waited for; nil for any other.
+    private static func confirming(_ payload: JSONValue) -> SetupStep? {
+        switch payload["step"]?.string {
+        case "confirm":
+            guard let code = payload["code"]?.string, !code.isEmpty else { return nil }
+            return .confirm(code: code)
+        case "approve":
+            guard let uri = payload["uri"]?.string, let page = URL(string: uri), page.scheme == "https" else {
+                return nil
+            }
+            return .approve(
+                page: page, userCode: payload["userCode"]?.string ?? "", account: payload["account"]?.string ?? "")
+        case "approving": return .approving
         default: return nil
         }
     }
 
     /// A command's handler for its setup questions: each is read and put to `ask`; one that does
-    /// not read is stopped (never parked unanswered), and a question of another kind refused.
-    static func setupAsks(_ ask: @escaping SetupAsker) -> AskHandler {
+    /// not read is stopped (never parked unanswered), and a question of another kind goes to
+    /// `others`, refused when there is none.
+    static func setupAsks(_ ask: @escaping SetupAsker, others: AskHandler?) -> AskHandler {
         { question in
-            guard question.kind == "setup" else { return nil }
+            guard question.kind == "setup" else { return await others?(question) }
             guard let read = question.report?.decode(SetupQuestion.self) else { return SetupAnswer.cancel.engineAnswer }
             return await ask(read).engineAnswer
         }

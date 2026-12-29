@@ -46,7 +46,8 @@ public struct EngineEvent: Sendable, Equatable, Decodable {
 
     /// The event types that belong to no command.
     public static let broadcastTypes: Set<String> = [
-        "mail", "folders", "sync", "activity", "logs", "job", "calendar", "contacts", "attention"
+        "mail", "folders", "sync", "activity", "logs", "job", "calendar", "contacts", "attention",
+        "blocked_senders", "push", "fault"
     ]
 }
 

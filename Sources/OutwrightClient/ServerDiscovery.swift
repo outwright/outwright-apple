@@ -16,12 +16,16 @@ public struct EngineDiscovery: Sendable, Hashable, Decodable {
     /// Whose the address is: a provider whose servers the engine knows (`gmail`), else the standard
     /// one (`standard`).
     public var provider: String
+    /// The servers offer a sign-in by OAuth this build can use: the account signs in in the
+    /// browser (`accounts.signin` with `standard`), with no password.
+    public var oauth: Bool
 
     public init(
         imap: EngineServer, smtp: EngineServer, isGuessed: Bool, calDAV: String? = nil, cardDAV: String? = nil,
-        outside: [String] = [], provider: String = "standard"
+        outside: [String] = [], provider: String = "standard", oauth: Bool = false
     ) {
         self.provider = provider
+        self.oauth = oauth
         self.imap = imap
         self.smtp = smtp
         self.isGuessed = isGuessed
@@ -39,57 +43,10 @@ public struct EngineDiscovery: Sendable, Hashable, Decodable {
         cardDAV = try container.decodeIfPresent(String.self, forKey: .cardDAV)
         outside = try container.decodeIfPresent([String].self, forKey: .outside) ?? []
         provider = try container.decodeIfPresent(String.self, forKey: .provider) ?? "standard"
+        oauth = try container.decodeIfPresent(Bool.self, forKey: .oauth) ?? false
     }
 
     enum CodingKeys: String, CodingKey {
-        case imap, smtp, isGuessed = "guessed", calDAV = "caldav", cardDAV = "carddav", outside, provider
+        case imap, smtp, isGuessed = "guessed", calDAV = "caldav", cardDAV = "carddav", outside, provider, oauth
     }
-}
-
-/// A server's name for itself and its version, as it says them (`accounts.software`); untrusted
-/// text, empty where it said nothing.
-public struct EngineSoftware: Sendable, Hashable, Decodable {
-    public var name: String
-    public var version: String
-
-    public init(name: String = "", version: String = "") {
-        self.name = name
-        self.version = version
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
-        version = try container.decodeIfPresent(String.self, forKey: .version) ?? ""
-    }
-
-    enum CodingKeys: String, CodingKey { case name, version }
-}
-
-/// What an account's servers say they run (`accounts.software`).
-public struct EngineServerSoftware: Sendable, Hashable, Decodable {
-    public var mail: EngineSoftware
-    public var calendars: EngineSoftware
-    public var contacts: EngineSoftware
-    /// The engine is asking the servers after this answer, so it may be what it learned before:
-    /// asking again once they have answered gives what they say now.
-    public var checking: Bool
-
-    public init(mail: EngineSoftware = EngineSoftware(), calendars: EngineSoftware = EngineSoftware(),
-                contacts: EngineSoftware = EngineSoftware(), checking: Bool = false) {
-        self.mail = mail
-        self.calendars = calendars
-        self.contacts = contacts
-        self.checking = checking
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        mail = try container.decodeIfPresent(EngineSoftware.self, forKey: .mail) ?? EngineSoftware()
-        calendars = try container.decodeIfPresent(EngineSoftware.self, forKey: .calendars) ?? EngineSoftware()
-        contacts = try container.decodeIfPresent(EngineSoftware.self, forKey: .contacts) ?? EngineSoftware()
-        checking = try container.decodeIfPresent(Bool.self, forKey: .checking) ?? false
-    }
-
-    enum CodingKeys: String, CodingKey { case mail, calendars, contacts, checking }
 }

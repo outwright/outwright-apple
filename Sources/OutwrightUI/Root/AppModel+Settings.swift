@@ -5,6 +5,11 @@ import Foundation
 
 /// Settings, opened at the list or at one account.
 extension AppModel {
+    /// Every account is turned off on this device: there are some, none of them on.
+    public var everyAccountOff: Bool {
+        engineAccountsRead && engineAccounts.isEmpty && !heldAccounts.isEmpty
+    }
+
     /// Opens settings at the list of accounts.
     public func showSettings() {
         showSettings(account: nil)
@@ -12,15 +17,16 @@ extension AppModel {
 
     /// Opens settings at one account (the drawer's gear, with the account in view), or at the list when
     /// nil; with `address`, at that extra address of the account's (a banner about it). Where there are
-    /// windows (the Mac) Settings is a window of its own, never a sheet.
+    /// windows (the Mac) Settings is a window of its own, never a sheet; a sheet already open goes there.
     public func showSettings(account: String?, address: String? = nil) {
         settingsPlace = account.flatMap { id in
-            engineAccounts.contains { $0.id == id } ? SettingsPlace(account: id, address: address) : nil
+            heldAccounts.contains { $0.id == id } ? SettingsPlace(account: id, address: address) : nil
         }
         if capabilities.windows {
             settingsWindowRequests &+= 1
         } else {
             isShowingSettings = true
+            settingsSheetRequests &+= 1
         }
     }
 

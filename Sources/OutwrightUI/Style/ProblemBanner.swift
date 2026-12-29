@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import SwiftUI
+public import SwiftUI
 
 /// A short line saying something failed, above the content it concerns; `accessory` (a button
 /// that puts it right) at its end. With `onTap`, the line itself is a button too, beside the
 /// accessory rather than around it.
-struct ProblemBanner<Accessory: View>: View {
+public struct ProblemBanner<Accessory: View>: View {
     let text: String
     var onTap: (@MainActor () -> Void)?
     var tapHint: Text?
@@ -22,7 +22,7 @@ struct ProblemBanner<Accessory: View>: View {
         self.accessory = accessory()
     }
 
-    var body: some View {
+    public var body: some View {
         HStack(spacing: 8) {
             if let onTap {
                 Button(action: onTap) {
@@ -48,7 +48,7 @@ struct ProblemBanner<Accessory: View>: View {
 }
 
 extension ProblemBanner where Accessory == EmptyView {
-    init(text: String) {
+    public init(text: String) {
         self.init(text: text) { EmptyView() }
     }
 }

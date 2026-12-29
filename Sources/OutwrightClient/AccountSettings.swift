@@ -72,13 +72,17 @@ public struct EngineAccountDetails: Sendable, Hashable, Identifiable, Decodable 
     /// until turned off): the engine syncs the account over JMAP where both hold.
     public var jmapOffered: Bool
     public var useJMAP: Bool
+    /// The account's servers offer a sign-in on their own page covering every side it uses, or it
+    /// signs in that way now: the owner may choose between it and a password.
+    public var serverSignIn: Bool
 
     public init(
         id: String, name: String, defaultName: String = "", senderName: String = "", initials: String = "",
         address: String, provider: String, color: Int, user: String, auth: String, imap: EngineServer,
         smtp: EngineServer, calendars: DAVSide, contacts: DAVSide, mailVia: String = "", jmapOffered: Bool = false,
-        useJMAP: Bool = true
+        useJMAP: Bool = true, serverSignIn: Bool = false
     ) {
+        self.serverSignIn = serverSignIn
         self.mailVia = mailVia
         self.jmapOffered = jmapOffered
         self.useJMAP = useJMAP
@@ -107,7 +111,7 @@ public struct EngineAccountDetails: Sendable, Hashable, Identifiable, Decodable 
         case calDAV = "caldav", calDAVWaiting = "caldav_waiting", calDAVOff = "caldav_off"
         case cardDAV = "carddav", cardDAVWaiting = "carddav_waiting", cardDAVOff = "carddav_off"
         case mailVia = "mail_via", calendarsVia = "calendars_via", contactsVia = "contacts_via"
-        case jmapOffered = "jmap_offered", useJMAP = "use_jmap"
+        case jmapOffered = "jmap_offered", useJMAP = "use_jmap", serverSignIn = "server_sign_in"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -138,6 +142,7 @@ public struct EngineAccountDetails: Sendable, Hashable, Identifiable, Decodable 
         mailVia = try text(.mailVia)
         jmapOffered = try account.decodeIfPresent(Bool.self, forKey: .jmapOffered) ?? false
         useJMAP = try account.decodeIfPresent(Bool.self, forKey: .useJMAP) ?? true
+        serverSignIn = try account.decodeIfPresent(Bool.self, forKey: .serverSignIn) ?? false
     }
 }
 
@@ -195,6 +200,14 @@ public struct AccountAddition: Sendable, Hashable {
         if !contacts { params["contacts"] = "no" }
         if let useJMAP { params["use_jmap"] = useJMAP ? "yes" : "no" }
         return params
+    }
+
+    /// What `accounts.signin` takes of it for a new account on the owner's own server: the
+    /// servers and the sides, as `accounts.add` would have them; the password, user name and
+    /// provider are the sign-in's.
+    var signInParams: [String: String] {
+        let kept: Set = ["imap", "smtp", "caldav", "carddav", "calendars", "contacts", "use_jmap"]
+        return params.filter { kept.contains($0.key) }
     }
 }
 
@@ -318,12 +331,6 @@ extension EngineClient {
     }
 
     /// The servers the address's domain names, else the usual names as a guess (`accounts.discover`).
-    /// What the account's servers say they run (`accounts.software`), for the usage statistics the
-    /// owner allowed: nothing is asked of a server without this.
-    public func serverSoftware(account: String) async throws(ClientError) -> EngineServerSoftware {
-        try await call("accounts.software", ["account": account], as: EngineServerSoftware.self).value
-    }
-
     public func discoverServers(email: String) async throws(ClientError) -> EngineDiscovery {
         try await call("accounts.discover", ["email": email], as: EngineDiscovery.self).value
     }
@@ -337,12 +344,15 @@ extension EngineClient {
 
     /// Signs in to an account in the browser, new or one to sign in again (`accounts.signin`), with
     /// the provider that claims the address unless one is named. `progress` hears the job's notes
-    /// (the browser is open at a host).
+    /// (the browser is open at a host). `servers` gives a new own-server account's servers and
+    /// sides, as `accounts.add` takes them.
     @discardableResult
     public func signIn(
-        email: String, provider: String? = nil, progress: (@Sendable (String) -> Void)? = nil
+        email: String, provider: String? = nil, servers: AccountAddition? = nil,
+        progress: (@Sendable (String) -> Void)? = nil
     ) async throws(ClientError) -> EngineAccount {
-        var params = ["email": email]
+        var params = servers?.signInParams ?? [:]
+        params["email"] = email
         if let provider, !provider.isEmpty { params["provider"] = provider }
         let end = try await run(CommandRequest(command: "accounts.signin", params: params)) { event in
             if let note = event.note { progress?(note) }
@@ -355,5 +365,11 @@ extension EngineClient {
     /// (`accounts.provider`).
     public func accountProvider(email: String) async throws(ClientError) -> AccountProviderInfo {
         try await call("accounts.provider", ["email": email], as: AccountProviderInfo.self).value
+    }
+
+    /// Turns the account off on this device, or on again (`accounts.set_off`): off, it is not synced
+    /// or shown here and nothing is removed; the other devices keep it.
+    public func setAccountOff(_ id: String, off: Bool) async throws(ClientError) {
+        _ = try await call("accounts.set_off", ["account": id, "off": off ? "yes" : "no"], as: Details.self)
     }
 }

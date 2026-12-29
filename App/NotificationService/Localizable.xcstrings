@@ -33,6 +33,38 @@
           }
         }
       }
+    },
+    "push.nothingNew.body" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There is nothing new in the folders you follow"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det finns inget nytt i mapparna du följer"
+          }
+        }
+      }
+    },
+    "push.nothingNew.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your mailbox was updated"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Din e-post har uppdaterats"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

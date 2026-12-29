@@ -10,8 +10,10 @@ public enum EngineBuild {
     static let keys: [(info: String, engine: String)] = [
         ("OutwrightMicrosoft", "microsoft"), ("OutwrightMicrosoftClientID", "microsoft_client_id"),
         ("OutwrightMicrosoftRedirect", "microsoft_redirect"), ("OutwrightOpenPGP", "openpgp"),
-        ("OutwrightSMIME", "smime"), ("OutwrightPlus", "plus"), ("OutwrightRelay", "relay"),
+        ("OutwrightSMIME", "smime"), ("OutwrightPlus", "plus"),
+        ("OutwrightPlusFeatures", "plus_features"), ("OutwrightRelay", "relay"),
         ("OutwrightAPNsEnvironment", "apns_environment"), ("OutwrightAppGroup", "app_group"),
+        ("OutwrightOAuthClientDocument", "oauth_client_document"),
         // The plan the build is: the engine refuses to start when it was composed for another.
         ("OutwrightPlan", "plan"), (versionKey, "version")
     ]

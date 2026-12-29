@@ -4,29 +4,6 @@
 import OutwrightClient
 import SwiftUI
 
-/// Where Add account stands, which decides how it is left.
-enum AddAccountPlacement {
-    /// A sheet from the drawer's plus or an empty screen: Cancel closes it.
-    case sheet
-    /// The first account: nothing to go back to, so no Cancel.
-    case firstRun
-    /// A page of Settings: the back button leaves it.
-    case pushed
-}
-
-/// Add account as a sheet or the first run's full screen, in a navigation stack of its own.
-struct AddAccountSheet: View {
-    let app: AppModel
-    let placement: AddAccountPlacement
-
-    var body: some View {
-        NavigationStack {
-            AddAccountView(app: app, placement: placement)
-        }
-        .interactiveDismissDisabled(placement == .firstRun && app.engineAccounts.isEmpty)
-    }
-}
-
 /// Adding an account: the address first, which goes to the sign-in of a provider that claims it;
 /// otherwise name, password and user name, with the servers found behind "Server settings" (open,
 /// and the build's providers offered above them, when none was found, one asking for an app
@@ -36,6 +13,11 @@ struct AddAccountSheet: View {
 struct AddAccountView: View {
     let app: AppModel
     let placement: AddAccountPlacement
+    /// The screen that opened this one takes over once the account is in.
+    private let returnsOnAdd: Bool
+    /// Add another account: the welcome was passed already.
+    @State private var addsAnother = false
+    @FocusState var typesAddress: Bool
     @State private var model: AddAccountModel
     /// Continue is under way: asking the engine whose the address is, then its provider's sign-in
     /// or the own server's lookup. Cancelled when the screen goes.
@@ -55,9 +37,10 @@ struct AddAccountView: View {
     @State private var showsHelp = false
     @Environment(\.dismiss) private var dismiss
 
-    init(app: AppModel, placement: AddAccountPlacement) {
+    init(app: AppModel, placement: AddAccountPlacement, returnsOnAdd: Bool = false) {
         self.app = app
         self.placement = placement
+        self.returnsOnAdd = returnsOnAdd
         _model = State(initialValue: AddAccountModel(app: app))
     }
 
@@ -66,39 +49,32 @@ struct AddAccountView: View {
             if let outcome {
                 AccountAddedView(outcome: outcome, addAnother: addAnother, done: { dismiss() })
             } else {
-                withAlerts(form, onStep: false)
+                withAlerts(entry, onStep: false)
             }
         }
-        .navigationTitle(Text(ui: "Add account"))
+        .navigationTitle(isWelcome ? Text(verbatim: "") : Text(ui: "Add account"))
         .inlineNavigationTitle()
         .navigationBarBackButtonHidden(outcome != nil)
         .navigationDestination(isPresented: showsOfferedProvider) { withAlerts(offeredProviderStep, onStep: true) }
+        .onAppear { PerfMarks.shown(.sheet, content: UUID()) }
+        .countsAsSetup(app)
         .onDisappear {
             lookup?.cancel()
             closing?.cancel()
         }
     }
 
-    private var form: some View {
-        Form {
-            if placement == .firstRun, !model.hasLookedUp { FirstRunBringSection(app: app) }
-            Section {
-                TextField(text: $model.email) { Text(ui: "Email address") }
-                    .emailEntry()
-                    .accessibilityIdentifier("addAccount.email")
-                    .disabled(isLookingUp)
-            } footer: {
-                if model.hasLookedUp, model.discoveryFailed {
-                    Text(ui: "Couldn't find the servers for this address. Enter them below.")
-                } else if !model.hasLookedUp {
-                    Text(ui: "Only the address's domain is looked up, to find its mail servers.")
-                }
-            }
-            if model.hasLookedUp {
-                if model.offersProviders, model.appPassword == nil || model.isOnOfferedProvider { providerButtons }
-                details
-            } else if placement == .firstRun {
-                FirstRunRestoreSection(app: app)
+    /// The first run before the form under the address has shown.
+    private var isWelcome: Bool { placement == .firstRun && !addsAnother && !model.formShown }
+
+    var isBusy: Bool { isLookingUp || model.isDiscovering || model.isConnecting || isSigningIn }
+
+    private var entry: some View {
+        Group {
+            if isWelcome {
+                welcome
+            } else {
+                form
             }
         }
         .toolbar {
@@ -120,16 +96,16 @@ struct AddAccountView: View {
                     }
                 }
             }
-            ToolbarItem(placement: .confirmationAction) {
-                if isLookingUp || model.isDiscovering || model.isConnecting || isSigningIn {
-                    ProgressView()
-                } else if model.hasLookedUp {
-                    connectButton
-                } else {
-                    Button { lookUp() } label: {
-                        Text(ui: "Continue")
+            // The welcome's Continue is under its field.
+            if !isWelcome {
+                ToolbarItem(placement: .confirmationAction) {
+                    if isBusy {
+                        ProgressView()
+                    } else if model.hasLookedUp {
+                        connectButton
+                    } else {
+                        continueButton
                     }
-                    .disabled(!model.isAddressValid)
                 }
             }
         }
@@ -140,6 +116,45 @@ struct AddAccountView: View {
         .closesForQuit($isAskingToAllow)
         .closesForQuit($failure)
         .closesForQuit { providerFailure = nil }
+    }
+
+    private var form: some View {
+        Form {
+            Section {
+                addressField
+            } footer: {
+                if model.hasLookedUp, model.discoveryFailed {
+                    Text(ui: "Couldn't find the servers for this address. Enter them below.")
+                } else if !model.hasLookedUp {
+                    Text(ui: "Only the address's domain is looked up, to find its mail servers.")
+                }
+            }
+            if model.hasLookedUp {
+                if model.offersProviders, model.appPassword == nil || model.isOnOfferedProvider { providerButtons }
+                details
+            }
+        }
+    }
+
+    var canContinue: Bool { model.isAddressValid && !isBusy }
+
+    func lookUpFromKeyboard() {
+        if canContinue { lookUp() }
+    }
+
+    var addressField: some View {
+        TextField(text: $model.email) { Text(ui: "Email address") }
+            .emailEntry()
+            .focused($typesAddress)
+            .accessibilityIdentifier("addAccount.email")
+            .disabled(isLookingUp)
+    }
+
+    private var continueButton: some View {
+        Button { lookUp() } label: {
+            Text(ui: "Continue")
+        }
+        .disabled(!model.isAddressValid)
     }
 
     /// The add's questions and failures, said on whichever is shown: the form, or the offered
@@ -157,11 +172,19 @@ struct AddAccountView: View {
                 }
                 Button(role: .cancel) {} label: { Text(ui: "Cancel") }
             } message: {
-                Text(
-                    ui: """
-                        The servers for \(model.email) are at \(hostsToAllow), not at \(model.domain ?? ""). \
-                        Your password is sent there. Allow only servers you know.
-                        """)
+                if model.usesBrowser {
+                    Text(
+                        ui: """
+                            The servers for \(model.email) are at \(hostsToAllow), not at \(model.domain ?? ""). \
+                            Your sign-in gives it access to your mail. Allow only servers you know.
+                            """)
+                } else {
+                    Text(
+                        ui: """
+                            The servers for \(model.email) are at \(hostsToAllow), not at \(model.domain ?? ""). \
+                            Your password is sent there. Allow only servers you know.
+                            """)
+                }
             }
             .alert(
                 Text(ui: "The account was not added"),
@@ -199,7 +222,7 @@ struct AddAccountView: View {
         } label: {
             Text(ui: "Connect")
         }
-        .disabled(model.typedPassword.isEmpty)
+        .disabled(!model.isComplete)
     }
 
     /// An offered provider that signs in with an app password is a step of its own, so the back
@@ -272,10 +295,12 @@ struct AddAccountView: View {
             do throws(AddAccountError) {
                 added = try await model.connect()
             } catch {
-                if error == .serversNotConfirmed {
-                    isAskingToAllow = true
-                } else {
-                    failure = error
+                switch error {
+                case .serversNotConfirmed: isAskingToAllow = true
+                // The sheet closed by the owner says nothing; a failed sign-in says why.
+                case .signIn(.cancelled): break
+                case .signIn(.failed(let text)): providerFailure = text
+                default: failure = error
                 }
                 return
             }
@@ -295,6 +320,7 @@ struct AddAccountView: View {
         case .refused: "The server did not accept the user name and password."
         case .unreachable: "The incoming server could not be reached or signed in to."
         case .notAdded: LocalizedStringKey(DeviceKind.naming("The account could not be saved on this phone."))
+        case .signIn: "Outwright couldn't sign in, and nothing was changed."
         }
     }
 }
@@ -315,7 +341,7 @@ extension AddAccountView {
 extension AddAccountView {
     /// Continue: the sign-in of the provider whose address it is, or else the owner's own
     /// server's lookup (the model's `proceed`).
-    private func lookUp() {
+    func lookUp() {
         run { await signedIn { () throws(ProviderSignInError) in try await model.proceed() } }
     }
 
@@ -350,7 +376,7 @@ extension AddAccountView {
     private func signedIn(_ step: () async throws(ProviderSignInError) -> EngineAccount?) async {
         // The phone's accounts as the sign-in starts: the engine lists a new account as soon as it
         // has it, which may be before this returns.
-        let held = Set(app.engineAccounts.map(\.id))
+        let held = Set(app.heldAccounts.map(\.id))
         let added: EngineAccount
         do throws(ProviderSignInError) {
             guard let account = try await step() else { return }
@@ -367,6 +393,16 @@ extension AddAccountView {
     /// The flow's end: the account is on the phone. A new one is told and its mail read; one signed
     /// in again is told for a moment and the screen closes (its notifications stay as they were).
     private func finish(_ account: EngineAccount, signedInAgain: Bool) {
+        if returnsOnAdd {
+            model.leaveOfferedProvider()
+            Task {
+                // The page returned to sees the account as it comes back.
+                await app.reloadEngineAccounts()
+                dismiss()
+                if !signedInAgain { await app.setup.accountAdded(account) }
+            }
+            return
+        }
         outcome = AddAccountOutcome(account: account, signedInAgain: signedInAgain)
         if signedInAgain {
             closing = Task {
@@ -383,6 +419,7 @@ extension AddAccountView {
     /// "Add another account": the form starts over.
     private func addAnother() {
         lookup?.cancel()
+        addsAnother = true
         model = AddAccountModel(app: app)
         showsServers = false
         outcome = nil

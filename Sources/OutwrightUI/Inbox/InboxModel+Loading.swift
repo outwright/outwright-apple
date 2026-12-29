@@ -24,7 +24,7 @@ extension InboxModel {
         lastPage = kept?.lastPage
         heldPages = kept?.pages ?? []
         letGoOfWindow()
-        limit = max(Self.page, list.count)
+        limit = max(pageSize, list.count)
         showAll(settles: false)
         reload()
     }
@@ -53,12 +53,12 @@ extension InboxModel {
         let wanted = loads
         let (folder, focus, filter) = (scope.folder, focus, filter)
         let start = heldPages.first?.start
-        let count = min(max(heldPages.count, 1), Self.pagesHeld)
+        let count = min(max(heldPages.count, 1), heldMost)
         let found = await app.onEngineResult { client throws(ClientError) -> [ReadPage] in
             let first = if let start {
                 try await client.list(folder: nil, cursor: start)
             } else {
-                try await client.list(folder: folder, focus: focus, filter: filter, limit: Self.page)
+                try await client.list(folder: folder, focus: focus, filter: filter, limit: pageSize)
             }
             var pages = [ReadPage(start: start, rows: first.rows, next: first.next)]
             while pages.count < count, let cursor = pages.last?.next {
@@ -72,9 +72,7 @@ extension InboxModel {
         case .success(let pages):
             takeWindow(pages)
             showAll()
-        case .failure(let error):
-            // Asked before the engine answers or while it is suspended: it lists again when it does.
-            guard !app.engineAnswersLater(error) else { return }
+        case .failure:
             failed = true
         }
     }
@@ -105,7 +103,7 @@ extension InboxModel {
     /// so far that a page is let go of above. So a list never pages itself down past its newest mail.
     public func loadMoreInView() async {
         await settled()
-        guard list.count < Self.page, heldPages.count < Self.pagesHeld else { return }
+        guard list.count < pageSize, heldPages.count < heldMost else { return }
         await loadMore()
     }
 
@@ -133,7 +131,7 @@ extension InboxModel {
         guard wanted == loads else { return .overtaken }
         guard case .success(let page) = found else { return .done }
         add(page, from: cursor)
-        limit += Self.page
+        limit += pageSize
         return .done
     }
 
@@ -154,7 +152,7 @@ extension InboxModel {
         let (from, focus, filter) = (lastPage, focus, filter)
         let found = await app.onEngineResult { client throws(ClientError) -> MailPage in
             guard let from else {
-                return try await client.list(folder: folder, focus: focus, filter: filter, limit: Self.page)
+                return try await client.list(folder: folder, focus: focus, filter: filter, limit: pageSize)
             }
             return try await client.list(folder: folder, cursor: from)
         }
@@ -163,7 +161,7 @@ extension InboxModel {
         guard case .success(let page) = found else { return .done }
         // Nothing came into the list (older mail of conversations already shown): no page more, so
         // the end of the list, still in view, does not ask the servers again by itself.
-        if add(page, from: from) { limit += Self.page }
+        if add(page, from: from) { limit += pageSize }
         return .done
     }
 
@@ -187,7 +185,7 @@ extension InboxModel {
             heldPages.append(held)
         }
         apply(removing: removed, inserting: added)
-        while heldPages.count > Self.pagesHeld { letGoOfTopPage() }
+        while heldPages.count > heldMost { letGoOfTopPage() }
         return !added.isEmpty
     }
 }

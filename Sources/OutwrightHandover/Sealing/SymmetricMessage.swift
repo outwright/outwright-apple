@@ -18,17 +18,20 @@ enum SymmetricMessage {
     static let maxPackets = 8
 
     /// Encrypts `plaintext` with `passphrase`. The session key and every salt and nonce are fresh random values.
+    /// `chunkOctet` is the SEIPD's chunk size octet (a chunk is 2^(octet + 6) octets); the writer's own is 16.
     static func seal(
-        _ plaintext: [UInt8], passphrase: [UInt8], parameters: Argon2Parameters = .writer
+        _ plaintext: [UInt8], passphrase: [UInt8], parameters: Argon2Parameters = .writer,
+        chunkOctet: UInt8 = DataPacket.writerChunkOctet
     ) throws(SetupError) -> [UInt8] {
         guard plaintext.count <= maximumSize else { throw .tooLarge }
         let literal = try Packets.write(type: Tag.literal, body: [0x62, 0, 0, 0, 0, 0] + plaintext)
-        return try seal(packets: literal, passphrase: passphrase, parameters: parameters)
+        return try seal(packets: literal, passphrase: passphrase, parameters: parameters, chunkOctet: chunkOctet)
     }
 
     /// Encrypts `inner`, the packets the SEIPD holds, in an SKESK and a SEIPD.
     static func seal(
-        packets inner: [UInt8], passphrase: [UInt8], parameters: Argon2Parameters
+        packets inner: [UInt8], passphrase: [UInt8], parameters: Argon2Parameters,
+        chunkOctet: UInt8 = DataPacket.writerChunkOctet
     ) throws(SetupError) -> [UInt8] {
         guard inner.count <= maximumSize else { throw .tooLarge }
         let parameters = try parameters.validated()
@@ -47,7 +50,7 @@ enum SymmetricMessage {
         else { throw .malformed }
         let skesk = [6, fieldsCount, cipher.rawValue, AEAD.gcm, s2kCount] + s2k + nonce + wrapped
 
-        let seipd = try encryptData(inner, sessionKey: sessionKey, cipher: cipher)
+        let seipd = try encryptData(inner, sessionKey: sessionKey, cipher: cipher, chunkOctet: chunkOctet)
         let message = try Packets.write(type: Tag.skesk, body: skesk) + Packets.write(type: Tag.seipd, body: seipd)
         guard message.count <= maximumSize else { throw .tooLarge }
         return message
@@ -67,12 +70,12 @@ enum SymmetricMessage {
     // MARK: - Writing
 
     private static func encryptData(
-        _ plaintext: [UInt8], sessionKey: [UInt8], cipher: Cipher
+        _ plaintext: [UInt8], sessionKey: [UInt8], cipher: Cipher, chunkOctet: UInt8
     ) throws(SetupError) -> [UInt8] {
         let salt = randomBytes(32)
-        let header: [UInt8] = [2, cipher.rawValue, AEAD.gcm, DataPacket.writerChunkOctet]
+        let header: [UInt8] = [2, cipher.rawValue, AEAD.gcm, chunkOctet]
         let keys = MessageKeys(sessionKey: sessionKey, salt: salt, header: header, cipher: cipher)
-        let chunkSize = DataPacket.chunkSize(DataPacket.writerChunkOctet)
+        let chunkSize = DataPacket.chunkSize(chunkOctet)
         var out = header + salt
         out.reserveCapacity(out.count + plaintext.count + (plaintext.count / chunkSize + 2) * AEAD.tagSize)
         var index: UInt64 = 0

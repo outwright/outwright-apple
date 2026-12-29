@@ -47,6 +47,8 @@ public actor EngineClient {
     let clock: AnswerClock
     /// When the engine last said something on each running command's session.
     var lastHeard: [String: ContinuousClock.Instant] = [:]
+    /// Whether the engine is suspended and parks every call until its return: no call is given up.
+    var answersPaused = false
     /// The questions to the owner open on each session.
     var asking: [String: Int] = [:]
     /// What ends each running command's call when the engine falls silent (`watch`), by its session.

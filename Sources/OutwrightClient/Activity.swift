@@ -24,6 +24,9 @@ public enum EngineWait: Equatable, Hashable, Sendable {
     case server, connection, backoff, network, setting
     /// The server refused the account's sign-in: nothing is asked of it until the owner acts.
     case signIn
+    /// Only the owner can set it going again (the organization blocks the mail, or the server can't be
+    /// reached safely or doesn't exist): nothing is asked of it until the owner acts.
+    case owner
     /// A wait a newer engine tells: kept, so the work still shows as waiting.
     case other(String)
 
@@ -35,6 +38,7 @@ public enum EngineWait: Equatable, Hashable, Sendable {
         case "network": self = .network
         case "setting": self = .setting
         case "sign_in": self = .signIn
+        case "owner": self = .owner
         default: self = .other(wire)
         }
     }

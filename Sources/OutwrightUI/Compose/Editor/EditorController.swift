@@ -78,6 +78,10 @@ final class EditorController: NSObject {
         webView.uiDelegate = self
         webView.allowsLinkPreview = false
         webView.allowsBackForwardNavigationGestures = false
+        #if os(iOS)
+        // Normal text at the owner's text size, as the fields around it.
+        webView.pageZoom = EditorPage.zoom(bodySize: UIFont.preferredFont(forTextStyle: .body).pointSize)
+        #endif
         self.webView = webView
         load()
         return webView
@@ -140,16 +144,8 @@ final class EditorController: NSObject {
 
 extension EditorController: ComposeEditing {
     func apply(_ command: EditorCommand) {
-        var value = ""
-        var text = ""
-        let name: String
-        switch command {
-        case .bold: name = "bold"
-        case .italic: name = "italic"
-        case .underline: name = "underline"
-        case .bulletList: name = "bulletList"
-        case .numberedList: name = "numberedList"
-        case let .link(url, shown):
+        var (name, value, text) = ("", "", "")
+        if case let .link(url, shown) = command {
             name = "link"
             if let url {
                 // Only a link that could be opened: never one that would run.
@@ -157,6 +153,10 @@ extension EditorController: ComposeEditing {
                 value = url.absoluteString
             }
             text = shown ?? ""
+        } else if let wire = command.wire {
+            (name, value) = wire
+        } else {
+            return
         }
         send("outwrightEditor.apply(name, value, text)", ["name": name, "value": value, "text": text])
     }

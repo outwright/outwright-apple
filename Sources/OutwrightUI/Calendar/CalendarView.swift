@@ -41,6 +41,8 @@ struct CalendarView: View {
         // Shown (the tab is built only when first chosen, after what came before it), the engine
         // answering (at launch, after the background), its accounts and each `calendar` broadcast:
         // what the engine has shows.
+        // Shown again with the days it holds: content on screen, though no read changed it.
+        .onAppear { if !model.days.isEmpty { PerfMarks.shown(.calendar, content: UUID()) } }
         .onChange(of: app.calendarReads, initial: true) { _, reads in
             if reads.ready { model.reload() }
         }

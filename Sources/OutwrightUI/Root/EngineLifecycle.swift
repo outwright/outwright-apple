@@ -11,18 +11,55 @@ public protocol StartedEngine: AnyObject, Sendable {
     func connection() throws(EngineHostFailure) -> any EngineConnection
     func suspend(grace: Duration) async throws(EngineHostFailure)
     func resume() async throws(EngineHostFailure)
-    /// Brings one account in step until `deadline` (the one-shot mode).
-    func refresh(account: String, deadline: Date) async
+    /// Brings one account in step until `deadline` (the one-shot mode); a failure says its cause.
+    func refresh(account: String, deadline: Date) async throws(EngineHostFailure)
     /// Ends the refresh under way at once (iOS ending the background work).
     func interrupt()
     func close()
 }
 
-/// The time a lifecycle counts its patience in, and its waits between tries: the system's, or a
-/// test's that moves only as the test says.
+/// The time a lifecycle counts its patience in, and bounds its wait for the extension's release
+/// with: the system's, or a test's that moves only as the test says.
 struct LifecycleClock: Sendable {
     var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
-    var sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// Returns once the time given has passed, to end a wait for the extension's release that
+    /// never comes (nil: the wait is bound by the release alone, as a test's clock moves by hand).
+    var expire: (@Sendable (Duration) async -> Void)? = { try? await Task.sleep(for: $0) }
+}
+
+/// The notices that the home is let go, counted: a wait for the next one cannot miss one told
+/// since it was last looked at.
+private final class ReleaseNotices: Sendable {
+    private struct State {
+        var count = 0
+        var waiting: [CheckedContinuation<Void, Never>] = []
+    }
+
+    private let state = Mutex(State())
+
+    var count: Int { state.withLock { $0.count } }
+
+    /// A notice came (or a reason to look again).
+    func post() {
+        let waiting = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+            state.count &+= 1
+            defer { state.waiting = [] }
+            return state.waiting
+        }
+        for waiter in waiting { waiter.resume() }
+    }
+
+    /// Returns once more notices have come than `seen`.
+    func wait(after seen: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let now = state.withLock { state -> Bool in
+                guard state.count == seen else { return true }
+                state.waiting.append(continuation)
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
 }
 
 extension EngineHostFailure {
@@ -34,18 +71,21 @@ extension EngineHostFailure {
 /// and again on a later return to the front when it could not be started then; suspended and
 /// resumed around the background; and the one-shot engine background work opens on the home the
 /// suspended engine let go of. A home another process holds (the notification extension's
-/// one-shot engine) is asked for (`askHome`, which ends the extension's work at once) and waited
-/// for, a while (`patience`).
+/// one-shot engine) is wanted (`HomeRequests.want`, which ends the extension's work at once) and
+/// waited for until the extension says it let go, at most `patience`.
 public actor EngineLifecycle: EngineHosting {
     public typealias Opening = @Sendable () async -> Result<any StartedEngine, EngineHostFailure>
 
     private let start: Opening
     private let once: Opening
-    private let retry: Duration
     private let patience: Duration
     private let clock: LifecycleClock
-    /// Asks the notification extension to let the home go (#310).
-    private let askHome: @Sendable () -> Void
+    /// The extension's notices that it let the home go.
+    private let notices = ReleaseNotices()
+    private var releaseWatch: (any HomeRequestWatch)?
+    /// The home's hand-over with the notification extension (#310): wanted while the app waits for
+    /// it, told when the extension lets go.
+    private let home: any HomeRequests
     private var host: (any StartedEngine)?
     /// The start under way, which every connection asked for meanwhile waits for.
     private var starting: Task<Result<any StartedEngine, EngineHostFailure>, Never>?
@@ -57,28 +97,49 @@ public actor EngineLifecycle: EngineHosting {
     /// The one-shot engine open now, which a return to the front ends (#304).
     private var openOneShot: OpenOneShot?
     private var oneShotWaiters: [CheckedContinuation<Void, Never>] = []
+    /// How often the home was wanted: a trip to the background lets go only of what was wanted before it.
+    private var wants = 0
 
     /// `start` starts the engine syncing, `once` opens it in the one-shot mode; a home held
-    /// elsewhere is tried again every `retry` for `patience`.
+    /// elsewhere is tried again each time the extension lets it go, for `patience`.
     public init(
-        start: @escaping Opening, once: @escaping Opening, retry: Duration = .milliseconds(250),
-        patience: Duration = .seconds(30), askHome: @escaping @Sendable () -> Void = {}
+        start: @escaping Opening, once: @escaping Opening,
+        patience: Duration = .seconds(30), home: any HomeRequests = NoHomeRequests()
     ) {
         self.init(
-            start: start, once: once, retry: retry, patience: patience, clock: LifecycleClock(), askHome: askHome)
+            start: start, once: once, patience: patience, clock: LifecycleClock(), home: home)
     }
 
     /// As above, the patience counted and the tries spaced on `clock` (a test's moves only as it says).
     init(
-        start: @escaping Opening, once: @escaping Opening, retry: Duration, patience: Duration, clock: LifecycleClock,
-        askHome: @escaping @Sendable () -> Void = {}
+        start: @escaping Opening, once: @escaping Opening, patience: Duration, clock: LifecycleClock,
+        home: any HomeRequests = NoHomeRequests()
     ) {
-        self.askHome = askHome
+        self.home = home
         self.start = start
         self.once = once
-        self.retry = retry
         self.patience = patience
         self.clock = clock
+        let notices = notices
+        releaseWatch = home.watchReleased { notices.post() }
+    }
+
+    deinit {
+        releaseWatch?.end()
+    }
+
+    /// Waits for the extension to let the home go: a notice told after `seen`, or `deadline`.
+    private func released(after seen: Int, until deadline: ContinuousClock.Instant) async {
+        let notices = notices
+        let remaining = deadline - clock.now()
+        let bound = clock.expire.map { expire in Task { await expire(remaining); notices.post() } }
+        await notices.wait(after: seen)
+        bound?.cancel()
+    }
+
+    private func wantHome() {
+        wants &+= 1
+        home.want()
     }
 
     private func started() async throws(EngineHostFailure) -> any StartedEngine {
@@ -98,11 +159,14 @@ public actor EngineLifecycle: EngineHosting {
     /// background, it is suspended before anyone waiting for the start goes on.
     private func startHeldOrNot() async -> Result<any StartedEngine, EngineHostFailure> {
         let deadline = clock.now().advanced(by: patience)
+        // The count is read before each try, so a release told while it runs is never missed.
+        var seen = notices.count
         var result = await start()
         while case .failure(.running) = result, !inBackground, clock.now() < deadline {
             // The notification extension at work on a push lets go when asked (#310).
-            askHome()
-            await clock.sleep(retry)
+            wantHome()
+            await released(after: seen, until: deadline)
+            seen = notices.count
             result = await start()
         }
         guard case .success(let started) = result else { return result }
@@ -117,10 +181,24 @@ public actor EngineLifecycle: EngineHosting {
         try await started().connection()
     }
 
+    /// The engine closed itself: what is left of it is closed (waiting for its locks to be let go),
+    /// and the next connection asked for starts a new one.
+    public func discard() -> Bool {
+        guard let closed = host else { return false }
+        host = nil
+        closed.close()
+        return true
+    }
+
     /// An engine not started has nothing to suspend; one that starts in the background is
     /// suspended once started.
     public func suspend(grace: Duration) async throws(EngineHostFailure) {
         inBackground = true
+        // A wait for the extension's release ends: the app goes on to let the home go.
+        notices.post()
+        // Let go only of the want of this trip: one made since belongs to a return that came meanwhile.
+        let wanted = wants
+        defer { if wants == wanted { home.letGo() } }
         // One starting is suspended once started (suspending twice does nothing).
         var current = host
         if current == nil, let starting { current = try? await starting.value.get() }
@@ -143,6 +221,7 @@ public actor EngineLifecycle: EngineHosting {
         if let starting { _ = await starting.value }
         guard let host else { return }
         let deadline = clock.now().advanced(by: patience)
+        var seen = notices.count
         while true {
             do throws(EngineHostFailure) {
                 try await host.resume()
@@ -150,8 +229,9 @@ public actor EngineLifecycle: EngineHosting {
             } catch {
                 guard error == .running, !inBackground, clock.now() < deadline else { throw error }
             }
-            askHome()
-            await clock.sleep(retry)
+            wantHome()
+            await released(after: seen, until: deadline)
+            seen = notices.count
         }
     }
 
@@ -165,11 +245,20 @@ public actor EngineLifecycle: EngineHosting {
         guard inBackground, !oneShotOpen else { return .held }
         oneShotOpen = true
         let opened = await once()
-        guard case .success(let host) = opened, let connection = try? host.connection() else {
-            if case .success(let host) = opened { host.close() }
+        let host: any StartedEngine
+        switch opened {
+        case .success(let started): host = started
+        case .failure(let failure):
             closedOneShot()
-            if case .failure(.running) = opened { return .held }
-            return .failed
+            return failure == .running ? .held : .failed(cause: failure.reason)
+        }
+        let connection: any EngineConnection
+        do throws(EngineHostFailure) {
+            connection = try host.connection()
+        } catch {
+            host.close()
+            closedOneShot()
+            return .failed(cause: error.reason)
         }
         let open = OpenOneShot(host: host, connection: connection)
         // The app came to the front while it opened: the home is its engine's again.
@@ -181,7 +270,13 @@ public actor EngineLifecycle: EngineHosting {
         openOneShot = open
         return .opened(OneShotEngine(
             connection: connection,
-            refresh: { account, deadline in await host.refresh(account: account, deadline: deadline) },
+            refresh: { account, deadline throws(PlatformError) in
+                do throws(EngineHostFailure) {
+                    try await host.refresh(account: account, deadline: deadline)
+                } catch {
+                    throw PlatformError(text: error.reason)
+                }
+            },
             close: { [weak self] in
                 await open.close()
                 await self?.closedOneShot(open)

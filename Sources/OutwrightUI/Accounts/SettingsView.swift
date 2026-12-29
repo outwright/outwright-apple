@@ -5,244 +5,81 @@ import OutwrightClient
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings, grouped as Outlook groups them: the accounts (add, the default one); mail (notifications,
-/// signatures, Focused Inbox, the swipes, pictures, sync, background refresh); the calendar (the
-/// default one, the subscribed ones); what the build adds; backing up and moving the setup; help;
-/// about. Each setting is in one place only.
+/// Settings on the phone and the iPad: a short list of the parts (`SettingsPart`), each opening its own
+/// page, named and ordered as the Mac's Settings window has them, so a place in Settings is the same
+/// on every device. Everything about an account is on its page, under Accounts.
+/// Each setting is in one place only.
 struct SettingsView: View {
     let app: AppModel
-    @AppStorage(SettingsKeys.focusedInbox) private var focusedInbox = true
-    @AppStorage(SettingsKeys.backgroundRefresh) private var backgroundRefresh = true
-    /// Swipe right is a swipe from the leading edge of a row, swipe left from the trailing one.
-    @AppStorage(SettingsKeys.swipeLeading) private var swipeRight = SwipeAction.leadingDefault.rawValue
-    @AppStorage(SettingsKeys.swipeTrailing) private var swipeLeft = SwipeAction.trailingDefault.rawValue
-    @AppStorage(SettingsKeys.defaultAccount) private var defaultAccount = ""
     @Environment(\.dismiss) private var dismiss
-    /// The account shown over the list; settings opened from a sync problem starts at it.
-    @State private var path: [String]
+    /// The pages over the list; settings opened from a sync problem starts at its account's.
+    @State private var path: [SettingsPage]
     /// The extra address of that account whose page opens over it, until it has.
     @State private var openingAddress: String?
-    @State private var helpItem: HelpItemSheet?
-    /// Add subscribed calendar is open; how many times it has closed.
-    @State private var isAddingSubscription = false
-    @State private var subscriptionAddsClosed = 0
-    /// Restore from a file: the picker is open, and the file picked.
-    @State private var isPickingSetup = false
-    @State private var restoringSetup: SetupFileRequest?
-    /// Add account is pushed on Settings' own stack, so closing it lands back here.
-    @State private var isAddingAccount = false
-    /// The calendars new events can go to, as the engine has them.
-    @State private var writableCalendars: [CalendarRow] = []
-    /// The calendars could not be read, so the default one can't be shown.
-    @State private var calendarsFailed = false
+    @State private var host = SettingsPartHost()
 
     init(app: AppModel) {
         self.app = app
-        _path = State(initialValue: app.settingsAccount.map { [$0] } ?? [])
+        _path = State(initialValue: SettingsPath.opening(account: app.settingsAccount))
         _openingAddress = State(initialValue: app.settingsAddress)
     }
 
+    private var layout: SettingsLayout {
+        let advanced = !AdvancedAccounts.listed(app.heldAccounts, settings: app.modules.advancedAccountSettings).isEmpty
+        return SettingsLayout(
+            sections: app.modules.settingsSections, platform: .phone, advanced: advanced,
+            help: app.modules.hasHelp || !app.modules.shownHelpItems.isEmpty)
+    }
+
     var body: some View {
+        let keeps = app.modules.setupKeeping != nil
         NavigationStack(path: $path) {
-            List {
-                Section {
-                    ForEach(app.engineAccounts) { account in
-                        NavigationLink(value: account.id) {
-                            HStack(spacing: 12) {
-                                Avatar(account: account, size: 36)
-                                .attentionDot(!app.attention(for: account.id).isEmpty, ring: Theme.groupedRow)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(account.name)
-                                    Text(account.address)
-                                        .font(.subheadline)
-                                        .foregroundStyle(Theme.secondaryText)
-                                    if app.setup.isUnavailable(account) {
-                                        Text(ui: "Not available in this version")
-                                            .font(.caption)
-                                            .foregroundStyle(Theme.secondaryText)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ForEach(app.engineLeaving) { leaving in
-                        LeavingAccountRow(leaving, removal: app.settings.removal)
-                    }
-                    Button {
-                        isAddingAccount = true
-                    } label: {
-                        ModuleLabel("Add account", systemImage: Icons.add)
-                    }
-                    .accessibilityIdentifier("settings.addAccount")
-                    if app.engineAccounts.count > 1 {
-                        Picker(selection: defaultAccountSelection) {
-                            ForEach(app.engineAccounts) { account in
-                                Text(verbatim: account.name).tag(account.id)
-                            }
-                        } label: {
-                            Text(ui: "Default account")
-                        }
-                        .accessibilityIdentifier("settings.defaultAccount")
-                    }
-                } header: {
-                    Text(ui: "Accounts")
-                } footer: {
-                    if app.engineAccounts.count > 1 {
-                        Text(ui: "New mail is sent from the default account when no account is open.")
+            List(layout.parts, id: \.self) { part in
+                NavigationLink(value: SettingsPage.part(part)) {
+                    Label { Text(ui: part.title(keeps: keeps)) } icon: {
+                        Image(systemName: part.icon(keeps: keeps))
+                            .attentionDot(part == .accounts && !app.attention.isEmpty, ring: Theme.groupedRow)
                     }
                 }
-                Section {
-                    if !app.engineAccounts.isEmpty {
-                        NavigationLink { NotificationsSettingsView(app: app) } label: { Text(ui: "Notifications") }
-                            .accessibilityIdentifier("settings.notificationsPage")
-                        NavigationLink {
-                            SignatureSettings(app: app)
-                                .navigationTitle(Text(ui: "Signature"))
-                                .inlineNavigationTitle()
-                        } label: {
-                            Text(ui: "Signature")
-                        }
-                            .accessibilityIdentifier("settings.signature")
-                    }
-                    Toggle(isOn: $focusedInbox) { Text(ui: "Focused Inbox") }
-                        .accessibilityIdentifier("settings.focusedInbox")
-                        .onChange(of: focusedInbox) { app.showBadge() }
-                    Picker(selection: $swipeRight) {
-                        ForEach(SwipeAction.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
-                    } label: {
-                        Text(ui: "Swipe right")
-                    }
-                    .accessibilityIdentifier("settings.swipeRight")
-                    Picker(selection: $swipeLeft) {
-                        ForEach(SwipeAction.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
-                    } label: {
-                        Text(ui: "Swipe left")
-                    }
-                    .accessibilityIdentifier("settings.swipeLeft")
-                    PictureSendersLink(app: app)
-                    NavigationLink { MailSyncView(app: app) } label: { Text(ui: "Mail sync") }
-                        .accessibilityIdentifier("settings.mailSync")
-                } header: {
-                    Text(ui: "Mail")
-                } footer: {
-                    Text(ui: "Focused Inbox sorts mail from people apart from newsletters and the like.")
-                }
-                // Mail's too, under its own footer.
-                Section {
-                    Toggle(isOn: $backgroundRefresh) { Text(ui: "Background refresh") }
-                        .accessibilityIdentifier("settings.backgroundRefresh")
-                } footer: {
-                    Text(ui: "Fetches new mail now and then while Outwright is closed. iOS decides when.")
-                }
-                if calendarsFailed {
-                    Section { Text(ui: "The calendar couldn't be read. Try again.").foregroundStyle(Theme.delete) }
-                } else if !writableCalendars.isEmpty {
-                    DefaultCalendarSection(app: app, calendars: writableCalendars)
-                }
-                SubscriptionsSection(
-                    app: app, isAdding: $isAddingSubscription, addsClosed: subscriptionAddsClosed)
-                // What a build adds (Plus) comes after the settings of the app's own.
-                ForEach(Array(app.modules.settingsSections.enumerated()), id: \.offset) { _, module in
-                    module.section()
-                }
-                SetupSection(app: app, isPicking: $isPickingSetup)
-                helpSection
-                Section {
-                    LabeledContent {
-                        Text(verbatim: Self.version)
-                    } label: {
-                        Text(ui: "Version")
-                    }
-                    if let latest = app.usage.whatsNewLatest {
-                        NavigationLink {
-                            WhatsNewView(screen: latest).navigationTitle(Text(ui: "What's New")).inlineNavigationTitle()
-                        } label: { Text(ui: "What's New") }
-                            .accessibilityIdentifier("settings.whatsNew")
-                    }
-                    NavigationLink { LicensesView() } label: { Text(ui: "Licences") }
-                        .accessibilityIdentifier("settings.licences")
-                    Text(
-                        uiNamingDevice: """
-                            Open source under the MIT or Apache 2.0 licence. \
-                            Your mail stays on this phone and your own servers.
-                            """)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.secondaryText)
-                } header: {
-                    Text(ui: "About")
-                }
+                .accessibilityIdentifier("settings.part.\(part)")
             }
             .navigationTitle(Text(ui: "Settings"))
             .inlineNavigationTitle()
-            .safeAreaInset(edge: .top, spacing: 0) { NotSavedBanner(app: app) }
-            .task(id: app.calendarChanges) {
-                let rows = await app.settings.writableCalendars()
-                calendarsFailed = rows == nil
-                if let rows { writableCalendars = rows }
-            }
-            .closesForQuit($helpItem)
-            .sheet(item: $helpItem) { sheet in
-                app.modules.helpItem(id: sheet.id)?.content(app: app) { helpItem = nil }.sheetSize(.form)
-            }
-            .closesForQuit($isAddingSubscription)
-            .sheet(
-                isPresented: $isAddingSubscription, onDismiss: { subscriptionAddsClosed &+= 1 },
-                content: { SubscriptionAddView(model: SubscriptionAddModel(app: app)).sheetSize(.form) })
-            .closesForQuit($isPickingSetup)
-            .fileImporter(isPresented: $isPickingSetup, allowedContentTypes: [.outwrightSetup, .data]) { result in
-                guard case .success(let url) = result else { return }
-                restoringSetup = SetupFileRequest(url: url)
-            }
-            .closesForQuit($restoringSetup)
-            .sheet(item: $restoringSetup) { RestoreSetupView(app: app, url: $0.url).sheetSize(.form) }
-            .navigationDestination(isPresented: $isAddingAccount) {
-                AddAccountView(app: app, placement: .pushed)
-            }
-            .navigationDestination(for: String.self) { id in
-                if let account = app.engineAccounts.first(where: { $0.id == id }) {
-                    AccountSettingsView(app: app, account: account, opening: $openingAddress)
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button { dismiss() } label: { Text(ui: "Done") }
-                }
-            }
-        }
-    }
-
-    /// Help, together: the topics, then what the build's modules add (`Modules.helpItems`).
-    @ViewBuilder private var helpSection: some View {
-        if app.modules.hasHelp || !app.modules.helpItems.isEmpty {
-            Section {
-                if app.modules.hasHelp {
-                    NavigationLink {
-                        HelpListView(topics: app.modules.helpTopics)
-                    } label: {
-                        ModuleLabel("Help", systemImage: Icons.help)
+            .safeAreaInset(edge: .top, spacing: 0) { SettingsBanners(app: app) }
+            .navigationDestination(for: SettingsPage.self) { page in
+                switch page {
+                case .part(let part):
+                    List { SettingsPartView(app: app, part: part, layout: layout, platform: .phone, host: $host) }
+                        .navigationTitle(Text(ui: part.title(keeps: keeps)))
+                        .inlineNavigationTitle()
+                        .toolbar { done }
+                case .account(let id):
+                    if let account = app.heldAccounts.first(where: { $0.id == id }) {
+                        AccountSettingsView(app: app, account: account, opening: $openingAddress)
                     }
-                    .accessibilityIdentifier("settings.help")
-                }
-                ForEach(app.modules.helpItems, id: \.id) { item in
-                    Button { helpItem = HelpItemSheet(id: item.id) } label: { Text(item.title) }
-                        .accessibilityIdentifier(item.id)
                 }
             }
+            // An account removed while its page is open: the page closes.
+            .onChange(of: app.heldAccounts.map(\.id)) { _, held in
+                path = SettingsPath.keeping(path, held: held)
+            }
+            // Asked for again while open (a page of a module's opening an account): it goes there.
+            .onChange(of: app.settingsSheetRequests) {
+                path = SettingsPath.opening(account: app.settingsAccount)
+                openingAddress = app.settingsAddress
+            }
+            .toolbar { done }
         }
+        // On the stack, so what a part opens shows over whichever page is open.
+        .settingsPartHost($host, app: app)
+        .onAppear { PerfMarks.shown(.sheet, content: UUID()) }
     }
 
-    /// The default account as the picker shows it: the first one until another is chosen, or when the
-    /// chosen one has been removed.
-    private var defaultAccountSelection: Binding<String> {
-        Binding {
-            app.shownDefaultAccount(defaultAccount)
-        } set: {
-            defaultAccount = $0
+    private var done: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) {
+            Button { dismiss() } label: { Text(ui: "Done") }
         }
     }
-
-    /// The build's one version, as the engine, the daemon and the command line have it.
-    static var version: String { EngineBuild.version }
 }
 
 /// The calendar new events go to, among the writable ones; shown once there is one.
@@ -300,10 +137,17 @@ struct DefaultCalendarSection: View {
 
 /// Keys of the settings kept in `UserDefaults` (nothing secret).
 public enum SettingsKeys {
+    /// Bool, off unless turned on: the phone and tablet app asks for Face ID or the passcode each
+    /// time it comes to the front (`AppLock`).
+    public static let appLock = "appLock"
     /// Bool, off unless turned on: the Mac app checks once a day for a newer version.
     public static let checkForUpdates = "checkForUpdatesAutomatically"
     /// String (`X.Y.Z`): the last version whose What's new this device showed or passed over.
     public static let whatsNewSeen = "whatsNewSeen"
+    /// Bool, on unless turned off: a message sent waits a few seconds, with Undo in the toast (`UndoSend`).
+    public static let undoSend = "undoSend"
+    /// Int, seconds (one of `UndoSend.delays`), 10 until chosen: how long a sent message waits for Undo.
+    public static let undoSendDelay = "undoSendDelay"
     /// Bool, on unless turned off: the Inbox is split into Focused and Other.
     public static let focusedInbox = "focusedInbox"
     /// Bool, on unless turned off: iOS is asked to wake the app now and then to fetch new mail.

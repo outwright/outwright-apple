@@ -18,7 +18,8 @@ extension EventEditorModel {
                 .map { CalendarColors.applied($0, chosen) }
             return calendars.isEmpty ? nil : (account: account, calendars: calendars)
         }
-        known = await app.onEngine { client throws(ClientError) in try await client.people() } ?? []
+        calendarAccounts = Dictionary(rows.compactMap { row in row.account.map { (row.id, $0) } },
+            uniquingKeysWith: { first, _ in first })
         if let editing {
             let whole = scope == .event
             guard let edit = await app.onEngine({ client throws(ClientError) in
@@ -41,7 +42,23 @@ extension EventEditorModel {
         // Given up on (the quick event went to the full editor), it is read again there.
         guard !Task.isCancelled else { return }
         loaded = true
+        readKnown()
+        await knownRead?.value
         await checkRule()
+    }
+
+    /// Reads the people the owner knows as the account of the calendar chosen (as every account
+    /// that is on while it has none), for the guests' suggestions: never another account's.
+    func readKnown() {
+        let account = calendar.flatMap { calendarAccounts[$0] }
+        knownRead?.cancel()
+        knownRead = Task { [weak self, app] in
+            let read = await app.onEngine { client throws(ClientError) in
+                try await client.people(account: account)
+            } ?? []
+            guard !Task.isCancelled else { return }
+            self?.known = read
+        }
     }
 
     private func open(_ edit: EventEditing, id: String) {

@@ -1,6 +1,582 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Another app set up automatic replies on your server, so Outwright's were turned off." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another app set up automatic replies on your server, so Outwright's were turned off."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En annan app ställde in automatiska svar på din server, så Outwrights stängdes av."
+          }
+        }
+      }
+    },
+    "Automatic replies" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic replies"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatiska svar"
+          }
+        }
+      }
+    },
+    "Automatic replies are on" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic replies are on"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatiska svar är på"
+          }
+        }
+      }
+    },
+    "Automatic replies are on (set by another app)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic replies are on (set by another app)"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatiska svar är på (inställda av en annan app)"
+          }
+        }
+      }
+    },
+    "Automatic replies are set up on your server by another app. Change them there." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic replies are set up on your server by another app. Change them there."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatiska svar är inställda på din server av en annan app. Ändra dem där."
+          }
+        }
+      }
+    },
+    "Block sender" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Block sender"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Blockera avsändare"
+          }
+        }
+      }
+    },
+    "Blocked %@ (toast)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Blocked %@"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ blockerad"
+          }
+        }
+      }
+    },
+    "Blocked senders" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Blocked senders"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Blockerade avsändare"
+          }
+        }
+      }
+    },
+    "Couldn't unsubscribe." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't unsubscribe."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det gick inte att avsluta prenumerationen."
+          }
+        }
+      }
+    },
+    "Couldn't unsubscribe: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't unsubscribe: %@"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det gick inte att avsluta prenumerationen: %@"
+          }
+        }
+      }
+    },
+    "Different reply for people outside my organization" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Different reply for people outside my organization"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annat svar till personer utanför min organisation"
+          }
+        }
+      }
+    },
+    "Message to people outside" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Message to people outside"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Meddelande till personer utanför"
+          }
+        }
+      }
+    },
+    "No blocked senders." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No blocked senders."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inga blockerade avsändare."
+          }
+        }
+      }
+    },
+    "On" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "På"
+          }
+        }
+      }
+    },
+    "Outwright checks the password with your server and then keeps it instead of the server sign-in." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright checks the password with your server and then keeps it instead of the server sign-in."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright kontrollerar lösenordet mot din server och sparar det sedan i stället för inloggningen via servern."
+          }
+        }
+      }
+    },
+    "Outwright sends an unsubscribe message from your account." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright sends an unsubscribe message from your account."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright skickar ett meddelande om att avsluta prenumerationen från ditt konto."
+          }
+        }
+      }
+    },
+    "Outwright tells the list's server you want no more mail." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright tells the list's server you want no more mail."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright meddelar listans server att du inte vill ha mer e-post."
+          }
+        }
+      }
+    },
+    "Reply during a time period" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reply during a time period"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Svara under en viss tid"
+          }
+        }
+      }
+    },
+    "Reply only to my organization" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reply only to my organization"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Svara bara inom min organisation"
+          }
+        }
+      }
+    },
+    "Sign in again to set automatic replies." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in again to set automatic replies."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Logga in igen för att ställa in automatiska svar."
+          }
+        }
+      }
+    },
+    "Sign in with a password" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in with a password"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Logga in med lösenord"
+          }
+        }
+      }
+    },
+    "The server refused the automatic replies." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server refused the automatic replies."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servern tog inte emot de automatiska svaren."
+          }
+        }
+      }
+    },
+    "The server refused the automatic replies: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server refused the automatic replies: %@"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servern tog inte emot de automatiska svaren: %@"
+          }
+        }
+      }
+    },
+    "The passphrase the file was made with, or the words an earlier version showed when it made the file." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The passphrase the file was made with, or the words an earlier version showed when it made the file."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lösenfrasen som filen gjordes med, eller orden som en tidigare version visade när den gjorde filen."
+          }
+        }
+      }
+    },
+    "This message is from a mailing list." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This message is from a mailing list."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det här meddelandet kommer från en e-postlista."
+          }
+        }
+      }
+    },
+    "Turn off" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn off"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stäng av"
+          }
+        }
+      }
+    },
+    "Unblock" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unblock"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Häv blockering"
+          }
+        }
+      }
+    },
+    "The block couldn't be lifted. Try again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The block couldn't be lifted. Try again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Blockeringen kunde inte hävas. Försök igen."
+          }
+        }
+      }
+    },
+    "1. Open Outwright on your other device.\n2. Choose Bring my setup from another device.\n3. Scan this code." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Open Outwright on your other device.\n2. Choose Bring my setup from another device.\n3. Scan this code."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Öppna Outwright på din andra enhet.\n2. Välj Hämta mina inställningar från en annan enhet.\n3. Skanna den här koden."
+          }
+        }
+      }
+    },
+    "1. Open Outwright on your other device.\n2. Choose Bring my setup from another device.\n3. Scan the code it shows here." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Open Outwright on your other device.\n2. Choose Bring my setup from another device.\n3. Scan the code it shows here."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Öppna Outwright på din andra enhet.\n2. Välj Hämta mina inställningar från en annan enhet.\n3. Skanna koden som den andra enheten visar."
+          }
+        }
+      }
+    },
+    "1. Open Outwright on your other device.\n2. In Settings › Devices, choose Move to another device.\n3. Scan this code." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Open Outwright on your other device.\n2. In Settings › Devices, choose Move to another device.\n3. Scan this code."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Öppna Outwright på din andra enhet.\n2. Välj Flytta till en annan enhet i Inställningar › Enheter.\n3. Skanna den här koden."
+          }
+        }
+      }
+    },
+    "1. Open Outwright on your other device.\n2. In Settings › Devices, choose Move to another device.\n3. Scan the code it shows here." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Open Outwright on your other device.\n2. In Settings › Devices, choose Move to another device.\n3. Scan the code it shows here."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Öppna Outwright på din andra enhet.\n2. Välj Flytta till en annan enhet i Inställningar › Enheter.\n3. Skanna koden som den andra enheten visar."
+          }
+        }
+      }
+    },
+    "Copied the code on your other device? Paste it here." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copied the code on your other device? Paste it here."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Har du kopierat koden på din andra enhet? Klistra in den här."
+          }
+        }
+      }
+    },
+    "Can't scan the code?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't scan the code?"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Går det inte att skanna koden?"
+          }
+        }
+      }
+    },
+    "Copy the code, then choose Paste a code on your other device. The copy reaches it when both are signed in to the same Apple Account." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy the code, then choose Paste a code on your other device. The copy reaches it when both are signed in to the same Apple Account."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kopiera koden och välj sedan Klistra in en kod på din andra enhet. Kopian når dit när båda är inloggade med samma Apple-konto."
+          }
+        }
+      }
+    },
+    "Scan the other device's code instead" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan the other device's code instead"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skanna den andra enhetens kod i stället"
+          }
+        }
+      }
+    },
     "Explains what to do" : {
       "localizations" : {
         "en" : {
@@ -81,22 +657,6 @@
         }
       }
     },
-    "Leave it empty and six words are made for you. A few ordinary words together is enough." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Leave it empty and six words are made for you. A few ordinary words together is enough."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lämna fältet tomt så skapas sex ord åt dig. Några vanliga ord tillsammans räcker."
-          }
-        }
-      }
-    },
     "Licences" : {
       "localizations" : {
         "en" : {
@@ -145,22 +705,6 @@
         }
       }
     },
-    "That is too easy to guess, or empty. Use a longer phrase, or leave it empty to get six words." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "That is too easy to guess. Use a longer phrase, or leave it empty to get six words."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Den är för lätt att gissa, eller tom. Använd en längre fras, eller lämna fältet tomt för att få sex ord."
-          }
-        }
-      }
-    },
     "The file is sealed with the passphrase you chose." : {
       "localizations" : {
         "en" : {
@@ -173,22 +717,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Filen är låst med lösenfrasen du valde."
-          }
-        }
-      }
-    },
-    "The six words shown on the device the file was made on, or the passphrase chosen there." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The six words shown on the device the file was made on, or the passphrase chosen there."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "De sex orden som visades på enheten där filen gjordes, eller lösenfrasen som valdes där."
           }
         }
       }
@@ -269,6 +797,70 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Skriv lösenfrasen som filen gjordes med."
+          }
+        }
+      }
+    },
+    "Unsubscribe" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsubscribe"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avsluta prenumeration"
+          }
+        }
+      }
+    },
+    "Unsubscribe from %@?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsubscribe from %@?"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avsluta prenumerationen på %@?"
+          }
+        }
+      }
+    },
+    "Unsubscribing…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsubscribing…"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avslutar prenumerationen…"
+          }
+        }
+      }
+    },
+    "You unsubscribed from %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You unsubscribed from %@."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du har avslutat prenumerationen på %@."
           }
         }
       }
@@ -460,7 +1052,7 @@
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bara p\u00e5 den h\u00e4r enheten"
+            "value" : "Bara på den här enheten"
           }
         }
       }
@@ -476,7 +1068,7 @@
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Din andra enhet har inte de h\u00e4r nycklarna. De finns kvar h\u00e4r s\u00e5 att \u00e4ldre mejl g\u00e5r att \u00f6ppna, men de anv\u00e4nds inte l\u00e4ngre."
+            "value" : "Din andra enhet har inte de här nycklarna. De finns kvar här så att äldre mejl går att öppna, men de används inte längre."
           }
         }
       }
@@ -492,7 +1084,7 @@
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Filen har inte de h\u00e4r nycklarna. De finns kvar h\u00e4r s\u00e5 att \u00e4ldre mejl g\u00e5r att \u00f6ppna, men de anv\u00e4nds inte l\u00e4ngre."
+            "value" : "Filen har inte de här nycklarna. De finns kvar här så att äldre mejl går att öppna, men de används inte längre."
           }
         }
       }
@@ -570,40 +1162,6 @@
         }
       }
     },
-    "Contacts not saved to iPad" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Contacts not saved to iPad"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kontakter sparas inte på iPad"
-          }
-        }
-      }
-    },
-    "Contacts not saved to Mac" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Contacts not saved to Mac"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kontakter sparas inte på Mac"
-          }
-        }
-      }
-    },
     "Filled in" : {
       "localizations" : {
         "en" : {
@@ -669,40 +1227,6 @@
         }
       }
     },
-    "Outwright isn't allowed to use Contacts, so Save contacts to iPad is off for these. Turn it on in the account's settings." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Outwright isn't allowed to use Contacts, so Save contacts to iPad is off for these. Turn it on in the account's settings."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Outwright får inte använda Kontakter, så Spara kontakter på iPad är avstängt för dessa. Slå på det i kontots inställningar."
-          }
-        }
-      }
-    },
-    "Outwright isn't allowed to use Contacts, so Save contacts to Mac is off for these. Turn it on in the account's settings." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Outwright isn't allowed to use Contacts, so Save contacts to Mac is off for these. Turn it on in the account's settings."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Outwright får inte använda Kontakter, så Spara kontakter på Mac är avstängt för dessa. Slå på det i kontots inställningar."
-          }
-        }
-      }
-    },
     "The file can't be made: something in your setup is too large for it, or damaged." : {
       "localizations" : {
         "en" : {
@@ -751,22 +1275,6 @@
         }
       }
     },
-    "Unnamed part" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unnamed part"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Namnlös del"
-          }
-        }
-      }
-    },
     "Use it" : {
       "localizations" : {
         "en" : {
@@ -795,22 +1303,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Det du redan har på den här enheten förblir som det är. Skiljer sig något får du frågan när du har tryckt på Läs in."
-          }
-        }
-      }
-    },
-    "What you already have on this device stays as it is; if something differs, you're asked about it. Your other device waits up to 5 minutes. If it stops waiting, nothing is brought here." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "What you already have on this device stays as it is; if something differs, you're asked about it. Your other device waits up to 5 minutes. If it stops waiting, nothing is brought here."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Det du redan har på den här enheten förblir som det är. Skiljer sig något får du frågan om det. Din andra enhet väntar i upp till 5 minuter. Slutar den vänta hämtas ingenting hit."
           }
         }
       }
@@ -1068,40 +1560,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Inga resultat på den här telefonen eller servern"
-          }
-        }
-      }
-    },
-    "No results on this iPad or the server" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No results on this iPad or the server"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Inga resultat på den här iPaden eller servern"
-          }
-        }
-      }
-    },
-    "No results on this Mac or the server" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No results on this Mac or the server"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Inga resultat på den här Macen eller servern"
           }
         }
       }
@@ -1442,7 +1900,9 @@
         }
       }
     },
-    "%lld" : {},
+    "%lld" : {
+      "localizations" : {}
+    },
     "%lld contact changes that haven't reached the server will be lost." : {
       "localizations" : {
         "en" : {
@@ -2854,40 +3314,6 @@
         }
       }
     },
-    "Contacts couldn't be saved to the iPad" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Contacts couldn't be saved to the iPad"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kontakterna kunde inte sparas på iPad"
-          }
-        }
-      }
-    },
-    "Contacts couldn't be saved to the Mac" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Contacts couldn't be saved to the Mac"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kontakterna kunde inte sparas på Mac"
-          }
-        }
-      }
-    },
     "Contacts from your servers show up here." : {
       "localizations" : {
         "en" : {
@@ -4194,6 +4620,22 @@
         }
       }
     },
+    "Forwarded by %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forwarded by %@"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vidarebefordrad av %@"
+          }
+        }
+      }
+    },
     "From" : {
       "localizations" : {
         "en" : {
@@ -4255,6 +4697,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Hjälp"
+          }
+        }
+      }
+    },
+    "Headers" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Headers"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rubriker"
           }
         }
       }
@@ -4549,36 +5007,19 @@
         }
       }
     },
-    "Mail couldn't be read from this iPad's storage." : {
+    "Mail couldn't be saved on this Mac" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mail couldn't be read from this iPad's storage."
+            "value" : "Mail couldn't be saved on this Mac"
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "E-posten kunde inte läsas från iPaden."
-          }
-        }
-      }
-    },
-    "Mail couldn't be read from this Mac's storage." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mail couldn't be read from this Mac's storage."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "E-posten kunde inte läsas från Macen."
+            "value" : "E-posten kunde inte sparas på Macen"
           }
         }
       }
@@ -4596,40 +5037,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "E-posten kunde inte sparas i telefonen"
-          }
-        }
-      }
-    },
-    "Mail couldn't be saved on this iPad" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mail couldn't be saved on this iPad"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "E-posten kunde inte sparas på iPaden"
-          }
-        }
-      }
-    },
-    "Mail couldn't be saved on this Mac" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mail couldn't be saved on this Mac"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "E-posten kunde inte sparas på Macen"
           }
         }
       }
@@ -4918,38 +5325,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nytt meddelande"
-          }
-        }
-      }
-    },
-    "New mail is announced when iOS lets Outwright check, which can be late." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "New mail is announced when iOS lets Outwright check, which can be late."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ny e-post aviseras när iOS låter Outwright titta efter, vilket kan dröja."
-          }
-        }
-      }
-    },
-    "New mail is announced with its sender and subject." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "New mail is announced with its sender and subject."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nya mejl aviseras med avsändare och ämne."
           }
         }
       }
@@ -5482,22 +5857,6 @@
         }
       }
     },
-    "Notifications need background refresh, which is off in Settings." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Notifications need background refresh, which is off in Settings."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Notiser kräver bakgrundsuppdatering, som är avstängd i Inställningar."
-          }
-        }
-      }
-    },
     "Off, this account's calendar stays on the server but not on this phone." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5511,40 +5870,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Av: kontots kalender finns kvar på servern men inte på den här telefonen."
-          }
-        }
-      }
-    },
-    "Off, this account's calendar stays on the server but not on this iPad." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Off, this account's calendar stays on the server but not on this iPad."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Av: kontots kalender finns kvar på servern men inte på den här iPaden."
-          }
-        }
-      }
-    },
-    "Off, this account's calendar stays on the server but not on this Mac." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Off, this account's calendar stays on the server but not on this Mac."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Av: kontots kalender finns kvar på servern men inte på den här Macen."
           }
         }
       }
@@ -5689,6 +6014,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Servrarna för %1$@ finns hos %2$@, inte på %3$@. Ditt lösenord skickas dit. Tillåt bara servrar du känner till."
+          }
+        }
+      }
+    },
+    "The servers for %@ are at %@, not at %@. Your sign-in gives it access to your mail. Allow only servers you know." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The servers for %@ are at %@, not at %@. Your sign-in gives it access to your mail. Allow only servers you know."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servrarna för %1$@ finns hos %2$@, inte på %3$@. Din inloggning ger den åtkomst till din e-post. Tillåt bara servrar du känner till."
           }
         }
       }
@@ -5882,23 +6223,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Öppen källkod under MIT- eller Apache 2.0-licensen. Din e-post stannar i telefonen och på dina egna servrar."
-          }
-        }
-      }
-    },
-    "Open source under the MIT or Apache 2.0 licence. Your mail stays on this iPad and your own servers." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Open source under the MIT or Apache 2.0 licence. Your mail stays on this iPad and your own servers."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öppen källkod under MIT- eller Apache 2.0-licensen. Din e-post stannar på iPaden och på dina egna servrar."
           }
         }
       }
@@ -6303,6 +6627,22 @@
         }
       }
     },
+    "Reset account" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset account"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Återställ konto"
+          }
+        }
+      }
+    },
     "Removing the account" : {
       "localizations" : {
         "en" : {
@@ -6315,6 +6655,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tar bort kontot"
+          }
+        }
+      }
+    },
+    "Resetting the account" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resetting the account"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Återställer kontot"
           }
         }
       }
@@ -6395,6 +6751,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ta bort kontot från Outwright? Dess e-post finns kvar på servern."
+          }
+        }
+      }
+    },
+    "Reset this account? Its mail, calendars and contacts are deleted from this device and downloaded again from the server." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset this account? Its mail, calendars and contacts are deleted from this device and downloaded again from the server."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Återställa kontot? Dess e-post, kalendrar och kontakter raderas från enheten och hämtas igen från servern."
           }
         }
       }
@@ -6513,40 +6885,6 @@
         }
       }
     },
-    "Save contacts to iPad" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save contacts to iPad"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Spara kontakter på iPad"
-          }
-        }
-      }
-    },
-    "Save contacts to Mac" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save contacts to Mac"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Spara kontakter på Mac"
-          }
-        }
-      }
-    },
     "Save the change to the whole series?" : {
       "localizations" : {
         "en" : {
@@ -6592,40 +6930,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Att spara på iPhone lägger en kopia av kontots kontakter i appen Kontakter, så att du ser vem som ringer. Slår du av det tas kopian bort."
-          }
-        }
-      }
-    },
-    "Saving to iPad puts a copy of this account's contacts in the Contacts app, so calls show who is calling. Turning it off removes that copy." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Saving to iPad puts a copy of this account's contacts in the Contacts app, so calls show who is calling. Turning it off removes that copy."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Att spara på iPad lägger en kopia av kontots kontakter i appen Kontakter, så att du ser vem som ringer. Slår du av det tas kopian bort."
-          }
-        }
-      }
-    },
-    "Saving to Mac puts a copy of this account's contacts in the Contacts app, so calls show who is calling. Turning it off removes that copy." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Saving to Mac puts a copy of this account's contacts in the Contacts app, so calls show who is calling. Turning it off removes that copy."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Att spara på Mac lägger en kopia av kontots kontakter i appen Kontakter, så att du ser vem som ringer. Slår du av det tas kopian bort."
           }
         }
       }
@@ -6834,6 +7138,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ljus bakgrund"
+          }
+        }
+      }
+    },
+    "Show all headers" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show all headers"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Visa alla rubriker"
           }
         }
       }
@@ -7110,6 +7430,22 @@
         }
       }
     },
+    "The account could not be reset." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The account could not be reset."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontot kunde inte återställas."
+          }
+        }
+      }
+    },
     "The account could not be saved on this phone." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7123,40 +7459,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Kontot kunde inte sparas i telefonen."
-          }
-        }
-      }
-    },
-    "The account could not be saved on this iPad." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The account could not be saved on this iPad."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kontot kunde inte sparas på iPaden."
-          }
-        }
-      }
-    },
-    "The account could not be saved on this Mac." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The account could not be saved on this Mac."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kontot kunde inte sparas på Macen."
           }
         }
       }
@@ -7241,40 +7543,6 @@
         }
       }
     },
-    "The change couldn't be saved on this phone." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The change couldn't be saved on this phone."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ändringen kunde inte sparas på telefonen."
-          }
-        }
-      }
-    },
-    "The change couldn't be saved on this iPad." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The change couldn't be saved on this iPad."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ändringen kunde inte sparas på iPaden."
-          }
-        }
-      }
-    },
     "The change couldn't be saved on this Mac." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7288,6 +7556,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ändringen kunde inte sparas på Macen."
+          }
+        }
+      }
+    },
+    "The change couldn't be saved on this phone." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The change couldn't be saved on this phone."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ändringen kunde inte sparas på telefonen."
           }
         }
       }
@@ -7501,40 +7786,6 @@
         }
       }
     },
-    "The iPad's Contacts didn't take the change." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The iPad's Contacts didn't take the change."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kontakter på iPad tog inte emot ändringen."
-          }
-        }
-      }
-    },
-    "The Mac's Contacts didn't take the change." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The Mac's Contacts didn't take the change."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kontakter på Mac tog inte emot ändringen."
-          }
-        }
-      }
-    },
     "The meeting has a new time" : {
       "localizations" : {
         "en" : {
@@ -7616,40 +7867,6 @@
         }
       }
     },
-    "The message could not be saved on this iPad." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The message could not be saved on this iPad."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Meddelandet kunde inte sparas på iPaden."
-          }
-        }
-      }
-    },
-    "The message could not be saved on this Mac." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The message could not be saved on this Mac."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Meddelandet kunde inte sparas på Macen."
-          }
-        }
-      }
-    },
     "The message could not be written. Check its recipients." : {
       "localizations" : {
         "en" : {
@@ -7714,22 +7931,6 @@
         }
       }
     },
-    "The password couldn't be kept in the keychain." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The password couldn't be kept in the keychain."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lösenordet kunde inte sparas i nyckelringen."
-          }
-        }
-      }
-    },
     "Opens the account's settings" : {
       "localizations" : {
         "en" : {
@@ -7742,40 +7943,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Öppnar kontots inställningar"
-          }
-        }
-      }
-    },
-    "No password on this phone. Enter it again." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No password on this phone. Enter it again."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lösenordet saknas på telefonen. Ange det igen."
-          }
-        }
-      }
-    },
-    "No password on this iPad. Enter it again." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No password on this iPad. Enter it again."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lösenordet saknas på iPaden. Ange det igen."
           }
         }
       }
@@ -7793,6 +7960,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Lösenordet saknas på Macen. Ange det igen."
+          }
+        }
+      }
+    },
+    "No password on this phone. Enter it again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No password on this phone. Enter it again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lösenordet saknas på telefonen. Ange det igen."
           }
         }
       }
@@ -7877,18 +8061,82 @@
         }
       }
     },
-    "The server refused" : {
+    "The server is busy. Trying again shortly." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The server refused"
+            "value" : "The server is busy. Trying again shortly."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Servern sa nej"
+            "value" : "Servern är upptagen. Försöker igen strax."
+          }
+        }
+      }
+    },
+    "The server's certificate can't be verified" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server's certificate can't be verified"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Serverns certifikat går inte att verifiera"
+          }
+        }
+      }
+    },
+    "The server wasn't found" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server wasn't found"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servern hittades inte"
+          }
+        }
+      }
+    },
+    "The connection to the server isn't safe" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The connection to the server isn't safe"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anslutningen till servern är inte säker"
+          }
+        }
+      }
+    },
+    "The server answered with an error" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server answered with an error"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servern svarade med ett fel"
           }
         }
       }
@@ -7954,40 +8202,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Adressen finns redan i telefonen."
-          }
-        }
-      }
-    },
-    "This address is already on the iPad." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This address is already on the iPad."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Adressen finns redan på iPaden."
-          }
-        }
-      }
-    },
-    "This address is already on the Mac." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This address is already on the Mac."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Adressen finns redan på Macen."
           }
         }
       }
@@ -8457,6 +8671,22 @@
         }
       }
     },
+    "Unsent messages: %lld. Changes the server hasn't got yet: %lld. Resetting the account now loses them." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsent messages: %lld. Changes the server hasn't got yet: %lld. Resetting the account now loses them."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Oskickade meddelanden: %lld. Ändringar som servern inte har fått än: %lld. Återställer du kontot nu går de förlorade."
+          }
+        }
+      }
+    },
     "until %@" : {
       "localizations" : {
         "en" : {
@@ -8898,40 +9128,6 @@
         }
       }
     },
-    "The calendar couldn't be saved on this iPad." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The calendar couldn't be saved on this iPad."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kalendern kunde inte sparas på den här iPaden."
-          }
-        }
-      }
-    },
-    "The calendar couldn't be saved on this Mac." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The calendar couldn't be saved on this Mac."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kalendern kunde inte sparas på den här Macen."
-          }
-        }
-      }
-    },
     "Check" : {
       "localizations" : {
         "en" : {
@@ -9302,6 +9498,140 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Öppnar kontots Utkast"
+          }
+        }
+      }
+    },
+    "The account uses OAuth, so you must sign in once on this phone. Tap to sign in." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The account uses OAuth, so you must sign in once on this phone. Tap to sign in."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontot använder OAuth, så du måste logga in en gång på telefonen. Tryck för att logga in."
+          }
+        }
+      }
+    },
+    "The account needs its password once on this phone. Tap to enter it." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The account needs its password once on this phone. Tap to enter it."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontot behöver sitt lösenord en gång på telefonen. Tryck för att ange det."
+          }
+        }
+      }
+    },
+    "The account uses OAuth, so you must sign in once on this iPad. Tap to sign in." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The account uses OAuth, so you must sign in once on this iPad. Tap to sign in."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontot använder OAuth, så du måste logga in en gång på iPad. Tryck för att logga in."
+          }
+        }
+      }
+    },
+    "The account needs its password once on this iPad. Tap to enter it." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The account needs its password once on this iPad. Tap to enter it."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontot behöver sitt lösenord en gång på iPad. Tryck för att ange det."
+          }
+        }
+      }
+    },
+    "The account uses OAuth, so you must sign in once on this Mac. Tap to sign in." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The account uses OAuth, so you must sign in once on this Mac. Click to sign in."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontot använder OAuth, så du måste logga in en gång på Macen. Klicka för att logga in."
+          }
+        }
+      }
+    },
+    "The account needs its password once on this Mac. Tap to enter it." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The account needs its password once on this Mac. Click to enter it."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontot behöver sitt lösenord en gång på Macen. Klicka för att ange det."
+          }
+        }
+      }
+    },
+    "Signs in" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signs in"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loggar in"
+          }
+        }
+      }
+    },
+    "Sign in to set automatic replies." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to set automatic replies."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Logga in för att ställa in automatiska svar."
           }
         }
       }
@@ -11418,6 +11748,22 @@
         }
       }
     },
+    "Cut" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cut"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klipp ut"
+          }
+        }
+      }
+    },
     "Couldn't be added" : {
       "localizations" : {
         "en" : {
@@ -11626,38 +11972,6 @@
         }
       }
     },
-    "Save it in Files or iCloud Drive, or mail it to yourself." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save it in Files or iCloud Drive, or mail it to yourself."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Spara den i Filer eller iCloud Drive, eller mejla den till dig själv."
-          }
-        }
-      }
-    },
-    "Save or send the file" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save or send the file"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Spara eller skicka filen"
-          }
-        }
-      }
-    },
     "Send the file" : {
       "localizations" : {
         "en" : {
@@ -11738,22 +12052,6 @@
         }
       }
     },
-    "Type it on your other device when you open the file there. It is shown only now." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Type it on your other device when you open the file there. It is shown only now."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Skriv den på din andra enhet när du öppnar filen där. Den visas bara nu."
-          }
-        }
-      }
-    },
     "Unlock to back up your accounts and keys." : {
       "localizations" : {
         "en" : {
@@ -11798,38 +12096,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Det går inte att skriva just nu. Det du har skrivit finns kvar: stäng meddelandet för att spara det som utkast."
-          }
-        }
-      }
-    },
-    "Write it down and keep it apart from the file. It is shown only now, and without it the file can't be opened." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Write it down and keep it apart from the file. It is shown only now, and without it the file can't be opened."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Skriv ner den och förvara den skild från filen. Den visas bara nu, och utan den går filen inte att öppna."
-          }
-        }
-      }
-    },
-    "You unlock first. Then six words are shown, or the passphrase you chose is used: the file opens only with it." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "You unlock first. Then six words are shown: the file opens only with them."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Först låser du upp. Sedan visas sex ord, eller så används lösenfrasen du valde: filen öppnas bara med den."
           }
         }
       }
@@ -11925,23 +12191,7 @@
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Skickar… Håll enheterna nära varandra."
-          }
-        }
-      }
-    },
-    "On your other device, open Outwright and choose Bring my setup from another device. Then scan the code it shows." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "On your other device, open Outwright and choose Bring my setup from another device. Then scan the code it shows."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öppna Outwright på din andra enhet och välj Hämta mina inställningar från en annan enhet. Skanna sedan koden som visas."
+            "value" : "Skickar… Ha båda enheterna nära varandra."
           }
         }
       }
@@ -12006,38 +12256,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Koden kommer från en nyare version av Outwright. Uppdatera Outwright på den här enheten först."
-          }
-        }
-      }
-    },
-    "Send your setup to %@?" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Send your setup to %@?"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Skicka dina inställningar till %@?"
-          }
-        }
-      }
-    },
-    "What is listed below goes to that device only, encrypted. You unlock first." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "What is listed below goes to that device only, encrypted. You unlock first."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Det som står nedan går bara till den enheten, krypterat. Först låser du upp."
           }
         }
       }
@@ -12117,7 +12335,7 @@
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Den andra enheten hittades inte. Håll enheterna nära varandra, med Outwright öppet på koden. Om du blir tillfrågad, ge Outwright tillgång till det lokala nätverket (Inställningar › Integritet och säkerhet › Lokalt nätverk)."
+            "value" : "Den andra enheten hittades inte. Ha båda enheterna nära varandra, med Outwright öppet på koden. Om du blir tillfrågad, ge Outwright tillgång till det lokala nätverket (Inställningar › Integritet och säkerhet › Lokalt nätverk)."
           }
         }
       }
@@ -12165,7 +12383,7 @@
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Anslutningen bröts. Håll enheterna nära varandra och försök igen."
+            "value" : "Anslutningen bröts. Ha båda enheterna nära varandra och försök igen."
           }
         }
       }
@@ -12298,6 +12516,22 @@
         }
       }
     },
+    "This device has no camera to scan the code with." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device has no camera to scan the code with."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enheten har ingen kamera att skanna koden med."
+          }
+        }
+      }
+    },
     "Bring my setup from another device" : {
       "localizations" : {
         "en" : {
@@ -12362,22 +12596,6 @@
         }
       }
     },
-    "On your other device, open Outwright, choose Move to another device in Settings and scan this code." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "On your other device, open Outwright, choose Move to another device in Settings and scan this code."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öppna Outwright på din andra enhet, välj Flytta till en annan enhet i Inställningar och skanna den här koden."
-          }
-        }
-      }
-    },
     "Keep both devices near each other. Nothing is sent until you confirm on the other device." : {
       "localizations" : {
         "en" : {
@@ -12389,7 +12607,7 @@
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Håll enheterna nära varandra. Inget skickas förrän du bekräftar på den andra enheten."
+            "value" : "Ha båda enheterna nära varandra. Inget skickas förrän du bekräftar på den andra enheten."
           }
         }
       }
@@ -12453,7 +12671,7 @@
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Inget skickades"
+            "value" : "Inget hämtades"
           }
         }
       }
@@ -12470,22 +12688,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ingen enhet skannade den i tid."
-          }
-        }
-      }
-    },
-    "A device connected without the code, so it can't be used again." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "A device connected without the code, so it can't be used again."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "En enhet anslöt utan koden, så den kan inte användas igen."
           }
         }
       }
@@ -12534,22 +12736,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Outwright kommer inte åt det lokala nätverket. Om du blir tillfrågad, tillåt det (Inställningar › Integritet och säkerhet › Lokalt nätverk)."
-          }
-        }
-      }
-    },
-    "Shows a code to scan with Outwright on the device that has your accounts." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shows a code to scan with Outwright on the device that has your accounts."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Visar en kod som du skannar med Outwright på enheten där dina konton finns."
           }
         }
       }
@@ -12946,38 +13132,6 @@
         }
       }
     },
-    "Already use Outwright on another device?" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Already use Outwright on another device?"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Använder du redan Outwright på en annan enhet?"
-          }
-        }
-      }
-    },
-    "Outwright couldn't sign in. Try again." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Outwright couldn't sign in. Try again."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Outwright kunde inte logga in. Försök igen."
-          }
-        }
-      }
-    },
     "You declined Outwright's access to the account." : {
       "localizations" : {
         "en" : {
@@ -13122,22 +13276,6 @@
         }
       }
     },
-    "On your other device, open Outwright, choose Move to another device and scan the code it shows." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "On your other device, open Outwright, choose Move to another device and scan the code it shows."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "På din andra enhet öppnar du Outwright, väljer Flytta till en annan enhet och skannar koden den visar."
-          }
-        }
-      }
-    },
     "Show a code instead" : {
       "localizations" : {
         "en" : {
@@ -13154,22 +13292,6 @@
         }
       }
     },
-    "Scan your Mac's code instead" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Scan your Mac's code instead"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Skanna din Macs kod i stället"
-          }
-        }
-      }
-    },
     "That device is receiving, not sending. On it, choose Move to another device." : {
       "localizations" : {
         "en" : {
@@ -13182,38 +13304,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Den enheten tar emot, den skickar inte. Välj Flytta till en annan enhet på den."
-          }
-        }
-      }
-    },
-    "On your other device, open Outwright, choose Bring my setup from another device and scan this code." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "On your other device, open Outwright, choose Bring my setup from another device and scan this code."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "På din andra enhet öppnar du Outwright, väljer Hämta mina inställningar från en annan enhet och skannar den här koden."
-          }
-        }
-      }
-    },
-    "Keep both devices near each other. Nothing is sent until you confirm here." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keep both devices near each other. Nothing is sent until you confirm here."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ha båda enheterna nära varandra. Inget skickas förrän du bekräftar här."
           }
         }
       }
@@ -13890,86 +13980,6 @@
         }
       }
     },
-    "Privacy and statistics" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Privacy and statistics"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Integritet och statistik"
-          }
-        }
-      }
-    },
-    "Command line and agents" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Command line and agents"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kommandorad och agenter"
-          }
-        }
-      }
-    },
-    "Advanced" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Advanced"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avancerat"
-          }
-        }
-      }
-    },
-    "Add an account to choose its notifications." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Add an account to choose its notifications."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lägg till ett konto för att välja dess aviseringar."
-          }
-        }
-      }
-    },
-    "Add an account to give it a signature." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Add an account to give it a signature."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lägg till ett konto för att ge det en signatur."
-          }
-        }
-      }
-    },
     "Account" : {
       "localizations" : {
         "en" : {
@@ -13982,22 +13992,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Konto"
-          }
-        }
-      }
-    },
-    "No account selected" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No account selected"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Inget konto valt"
           }
         }
       }
@@ -14386,18 +14380,18 @@
         }
       }
     },
-    "Mail from this time is kept up to date on this device and ready to read. A longer time brings in older mail; a shorter one removes nothing. Older mail still comes when you scroll to it. The same for every account." : {
+    "Mail from this time is kept up to date on this device and ready to read. A longer time brings in older mail; a shorter one removes nothing. Older mail still comes when you scroll to it." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mail from this time is kept up to date on this device and ready to read. A longer time brings in older mail; a shorter one removes nothing. Older mail still comes when you scroll to it. The same for every account."
+            "value" : "Mail from this time is kept up to date on this device and ready to read. A longer time brings in older mail; a shorter one removes nothing. Older mail still comes when you scroll to it."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "E-post från den här tiden hålls uppdaterad på den här enheten och redo att läsas. En längre tid hämtar äldre e-post, en kortare tar inte bort något. Äldre e-post kommer ändå när du bläddrar dit. Samma för alla konton."
+            "value" : "E-post från den här tiden hålls uppdaterad på den här enheten och redo att läsas. En längre tid hämtar äldre e-post, en kortare tar inte bort något. Äldre e-post kommer ändå när du bläddrar dit."
           }
         }
       }
@@ -14482,18 +14476,34 @@
         }
       }
     },
-    "Mail is downloaded ahead so it opens at once. When the space is full, the oldest mail you have not opened lately is removed from this device to make room; nothing is removed from the server." : {
+    "Mail is downloaded ahead so it opens at once." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mail is downloaded ahead so it opens at once. When the space is full, the oldest mail you have not opened lately is removed from this device to make room; nothing is removed from the server."
+            "value" : "Mail is downloaded ahead so it opens at once."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "E-post hämtas i förväg så att den öppnas direkt. När utrymmet är fullt tas den äldsta e-posten du inte har öppnat på sistone bort från den här enheten för att ge plats. Ingenting tas bort från servern."
+            "value" : "E-post hämtas i förväg så att den öppnas direkt."
+          }
+        }
+      }
+    },
+    "When the space is full, the oldest mail you have not opened lately is removed from this device to make room; nothing is removed from the server." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When the space is full, the oldest mail you have not opened lately is removed from this device to make room; nothing is removed from the server."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "När utrymmet är fullt tas den äldsta e-posten du inte har öppnat på sistone bort från den här enheten för att ge plats. Ingenting tas bort från servern."
           }
         }
       }
@@ -15122,6 +15132,22 @@
         }
       }
     },
+    "Waiting for you to check the account" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for you to check the account"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Väntar på att du kontrollerar kontot"
+          }
+        }
+      }
+    },
     "Waiting for the network" : {
       "localizations" : {
         "en" : {
@@ -15292,6 +15318,3032 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Öppnar adressens inställningar"
+          }
+        }
+      }
+    },
+    "Strikethrough" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strikethrough"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Genomstruken"
+          }
+        }
+      }
+    },
+    "Outdent" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outdent"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minska indrag"
+          }
+        }
+      }
+    },
+    "Indent" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indent"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öka indrag"
+          }
+        }
+      }
+    },
+    "Style" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Style"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stil"
+          }
+        }
+      }
+    },
+    "Font" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Font"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Typsnitt"
+          }
+        }
+      }
+    },
+    "Size" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Size"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Storlek"
+          }
+        }
+      }
+    },
+    "Text colour" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Text colour"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Textfärg"
+          }
+        }
+      }
+    },
+    "Alignment" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alignment"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Justering"
+          }
+        }
+      }
+    },
+    "Clear formatting" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear formatting"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rensa formatering"
+          }
+        }
+      }
+    },
+    "Normal text" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Normal text"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Normal text"
+          }
+        }
+      }
+    },
+    "Heading 1" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Heading 1"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rubrik 1"
+          }
+        }
+      }
+    },
+    "Heading 2" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Heading 2"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rubrik 2"
+          }
+        }
+      }
+    },
+    "Heading 3" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Heading 3"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rubrik 3"
+          }
+        }
+      }
+    },
+    "Default" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Default"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standard"
+          }
+        }
+      }
+    },
+    "Small" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Small"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Liten"
+          }
+        }
+      }
+    },
+    "Normal" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Normal"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Normal"
+          }
+        }
+      }
+    },
+    "Large" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Large"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stor"
+          }
+        }
+      }
+    },
+    "Huge" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Huge"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mycket stor"
+          }
+        }
+      }
+    },
+    "Automatic" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatisk"
+          }
+        }
+      }
+    },
+    "Grey" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grey"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grå"
+          }
+        }
+      }
+    },
+    "Yellow" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yellow"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gul"
+          }
+        }
+      }
+    },
+    "Align left" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Align left"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vänsterjustera"
+          }
+        }
+      }
+    },
+    "Centre" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Centre"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Centrera"
+          }
+        }
+      }
+    },
+    "Align right" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Align right"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Högerjustera"
+          }
+        }
+      }
+    },
+    "Bigger" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bigger"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Större"
+          }
+        }
+      }
+    },
+    "Smaller" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Smaller"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mindre"
+          }
+        }
+      }
+    },
+    "Add Link…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Link…"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lägg till länk…"
+          }
+        }
+      }
+    },
+    "Folders" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Folders"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mappar"
+          }
+        }
+      }
+    },
+    "Choose how each folder is kept up to date, and which folders alert you to new mail as the Inbox does." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose how each folder is kept up to date, and which folders alert you to new mail as the Inbox does."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välj hur varje mapp hålls uppdaterad, och vilka mappar som meddelar dig om ny e-post som inkorgen gör."
+          }
+        }
+      }
+    },
+    "Up to 10 folders besides the Inbox can alert you." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Up to 10 folders besides the Inbox can alert you."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Upp till 10 mappar utöver inkorgen kan meddela dig."
+          }
+        }
+      }
+    },
+    "This account's server pushes new mail in the Inbox only. Other folders alert you when Outwright next checks for mail." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This account's server pushes new mail in the Inbox only. Other folders alert you when Outwright next checks for mail."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det här kontots server pushar bara ny e-post i inkorgen. Andra mappar meddelar dig när Outwright nästa gång hämtar e-post."
+          }
+        }
+      }
+    },
+    "Alert on new mail" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alert on new mail"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Meddela om ny e-post"
+          }
+        }
+      }
+    },
+    "Kept up to date" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kept up to date"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hålls uppdaterad"
+          }
+        }
+      }
+    },
+    "When opened" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When opened"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "När den öppnas"
+          }
+        }
+      }
+    },
+    "Not synced" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not synced"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Synkroniseras inte"
+          }
+        }
+      }
+    },
+    "Sign in" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Logga in"
+          }
+        }
+      }
+    },
+    "Your server didn't give access to %@. Your password is kept." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your server didn't give access to %@. Your password is kept."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Din server gav inte åtkomst till %@. Ditt lösenord finns kvar."
+          }
+        }
+      }
+    },
+    "your mail" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "your mail"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "din e-post"
+          }
+        }
+      }
+    },
+    "your calendars" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "your calendars"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "dina kalendrar"
+          }
+        }
+      }
+    },
+    "your contacts" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "your contacts"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "dina kontakter"
+          }
+        }
+      }
+    },
+    "Propose a new time" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Propose a new time"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Föreslå en ny tid"
+          }
+        }
+      }
+    },
+    "This event repeats. What is the new time for?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This event repeats. What is the new time for?"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Händelsen upprepas. Vad ska den nya tiden gälla?"
+          }
+        }
+      }
+    },
+    "The new time ends before it starts." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The new time ends before it starts."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den nya tiden slutar innan den börjar."
+          }
+        }
+      }
+    },
+    "Your answer" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your answer"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ditt svar"
+          }
+        }
+      }
+    },
+    "Add a note…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add a note…"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lägg till en anteckning…"
+          }
+        }
+      }
+    },
+    "You proposed %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You proposed %@"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du föreslog %@"
+          }
+        }
+      }
+    },
+    "%@ declined your proposed time" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ declined your proposed time"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ har avböjt tiden du föreslog"
+          }
+        }
+      }
+    },
+    "The organiser declined your proposed time" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The organiser declined your proposed time"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Organisatören har avböjt tiden du föreslog"
+          }
+        }
+      }
+    },
+    "Proposes %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proposes %@"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Föreslår %@"
+          }
+        }
+      }
+    },
+    "%@ proposed a new time" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ proposed a new time"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ har föreslagit en ny tid"
+          }
+        }
+      }
+    },
+    "%@ declined the time you proposed." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ declined the time you proposed."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ har avböjt tiden du föreslog."
+          }
+        }
+      }
+    },
+    "Proposed time" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proposed time"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Föreslagen tid"
+          }
+        }
+      }
+    },
+    "Current time" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current time"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuvarande tid"
+          }
+        }
+      }
+    },
+    "This proposal is no longer current." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This proposal is no longer current."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Förslaget gäller inte längre."
+          }
+        }
+      }
+    },
+    "This event can't be forwarded." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This event can't be forwarded."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Händelsen kan inte vidarebefordras."
+          }
+        }
+      }
+    },
+    "The event couldn't be forwarded. Try again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The event couldn't be forwarded. Try again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Händelsen kunde inte vidarebefordras. Försök igen."
+          }
+        }
+      }
+    },
+    "Contacts not saved to iPad" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contacts not saved to iPad"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontakter sparas inte på iPad"
+          }
+        }
+      }
+    },
+    "Contacts not saved to Mac" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contacts not saved to Mac"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontakter sparas inte på Mac"
+          }
+        }
+      }
+    },
+    "Outwright isn't allowed to use Contacts, so Save contacts to iPad is off for these. Turn it on in the account's settings." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright isn't allowed to use Contacts, so Save contacts to iPad is off for these. Turn it on in the account's settings."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright får inte använda Kontakter, så Spara kontakter på iPad är avstängt för dessa. Slå på det i kontots inställningar."
+          }
+        }
+      }
+    },
+    "Outwright isn't allowed to use Contacts, so Save contacts to Mac is off for these. Turn it on in the account's settings." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright isn't allowed to use Contacts, so Save contacts to Mac is off for these. Turn it on in the account's settings."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright får inte använda Kontakter, så Spara kontakter på Mac är avstängt för dessa. Slå på det i kontots inställningar."
+          }
+        }
+      }
+    },
+    "No results on this iPad or the server" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No results on this iPad or the server"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inga resultat på den här iPaden eller servern"
+          }
+        }
+      }
+    },
+    "No results on this Mac or the server" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No results on this Mac or the server"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inga resultat på den här Macen eller servern"
+          }
+        }
+      }
+    },
+    "Contacts couldn't be saved to the iPad" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contacts couldn't be saved to the iPad"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontakterna kunde inte sparas på iPad"
+          }
+        }
+      }
+    },
+    "Contacts couldn't be saved to the Mac" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contacts couldn't be saved to the Mac"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontakterna kunde inte sparas på Mac"
+          }
+        }
+      }
+    },
+    "Mail couldn't be read from this iPad's storage." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail couldn't be read from this iPad's storage."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-posten kunde inte läsas från iPaden."
+          }
+        }
+      }
+    },
+    "Mail couldn't be read from this Mac's storage." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail couldn't be read from this Mac's storage."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-posten kunde inte läsas från Macen."
+          }
+        }
+      }
+    },
+    "Mail couldn't be saved on this iPad" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail couldn't be saved on this iPad"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-posten kunde inte sparas på iPaden"
+          }
+        }
+      }
+    },
+    "Off, this account's calendar stays on the server but not on this iPad." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off, this account's calendar stays on the server but not on this iPad."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Av: kontots kalender finns kvar på servern men inte på den här iPaden."
+          }
+        }
+      }
+    },
+    "Off, this account's calendar stays on the server but not on this Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off, this account's calendar stays on the server but not on this Mac."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Av: kontots kalender finns kvar på servern men inte på den här Macen."
+          }
+        }
+      }
+    },
+    "Open source under the MIT or Apache 2.0 licence. Your mail stays on this iPad and your own servers." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open source under the MIT or Apache 2.0 licence. Your mail stays on this iPad and your own servers."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öppen källkod under MIT- eller Apache 2.0-licensen. Din e-post stannar på iPaden och på dina egna servrar."
+          }
+        }
+      }
+    },
+    "Save contacts to iPad" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save contacts to iPad"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spara kontakter på iPad"
+          }
+        }
+      }
+    },
+    "Save contacts to Mac" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save contacts to Mac"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spara kontakter på Mac"
+          }
+        }
+      }
+    },
+    "Saving to iPad puts a copy of this account's contacts in the Contacts app, so calls show who is calling. Turning it off removes that copy." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saving to iPad puts a copy of this account's contacts in the Contacts app, so calls show who is calling. Turning it off removes that copy."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Att spara på iPad lägger en kopia av kontots kontakter i appen Kontakter, så att du ser vem som ringer. Slår du av det tas kopian bort."
+          }
+        }
+      }
+    },
+    "Saving to Mac puts a copy of this account's contacts in the Contacts app, so calls show who is calling. Turning it off removes that copy." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saving to Mac puts a copy of this account's contacts in the Contacts app, so calls show who is calling. Turning it off removes that copy."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Att spara på Mac lägger en kopia av kontots kontakter i appen Kontakter, så att du ser vem som ringer. Slår du av det tas kopian bort."
+          }
+        }
+      }
+    },
+    "The account could not be saved on this iPad." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The account could not be saved on this iPad."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontot kunde inte sparas på iPaden."
+          }
+        }
+      }
+    },
+    "The account could not be saved on this Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The account could not be saved on this Mac."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontot kunde inte sparas på Macen."
+          }
+        }
+      }
+    },
+    "The change couldn't be saved on this iPad." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The change couldn't be saved on this iPad."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ändringen kunde inte sparas på iPaden."
+          }
+        }
+      }
+    },
+    "The iPad's Contacts didn't take the change." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The iPad's Contacts didn't take the change."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontakter på iPad tog inte emot ändringen."
+          }
+        }
+      }
+    },
+    "The Mac's Contacts didn't take the change." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac's Contacts didn't take the change."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontakter på Mac tog inte emot ändringen."
+          }
+        }
+      }
+    },
+    "The message could not be saved on this iPad." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The message could not be saved on this iPad."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Meddelandet kunde inte sparas på iPaden."
+          }
+        }
+      }
+    },
+    "The message could not be saved on this Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The message could not be saved on this Mac."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Meddelandet kunde inte sparas på Macen."
+          }
+        }
+      }
+    },
+    "No password on this iPad. Enter it again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No password on this iPad. Enter it again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lösenordet saknas på iPaden. Ange det igen."
+          }
+        }
+      }
+    },
+    "This address is already on the iPad." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This address is already on the iPad."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adressen finns redan på iPaden."
+          }
+        }
+      }
+    },
+    "This address is already on the Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This address is already on the Mac."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adressen finns redan på Macen."
+          }
+        }
+      }
+    },
+    "The calendar couldn't be saved on this iPad." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The calendar couldn't be saved on this iPad."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kalendern kunde inte sparas på den här iPaden."
+          }
+        }
+      }
+    },
+    "The calendar couldn't be saved on this Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The calendar couldn't be saved on this Mac."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kalendern kunde inte sparas på den här Macen."
+          }
+        }
+      }
+    },
+    "On your other device, open Outwright and choose Bring my setup from another device. Then scan the code it shows." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On your other device, open Outwright and choose Bring my setup from another device. Then scan the code it shows."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öppna Outwright på din andra enhet och välj Hämta mina inställningar från en annan enhet. Skanna sedan koden som visas."
+          }
+        }
+      }
+    },
+    "On your other device, open Outwright, choose Move to another device in Settings › Devices and scan this code." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On your other device, open Outwright, choose Move to another device in Settings › Devices and scan this code."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öppna Outwright på din andra enhet, välj Flytta till en annan enhet i Inställningar › Enheter och skanna den här koden."
+          }
+        }
+      }
+    },
+    "On your other device, open Outwright, choose Move to another device and scan the code it shows." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On your other device, open Outwright, choose Move to another device and scan the code it shows."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "På din andra enhet öppnar du Outwright, väljer Flytta till en annan enhet och skannar koden den visar."
+          }
+        }
+      }
+    },
+    "Scan your Mac's code instead" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan your Mac's code instead"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skanna din Macs kod i stället"
+          }
+        }
+      }
+    },
+    "On your other device, open Outwright, choose Bring my setup from another device and scan this code." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On your other device, open Outwright, choose Bring my setup from another device and scan this code."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "På din andra enhet öppnar du Outwright, väljer Hämta mina inställningar från en annan enhet och skannar den här koden."
+          }
+        }
+      }
+    },
+    "Privacy" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privacy"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Integritet"
+          }
+        }
+      }
+    },
+    "App lock" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App lock"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applås"
+          }
+        }
+      }
+    },
+    "Outwright asks for Face ID or your passcode each time you open it, and hides your mail in the app switcher." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright asks for Face ID or your passcode each time you open it, and hides your mail in the app switcher."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright ber om Face ID eller din lösenkod varje gång du öppnar appen och döljer din e-post i appväxlaren."
+          }
+        }
+      }
+    },
+    "Outwright asks for Touch ID or your passcode each time you open it, and hides your mail in the app switcher." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright asks for Touch ID or your passcode each time you open it, and hides your mail in the app switcher."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright ber om Touch ID eller din lösenkod varje gång du öppnar appen och döljer din e-post i appväxlaren."
+          }
+        }
+      }
+    },
+    "Unlock" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unlock"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lås upp"
+          }
+        }
+      }
+    },
+    "Undo send" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Undo send"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ångra skicka"
+          }
+        }
+      }
+    },
+    "Wait" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wait"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Väntetid"
+          }
+        }
+      }
+    },
+    "%lld seconds" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld seconds"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld sekunder"
+          }
+        }
+      }
+    },
+    "After you tap Send, your message waits a few seconds before it leaves, so you can take it back." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After you tap Send, your message waits a few seconds before it leaves, so you can take it back."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "När du trycker på Skicka väntar meddelandet några sekunder innan det går iväg, så att du kan ångra det."
+          }
+        }
+      }
+    },
+    "Couldn't switch sign-in" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't switch sign-in"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kunde inte byta inloggning"
+          }
+        }
+      }
+    },
+    "Your server's sign-in answered with an error, so nothing was changed. The account still signs in with its password. Whoever runs the server can look into it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your server's sign-in answered with an error, so nothing was changed. The account still signs in with its password. Whoever runs the server can look into it."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Din servers inloggning svarade med ett fel, så inget ändrades. Kontot loggar fortfarande in med sitt lösenord. Den som sköter servern kan se över det."
+          }
+        }
+      }
+    },
+    "Your server's sign-in answered with an error, so nothing was changed. Whoever runs the server can look into it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your server's sign-in answered with an error, so nothing was changed. Whoever runs the server can look into it."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Din servers inloggning svarade med ett fel, så inget ändrades. Den som sköter servern kan se över det."
+          }
+        }
+      }
+    },
+    "Outwright couldn't sign in, and nothing was changed." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright couldn't sign in, and nothing was changed."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright kunde inte logga in, och inget ändrades."
+          }
+        }
+      }
+    },
+    "Passwordless sign-in (OAuth)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Passwordless sign-in (OAuth)"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inloggning utan lösenord (OAuth)"
+          }
+        }
+      }
+    },
+    "Use on this device" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use on this device"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Använd på den här enheten"
+          }
+        }
+      }
+    },
+    "Off, this account's mail, calendars and contacts are not synced or shown on this device. Your other devices keep it, and nothing is removed." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off, this account's mail, calendars and contacts are not synced or shown on this device. Your other devices keep it, and nothing is removed."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avstängt synkas och visas inte kontots mejl, kalendrar och kontakter på den här enheten. Dina andra enheter behåller det, och inget tas bort."
+          }
+        }
+      }
+    },
+    "Off on this device" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off on this device"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Av på den här enheten"
+          }
+        }
+      }
+    },
+    "This account has changes that haven't reached the server yet. Turn it off once they're sent." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This account has changes that haven't reached the server yet. Turn it off once they're sent."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontot har ändringar som inte har nått servern än. Stäng av det när de har skickats."
+          }
+        }
+      }
+    },
+    "Every account is off on this device" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Every account is off on this device"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alla konton är avstängda på den här enheten"
+          }
+        }
+      }
+    },
+    "Turn one on in Settings." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn one on in Settings."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slå på ett i Inställningar."
+          }
+        }
+      }
+    },
+    "New mail is announced at once, by push." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New mail is announced at once, by push."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ny e-post aviseras direkt, via push."
+          }
+        }
+      }
+    },
+    "New mail is announced as it arrives." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New mail is announced as it arrives."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ny e-post aviseras när den kommer."
+          }
+        }
+      }
+    },
+    "Background refresh is off under General, so no new mail is announced." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Background refresh is off under General, so no new mail is announced."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bakgrundsuppdatering är avstängd under Allmänt, så ingen ny e-post aviseras."
+          }
+        }
+      }
+    },
+    "Background App Refresh is off for Outwright in iOS Settings, so no new mail is announced." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Background App Refresh is off for Outwright in iOS Settings, so no new mail is announced."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uppdatera appar i bakgrunden är avstängt för Outwright i iOS Inställningar, så ingen ny e-post aviseras."
+          }
+        }
+      }
+    },
+    "This mail server has no push." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This mail server has no push."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-postservern har inte push."
+          }
+        }
+      }
+    },
+    "New mail is fetched in the background when iOS allows, so a notification can be late." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New mail is fetched in the background when iOS allows, so a notification can be late."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ny e-post hämtas i bakgrunden när iOS tillåter det, så en avisering kan dröja."
+          }
+        }
+      }
+    },
+    "Advanced" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanced"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avancerat"
+          }
+        }
+      }
+    },
+    "Settings for experienced users, for one account at a time." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Settings for experienced users, for one account at a time."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inställningar för vana användare, för ett konto i taget."
+          }
+        }
+      }
+    },
+    "Restore from a file" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore from a file"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Återställ från en fil"
+          }
+        }
+      }
+    },
+    "That device is receiving, not sending. On it, choose Add another device." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "That device is receiving, not sending. On it, choose Add another device."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den enheten tar emot, den skickar inte. Välj Lägg till en enhet på den."
+          }
+        }
+      }
+    },
+    "Add another device" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add another device"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lägg till en enhet"
+          }
+        }
+      }
+    },
+    "You unlock first. The file opens only with the passphrase you choose below." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You unlock first. The file opens only with the passphrase you choose below."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du låser upp först. Filen går bara att öppna med lösenfrasen du väljer nedan."
+          }
+        }
+      }
+    },
+    "That is too easy to guess. Write a longer, more unusual sentence." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "That is too easy to guess. Write a longer, more unusual sentence."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den är för lätt att gissa. Skriv en längre och ovanligare mening."
+          }
+        }
+      }
+    },
+    "Agents & Command Line" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agents & Command Line"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agenter och kommandorad"
+          }
+        }
+      }
+    },
+    "Devices" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Devices"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enheter"
+          }
+        }
+      }
+    },
+    "Saved in %@ as %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved in %1$@ as %2$@"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sparad i %1$@ som %2$@"
+          }
+        }
+      }
+    },
+    "Show in Finder" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show in Finder"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Visa i Finder"
+          }
+        }
+      }
+    },
+    "Save the file…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save the file…"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spara filen…"
+          }
+        }
+      }
+    },
+    "Save it somewhere you will find it, or send it to yourself." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save it somewhere you will find it, or send it to yourself."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spara den där du hittar den igen, eller skicka den till dig själv."
+          }
+        }
+      }
+    },
+    "The file couldn't be saved there. Try another place." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The file couldn't be saved there. Try another place."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filen kunde inte sparas där. Försök med ett annat ställe."
+          }
+        }
+      }
+    },
+    "Strong enough" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strong enough"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tillräckligt stark"
+          }
+        }
+      }
+    },
+    "Not strong enough yet" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not strong enough yet"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inte tillräckligt stark än"
+          }
+        }
+      }
+    },
+    "Write a sentence of seven words or more that only you would think of. Unusual words count for more than ordinary ones; the bar fills as you type, and the file can be made once it is full. Without the sentence the file can't be opened." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Write a sentence of seven words or more that only you would think of. Unusual words count for more than ordinary ones; the bar fills as you type, and the file can be made once it is full. Without the sentence the file can't be opened."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skriv en mening på sju ord eller fler som bara du skulle komma på. Ovanliga ord räknas mer än vanliga; stapeln fylls medan du skriver, och filen kan göras när den är full. Utan meningen går filen inte att öppna."
+          }
+        }
+      }
+    },
+    "Push couldn't be set up because of a fault on our side. We've been told and are fixing it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Push couldn't be set up because of a fault on our side. We've been told and are fixing it."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Push kunde inte slås på på grund av ett fel hos oss. Vi har fått veta det och åtgärdar det."
+          }
+        }
+      }
+    },
+    "Push couldn't be set up because of a fault on our side. Try again later." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Push couldn't be set up because of a fault on our side. Try again later."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Push kunde inte slås på på grund av ett fel hos oss. Försök igen senare."
+          }
+        }
+      }
+    },
+    "Outwright couldn't sign in because of a fault on our side, and nothing was changed. We've been told and are fixing it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright couldn't sign in because of a fault on our side, and nothing was changed. We've been told and are fixing it."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright kunde inte logga in på grund av ett fel hos oss, och inget ändrades. Vi har fått veta det och åtgärdar det."
+          }
+        }
+      }
+    },
+    "Outwright couldn't sign in because of a fault on our side, and nothing was changed. Try again later." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright couldn't sign in because of a fault on our side, and nothing was changed. Try again later."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outwright kunde inte logga in på grund av ett fel hos oss, och inget ändrades. Försök igen senare."
+          }
+        }
+      }
+    },
+    "Type the passphrase again to make the file." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Type the passphrase again to make the file."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skriv lösenfrasen en gång till för att göra filen."
+          }
+        }
+      }
+    },
+    "Vault & Devices" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vault & Devices"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Valv och enheter"
+          }
+        }
+      }
+    },
+    "Help & Support" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Help & Support"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hjälp och support"
+          }
+        }
+      }
+    },
+    "Backup" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Backup"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Säkerhetskopia"
+          }
+        }
+      }
+    },
+    "Read more on outwright.app" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read more on outwright.app"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Läs mer på outwright.app"
+          }
+        }
+      }
+    },
+    "About backup files" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "About backup files"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Om säkerhetskopior på fil"
+          }
+        }
+      }
+    },
+    "Backup files" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Backup files"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Säkerhetskopior på fil"
+          }
+        }
+      }
+    },
+    "Choosing a passphrase" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choosing a passphrase"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välja en lösenfras"
+          }
+        }
+      }
+    },
+    "A backup file is a copy of your setup as it is right now: your accounts, passwords, calendars and keys, locked with a sentence you choose." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A backup file is a copy of your setup as it is right now: your accounts, passwords, calendars and keys, locked with a sentence you choose."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En säkerhetskopia på fil är en kopia av dina inställningar som de är just nu: dina konton, lösenord, kalendrar och nycklar, låsta med en mening du väljer."
+          }
+        }
+      }
+    },
+    "Use it if you don't use the vault, or want a copy of your own. Open it on another device under Settings › Devices › Restore from a file." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use it if you don't use the vault, or want a copy of your own. Open it on another device under Settings › Devices › Restore from a file."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Använd den om du inte använder valvet, eller vill ha en egen kopia. Öppna den på en annan enhet under Inställningar › Enheter › Återställ från en fil."
+          }
+        }
+      }
+    },
+    "It's a copy, not kept in sync: make a new one when your setup changes. Keep the file and the sentence apart; anyone with both can read your mail." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It's a copy, not kept in sync: make a new one when your setup changes. Keep the file and the sentence apart; anyone with both can read your mail."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den är en kopia och hålls inte synkad: gör en ny när dina inställningar ändras. Förvara filen och meningen åtskilda; den som har båda kan läsa din e-post."
+          }
+        }
+      }
+    },
+    "Your backup file is locked with a sentence only you would think of, seven words or more. A sentence is easier to remember than a password and far harder to guess." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your backup file is locked with a sentence only you would think of, seven words or more. A sentence is easier to remember than a password and far harder to guess."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Din säkerhetskopia låses med en mening som bara du skulle komma på, sju ord eller fler. En mening är lättare att komma ihåg än ett lösenord och mycket svårare att gissa."
+          }
+        }
+      }
+    },
+    "Make it unusual: \"Our neighbour's tortoise escaped twice during the barbecue\" is good (don't use this one). Write it down and keep it apart from the file. Without it, nobody can open the file, not even us." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Make it unusual: \"Our neighbour's tortoise escaped twice during the barbecue\" is good (don't use this one). Write it down and keep it apart from the file. Without it, nobody can open the file, not even us."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gör den ovanlig: \"Grannens sköldpadda rymde två gånger under grillfesten\" är bra (använd inte den). Skriv ner den och förvara den åtskild från filen. Utan den kan ingen öppna filen, inte ens vi."
+          }
+        }
+      }
+    },
+    "It holds your own OpenPGP keys and the keys you have approved for others, so nothing has to be checked again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It holds your own OpenPGP keys and the keys you have approved for others, so nothing has to be checked again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den rymmer dina egna OpenPGP-nycklar och nycklarna du har godkänt för andra, så inget behöver kontrolleras igen."
+          }
+        }
+      }
+    },
+    "Type this code on your other device" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Type this code on your other device"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skriv den här koden på din andra enhet"
+          }
+        }
+      }
+    },
+    "Enter the code shown on your other device" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter the code shown on your other device"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ange koden som visas på din andra enhet"
+          }
+        }
+      }
+    },
+    "Approve the sign-in on your other device." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approve the sign-in on your other device."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Godkänn inloggningen på din andra enhet."
+          }
+        }
+      }
+    },
+    "The other device has an older version of Outwright. Update it, then try again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The other device has an older version of Outwright. Update it, then try again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den andra enheten har en äldre version av Outwright. Uppdatera den och försök igen."
+          }
+        }
+      }
+    },
+    "Open the page and approve the sign-in for %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open the page and approve the sign-in for %@."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öppna sidan och godkänn inloggningen för %@."
+          }
+        }
+      }
+    },
+    "Open the page and approve the sign-in for %@. If it asks for a code, enter this one." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open the page and approve the sign-in for %@. If it asks for a code, enter this one."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öppna sidan och godkänn inloggningen för %@. Om den ber om en kod anger du den här."
+          }
+        }
+      }
+    },
+    "Open page" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open page"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öppna sidan"
+          }
+        }
+      }
+    },
+    "%@ is added" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ is added"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ är tillagd"
+          }
+        }
+      }
+    },
+    "Your accounts and settings now stay in sync on both." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your accounts and settings now stay in sync on both."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dina konton och inställningar hålls nu synkade på båda."
+          }
+        }
+      }
+    },
+    "Keep both devices near each other." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep both devices near each other."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ha båda enheterna nära varandra."
+          }
+        }
+      }
+    },
+    "The code didn't match. Show a new code and try again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The code didn't match. Show a new code and try again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koden stämde inte. Visa en ny kod och försök igen."
+          }
+        }
+      }
+    },
+    "This code can't be used any more. Show a new one." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This code can't be used any more. Show a new one."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den här koden kan inte användas längre. Visa en ny."
+          }
+        }
+      }
+    },
+    "Your other device stopped waiting, so nothing was added. Try again, and choose within 5 minutes." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your other device stopped waiting, so nothing was added. Try again, and choose within 5 minutes."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Din andra enhet slutade vänta, så inget lades till. Försök igen och välj inom 5 minuter."
+          }
+        }
+      }
+    },
+    "Add this device" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add this device"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lägg till den här enheten"
+          }
+        }
+      }
+    },
+    "Add device" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add device"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lägg till enhet"
+          }
+        }
+      }
+    },
+    "1. On your other device, open Settings › Vault & Devices › Add another device.\n2. Scan this code." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. On your other device, open Settings › Vault & Devices › Add another device.\n2. Scan this code."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. På din andra enhet: Inställningar › Valv och enheter › Lägg till en enhet.\n2. Skanna den här koden."
+          }
+        }
+      }
+    },
+    "1. On your other device, open Settings › Vault & Devices › Add another device.\n2. Scan the code it shows here." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. On your other device, open Settings › Vault & Devices › Add another device.\n2. Scan the code it shows here."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. På din andra enhet: Inställningar › Valv och enheter › Lägg till en enhet.\n2. Skanna koden som den andra enheten visar."
+          }
+        }
+      }
+    },
+    "This device isn't kept in sync: your main account didn't come across. Add this device again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device isn't kept in sync: your main account didn't come across. Add this device again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den här enheten hålls inte synkad: huvudkontot kom inte med. Lägg till enheten igen."
+          }
+        }
+      }
+    },
+    "This iPhone now stays in sync with your other devices." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This iPhone now stays in sync with your other devices."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den här iPhonen hålls nu synkad med dina andra enheter."
+          }
+        }
+      }
+    },
+    "This iPad now stays in sync with your other devices." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This iPad now stays in sync with your other devices."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den här iPaden hålls nu synkad med dina andra enheter."
+          }
+        }
+      }
+    },
+    "This Mac now stays in sync with your other devices." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Mac now stays in sync with your other devices."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den här Macen hålls nu synkad med dina andra enheter."
+          }
+        }
+      }
+    },
+    "What you already have on this device stays as it is; if something differs, you're asked about it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What you already have on this device stays as it is; if something differs, you're asked about it."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det du redan har på den här enheten förblir som det är. Skiljer sig något får du frågan om det."
+          }
+        }
+      }
+    },
+    "Everything else" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Everything else"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Övrigt"
+          }
+        }
+      }
+    },
+    "Another part of your setup" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another part of your setup"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En annan del av dina inställningar"
+          }
+        }
+      }
+    },
+    "Needed to keep your devices in sync" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needed to keep your devices in sync"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Behövs för att hålla enheterna synkade"
+          }
+        }
+      }
+    },
+    "Keep both devices near each other. Nothing is sent until you confirm here." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep both devices near each other. Nothing is sent until you confirm here."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ha båda enheterna nära varandra. Inget skickas förrän du bekräftar här."
+          }
+        }
+      }
+    },
+    "Send your setup to %@?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send your setup to %@?"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skicka dina inställningar till %@?"
+          }
+        }
+      }
+    },
+    "What is listed below goes to that device only, encrypted. You unlock first." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What is listed below goes to that device only, encrypted. You unlock first."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det som står nedan går bara till den enheten, krypterat. Först låser du upp."
+          }
+        }
+      }
+    },
+    "What you already have on this device stays as it is; if something differs, you're asked about it. Your other device waits up to 5 minutes. If it stops waiting, nothing is brought here." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What you already have on this device stays as it is; if something differs, you're asked about it. Your other device waits up to 5 minutes. If it stops waiting, nothing is brought here."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det du redan har på den här enheten förblir som det är. Skiljer sig något får du frågan om det. Din andra enhet väntar i upp till 5 minuter. Slutar den vänta hämtas ingenting hit."
+          }
+        }
+      }
+    },
+    "Your other device stopped waiting, so nothing was brought here. Try again, and choose within 5 minutes." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your other device stopped waiting, so nothing was brought here. Try again, and choose within 5 minutes."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Din andra enhet slutade vänta, så inget hämtades hit. Försök igen och välj inom 5 minuter."
+          }
+        }
+      }
+    },
+    "Sign in on your server's page instead" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in on your server's page instead"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Logga in på serverns egen sida i stället"
+          }
+        }
+      }
+    },
+    "With your server's sign-in, each new device you add must sign in again. A password is copied to it with your other settings." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "With your server's sign-in, each new device you add must sign in again. A password is copied to it with your other settings."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Med serverns inloggning måste varje ny enhet du lägger till logga in igen. Ett lösenord kopieras dit med dina övriga inställningar."
+          }
+        }
+      }
+    },
+    "Welcome to Outwright" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Welcome to Outwright"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välkommen till Outwright"
+          }
+        }
+      }
+    },
+    "Mail, calendar and contacts" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail, calendar and contacts"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-post, kalender och kontakter"
+          }
+        }
+      }
+    },
+    "I already use Outwright" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I already use Outwright"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jag använder redan Outwright"
           }
         }
       }

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 public import Observation
-public import OutwrightClient
 
 @Observable @MainActor final class UsageViewState {
     var active = false
@@ -11,6 +10,9 @@ public import OutwrightClient
     @ObservationIgnored var didShowFirstScreen = false
     /// The Mac's Quit closed the sheets: the question is not put again unless the system refuses the quit.
     var quitting = false
+    /// A setup was under way in this stretch of use (since the app last came to the front): nothing is
+    /// asked or told until the next one.
+    var setupThisStretch = false
 }
 
 /// What the owner did in the app, from a fixed list: the usage statistics count these and never what
@@ -19,10 +21,38 @@ public enum UsageSignal: Sendable, Equatable {
     case launchStarted, firstScreenShown
     case screen(Tab)
     case mailSent, searchSubmitted, eventCreated, contactCreated
+    /// A pairing ended on this side, as `UsagePairing` tells it.
+    case devicePaired(UsagePairing)
+}
+
+/// How a pairing ended on this side, from fixed lists: never a device's name, an address, an account
+/// or a code.
+public struct UsagePairing: Sendable, Equatable {
+    public enum Side: String, Sendable { case sent, received }
+    /// `listed`: the device brought in is among those kept in step (on the sending side: the setup was brought in);
+    /// `notListed`: its reads ended without that; `stopped`: the pairing ended early, a wrong code
+    /// among the reasons; `failed`: anything else.
+    public enum Outcome: String, Sendable { case listed, notListed, stopped, failed }
+    /// How the account the setup is kept on got its sign-in on the receiving side.
+    public enum SignIn: String, Sendable { case copied, deviceGrant, deviceGrantFallback, none }
+
+    public var side: Side
+    public var outcome: Outcome
+    /// The setup was kept in step (on the receiving side: the pairing listed this device).
+    public var kept: Bool
+    /// The receiving side's sign-in; nil on the sending side.
+    public var signIn: SignIn?
+
+    public init(side: Side, outcome: Outcome, kept: Bool, signIn: SignIn? = nil) {
+        self.side = side
+        self.outcome = outcome
+        self.kept = kept
+        self.signIn = signIn
+    }
 }
 
 /// What a build's usage statistics are fed from what the app sees, joined at app start
-/// (`Modules.usage`): the composition adapts it to the build's own reporter. The shared code
+/// (`Modules.usage`): the build's statistics, which its engine holds and sends. The shared code
 /// feeds it and never names the module.
 @MainActor public protocol UsageFeed: AnyObject {
     /// The app came to the front, or left it.
@@ -30,25 +60,12 @@ public enum UsageSignal: Sendable, Equatable {
     /// An account's mail was brought in step (the engine's sync told `synced`): the earliest the
     /// owner has seen the app work.
     func mailRefreshed()
-    /// The accounts as the engine has them, with their servers (`accounts.get`), whenever they
-    /// are read again while the app is in front.
-    func accountsChanged(_ accounts: [EngineAccountDetails])
-    /// The engine started this run and said its version (its handshake).
-    func engineStarted(version: String)
     /// What the owner did.
     func record(_ signal: UsageSignal)
-    /// Whether the servers are to be asked what they run: only with the owner's consent.
-    var wantsSoftware: Bool { get }
-    /// What an account's servers say they run (`accounts.software`), heard before the mail
-    /// refresh that follows.
-    func softwareFound(_ software: EngineServerSoftware, account: String)
 }
 
 extension UsageFeed {
-    public func engineStarted(version: String) {}
     public func record(_ signal: UsageSignal) {}
-    public var wantsSoftware: Bool { false }
-    public func softwareFound(_ software: EngineServerSoftware, account: String) {}
 }
 
 /// Usage statistics and What's new: what the app feeds the build's usage module, the consent
@@ -57,14 +74,11 @@ extension UsageFeed {
 public final class UsageModel: AppDomain {
     @ObservationIgnored weak var app: AppModel?
     @ObservationIgnored let view = UsageViewState()
-    /// The accounts whose servers were asked what they run, by account and servers.
-    @ObservationIgnored var softwareAsked: Set<String> = []
-    /// The asking under way, every account at once, which a mail refresh waits for.
-    @ObservationIgnored var software: Task<Void, Never>?
-    /// How long an answer given while the engine asks the servers waits before it is asked again.
-    @ObservationIgnored var softwareRecheck: Duration = .seconds(2)
     public internal(set) var whatsNew: WhatsNewScreen?  // On screen; see `UsageModel+WhatsNew`.
     @ObservationIgnored public var whatsNewState = WhatsNewState()
+    /// A module's launch screen on screen; see `UsageModel+LaunchPrompt`.
+    public internal(set) var launchPrompt: LaunchPromptSheet?
+    @ObservationIgnored var launchPromptState = LaunchPromptState()
 
     init() {}
 }
@@ -75,7 +89,7 @@ extension UsageModel {
         view.active = active
         app?.modules.usage?.foreground(active)
         if active {
-            feed()
+            cameToFront()
             if !view.didLaunch {
                 view.didLaunch = true
                 signal(.launchStarted)
@@ -84,68 +98,9 @@ extension UsageModel {
         }
     }
 
-    /// Hands the usage feed the accounts' settings as last read, while the app is in front; with
-    /// the owner's consent, each account's servers are asked once what they run (again when its
-    /// servers change, or when the ask failed).
-    func feed() {
-        guard view.active, let app, let usage = app.modules.usage else { return }
-        let details = app.engineAccounts.compactMap { app.accountDetails[$0.id] }
-        usage.accountsChanged(details)
-        guard usage.wantsSoftware else { return }
-        for account in details {
-            let key = [account.id, account.imap.host, account.calendars.address ?? "", account.contacts.address ?? ""]
-                .joined(separator: "\n")
-            guard !softwareAsked.contains(key) else { continue }
-            softwareAsked.insert(key)
-            let id = account.id
-            // Each account is asked at once: its engine check starts with its first ask.
-            let ask = Task { [weak self] in
-                guard let self else { return }
-                let found = await askSoftware(account: id)
-                guard let found else {
-                    // Not asked after all: the next feed asks again.
-                    softwareAsked.remove(key)
-                    return
-                }
-                self.app?.modules.usage?.softwareFound(found, account: id)
-            }
-            let previous = software
-            software = Task {
-                await previous?.value
-                await ask.value
-            }
-        }
-    }
-
-    /// What the account's servers say they run: an answer given while the engine asks them is
-    /// asked again every `softwareRecheck` until they have answered, at most 60 times (two
-    /// minutes, the engine's bound on a check), after which the last answer stands as it is; nil
-    /// when the engine could not be asked.
-    private func askSoftware(account id: String) async -> EngineServerSoftware? {
-        var found: EngineServerSoftware?
-        for attempt in 0...60 {
-            if attempt > 0 {
-                do { try await Task.sleep(for: softwareRecheck) } catch { return found }
-            }
-            guard let answer = await onEngine({ client throws(ClientError) in
-                try await client.serverSoftware(account: id)
-            }) else { return found }
-            found = answer
-            if !answer.checking { break }
-        }
-        return found
-    }
-
-    /// A mail sync ended well: the feed hears it once what the servers were asked has come.
+    /// A mail sync ended well.
     func mailRefreshed() {
-        guard let asking = software else {
-            app?.modules.usage?.mailRefreshed()
-            return
-        }
-        Task { [weak self] in
-            await asking.value
-            self?.app?.modules.usage?.mailRefreshed()
-        }
+        app?.modules.usage?.mailRefreshed()
     }
 
     func rootShown() {
@@ -175,11 +130,34 @@ extension UsageModel {
         return handover.screen != nil || handover.pending || handover.outstanding
     }
 
+    /// Something is being set up: the first run, an account, a pairing, a restore, a vault, a sign-in.
+    var setupUnderWay: Bool {
+        guard let app else { return false }
+        let setup = app.setup
+        return app.isAddingAccount || setup.firstRunHeld || !setup.openSetupScreens.isEmpty
+            || app.firstRunRestore != nil || !app.signingIn.isEmpty || !setup.signingInProviders.isEmpty
+            || setup.isBringingSetup || setup.setupFileToOpen != nil || setup.pendingSetupFile != nil
+            || upgradeUnderWay
+    }
+
+    /// The app came to the front: a setup that has ended holds nothing back any more. Also told by the
+    /// Mac, where leaving for another app sends the app to no background.
+    func cameToFront() {
+        if !setupUnderWay { view.setupThisStretch = false }
+    }
+
+    /// A setup began: see `ViewState.setupThisStretch`.
+    func setupBegan() {
+        if !view.setupThisStretch { view.setupThisStretch = true }
+    }
+
+    /// Nothing is being set up, nor was since the app came to the front.
+    var isPastSetup: Bool { !setupUnderWay && !view.setupThisStretch }
+
     var canPresentConsent: Bool {
         guard let app else { return false }
         return view.active && view.rootVisible && !view.quitting && !app.isPresenting && !app.isDrawerOpen
-            && app.signingIn.isEmpty && app.signInFailure == nil && !app.isAddingAccount && !upgradeUnderWay
-            && app.modules.usagePresentation?.needsConsent == true
+            && isPastSetup && app.signInFailure == nil && app.modules.usagePresentation?.needsConsent == true
     }
 
     /// Only the owner's own dismissal is a decline. A sheet the app takes down (backgrounding, a sign-in

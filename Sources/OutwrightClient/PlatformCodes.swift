@@ -41,28 +41,6 @@ public enum PlatformCodes {
         }
     }
 
-    /// What App Attest's key lookup does with what the keychain held.
-    public enum AttestKeyStep: Equatable, Sendable {
-        /// The key kept under this id.
-        case use(String)
-        /// No key is kept: a new one is made and kept.
-        case make
-        /// The keychain could not say (locked, failing, unreadable): no new key, which would lose
-        /// the one the relay knows the device by.
-        case refuse
-    }
-
-    /// The key lookup's step from the keychain's read.
-    public static func attestKey(_ read: SecretsRead) -> AttestKeyStep {
-        switch read {
-        case .found(let data):
-            guard let id = String(data: data, encoding: .utf8), !id.isEmpty else { return .refuse }
-            return .use(id)
-        case .missing: return .make
-        case .locked, .failed: return .refuse
-        }
-    }
-
     /// How long until a reminder fires; nil when its time has come and gone, so it is not shown.
     public static func reminderDelay(fire: Date, now: Date) -> TimeInterval? {
         let delay = fire.timeIntervalSince(now)

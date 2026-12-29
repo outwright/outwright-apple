@@ -14,6 +14,8 @@ public protocol AccountProvider {
     var id: String { get }
     /// The Add account button.
     var addTitle: String { get }
+    /// What the first run's welcome says the app works with; nil: this provider says nothing there.
+    var welcomeLine: String? { get }
     /// Under the button, if anything.
     var addNote: String? { get }
     /// The button's accessibility identifier, for the end-to-end tests.
@@ -25,6 +27,7 @@ public protocol AccountProvider {
 }
 
 extension AccountProvider {
+    public var welcomeLine: String? { nil }
     /// In the browser, unless the provider says otherwise.
     public var signIn: ProviderSignIn { .browser }
 }

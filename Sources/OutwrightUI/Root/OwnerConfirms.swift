@@ -52,7 +52,16 @@ public final class OwnerConfirms {
     static let maxLines = 20
     static let maxLine = 200
 
-    public init() {}
+    /// What a report shows at most: the daemon's alert's bounds, or less where a test sets it.
+    @ObservationIgnored private let maxLines: Int
+    @ObservationIgnored private let maxLine: Int
+
+    public convenience init() { self.init(maxLines: OwnerConfirms.maxLines, maxLine: OwnerConfirms.maxLine) }
+
+    init(maxLines: Int, maxLine: Int) {
+        self.maxLines = maxLines
+        self.maxLine = maxLine
+    }
 
     /// How many confirms wait behind the one shown.
     var waiting: Int { queue.count }
@@ -62,8 +71,8 @@ public final class OwnerConfirms {
     public func ask(_ ask: EngineAsk) async -> EngineAnswer? {
         guard ask.kind == "confirm" else { return nil }
         let question = Question(
-            id: ask.id, text: SetupTextCleaning.line(ask.text), report: Self.lines(ask.report),
-            choices: Self.choices(ask.options))
+            id: ask.id, text: SetupTextCleaning.line(ask.text),
+            report: Self.lines(ask.report, maxLines: maxLines, maxLine: maxLine), choices: Self.choices(ask.options))
         let chosen: Choice
         if hasQuit || Task.isCancelled {
             chosen = .deny
@@ -152,7 +161,9 @@ public final class OwnerConfirms {
 
     /// The report as lines: one "key: value" per field in key order, a list joined by commas, each
     /// one line with nothing that could forge another, capped as the daemon's alert is.
-    static func lines(_ report: JSONValue?) -> [String] {
+    static func lines(
+        _ report: JSONValue?, maxLines: Int = OwnerConfirms.maxLines, maxLine: Int = OwnerConfirms.maxLine
+    ) -> [String] {
         guard case let .object(fields) = report else { return [] }
         let keys = fields.keys.sorted()
         var out: [String] = []

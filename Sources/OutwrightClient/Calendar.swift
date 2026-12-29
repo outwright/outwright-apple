@@ -137,6 +137,8 @@ public struct CalendarEventRow: Sendable, Equatable, Identifiable, Decodable {
     public var reminder: Int?
     // What `calendar.event` gives beside a list's row: the details sheet's.
     public var notes = ""
+    /// The link that joins the online meeting, from the event's own data (an https link); nil for none.
+    public var join: URL?
     public var isPrivate = false
     public var attendeesMore = 0
     /// The series' RRULE value, when it repeats by a rule.
@@ -154,6 +156,14 @@ public struct CalendarEventRow: Sendable, Equatable, Identifiable, Decodable {
     public var canAnswer = false
     public var canRemove = false
     public var canWithholdReply = false
+    /// On the owner's meeting, the guests' current proposals of a new time; on an invitation, the
+    /// new time the owner proposed (`calendar.propose`).
+    public var proposals: [EventProposal] = []
+    public var ownProposal: EventProposal?
+    /// `calendar.propose` is for the owner; `calendar.forward` is; a forward carries the owner's note.
+    public var canPropose = false
+    public var canForward = false
+    public var forwardNote = false
 
     public init(
         id: String, calendar: String, account: String? = nil, occurrence: String? = nil, start: Date, end: Date,
@@ -183,11 +193,12 @@ public struct CalendarEventRow: Sendable, Equatable, Identifiable, Decodable {
 
     enum CodingKeys: String, CodingKey {
         case id, calendar, account, occurrence, start, end, title, place, series, status, invitation, response
-        case editable, organizer, attendees, reminder, notes, rule, zone, conflict, ruleParts = "rule_parts"
+        case editable, organizer, attendees, reminder, notes, join, rule, zone, conflict, ruleParts = "rule_parts"
         case allDay = "all_day", showAs = "show_as", isPrivate = "private", attendeesMore = "attendees_more"
         case zoneOffset = "zone_offset", changeFailed = "change_failed", replyFailed = "reply_failed"
         case replySentByServer = "reply_sent_by_server", canAnswer = "can_answer", canRemove = "can_remove"
-        case canWithholdReply = "can_withhold_reply"
+        case canWithholdReply = "can_withhold_reply", proposals, ownProposal = "own_proposal"
+        case canPropose = "can_propose", canForward = "can_forward", forwardNote = "forward_note"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -220,10 +231,20 @@ public struct CalendarEventRow: Sendable, Equatable, Identifiable, Decodable {
         attendees = try row.decodeIfPresent([EventAttendee].self, forKey: .attendees) ?? []
         reminder = try row.decodeIfPresent(Int.self, forKey: .reminder)
         try decodeDetails(row)
+        try decodeProposals(row)
+    }
+
+    /// A meeting link as kept: https with a host and no credentials; nil for anything else.
+    static func joinLink(_ text: String) -> URL? {
+        guard let url = URL(string: text), url.scheme?.lowercased() == "https", url.host() != nil,
+            url.user() == nil, url.password() == nil
+        else { return nil }
+        return url
     }
 
     private mutating func decodeDetails(_ row: KeyedDecodingContainer<CodingKeys>) throws {
         notes = try row.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        join = try row.decodeIfPresent(String.self, forKey: .join).flatMap(Self.joinLink)
         isPrivate = try row.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
         attendeesMore = max(0, try row.decodeIfPresent(Int.self, forKey: .attendeesMore) ?? 0)
         rule = try row.decodeIfPresent(String.self, forKey: .rule).flatMap { $0.isEmpty ? nil : $0 }
@@ -250,7 +271,8 @@ public struct CalendarEventRow: Sendable, Equatable, Identifiable, Decodable {
 /// The invitation a message carries, as `calendar.invitation` answers it for the meeting card.
 public struct MailInvitation: Sendable, Equatable, Decodable {
     public enum Method: String, Sendable, Equatable {
-        case request, add, cancel, reply, unknown
+        /// A guest's proposal of a new time; the organiser's refusal of the owner's.
+        case request, add, cancel, reply, counter, declinecounter, unknown
     }
 
     public var method: Method
@@ -261,6 +283,10 @@ public struct MailInvitation: Sendable, Equatable, Decodable {
     /// A REPLY's answer: who answered, and how.
     public var replyEmail: String?
     public var replyResponse: String?
+    /// A COUNTER's proposal while it is current; nil once it is not (or for any other method).
+    public var proposal: EventProposal?
+    /// For a request one of the meeting's guests passed on, that guest's address.
+    public var forwardedBy: String?
     public var title: String
     public var event: CalendarEventRow?
     public var forOccurrence: Bool
@@ -278,8 +304,10 @@ public struct MailInvitation: Sendable, Equatable, Decodable {
         replyEmail: String? = nil, replyResponse: String? = nil, title: String = "", event: CalendarEventRow? = nil,
         forOccurrence: Bool = false, zone: String? = nil, zoneOffset: Int? = nil, canAnswer: Bool = false,
         canRemove: Bool = false, canWithholdReply: Bool = false, replyFailed: Bool = false,
-        replySentByServer: Bool = false
+        replySentByServer: Bool = false, proposal: EventProposal? = nil, forwardedBy: String? = nil
     ) {
+        self.proposal = proposal
+        self.forwardedBy = forwardedBy
         self.method = method
         self.shown = shown
         self.outdated = outdated
@@ -300,10 +328,10 @@ public struct MailInvitation: Sendable, Equatable, Decodable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case method, shown, outdated, update, reply, title, event, zone
+        case method, shown, outdated, update, reply, title, event, zone, proposal
         case timeMoved = "time_moved", forOccurrence = "for_occurrence", zoneOffset = "zone_offset"
         case canAnswer = "can_answer", canRemove = "can_remove", canWithholdReply = "can_withhold_reply"
-        case replyFailed = "reply_failed", replySentByServer = "reply_sent_by_server"
+        case replyFailed = "reply_failed", replySentByServer = "reply_sent_by_server", forwardedBy = "forwarded_by"
     }
 
     private struct Reply: Decodable {
@@ -331,6 +359,8 @@ public struct MailInvitation: Sendable, Equatable, Decodable {
         canWithholdReply = try row.decodeIfPresent(Bool.self, forKey: .canWithholdReply) ?? false
         replyFailed = try row.decodeIfPresent(Bool.self, forKey: .replyFailed) ?? false
         replySentByServer = try row.decodeIfPresent(Bool.self, forKey: .replySentByServer) ?? false
+        proposal = Self.proposal(row)
+        forwardedBy = try row.decodeIfPresent(String.self, forKey: .forwardedBy)
     }
 }
 

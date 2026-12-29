@@ -24,15 +24,17 @@ public enum OfferedFeature: String, Sendable, CaseIterable {
 /// A section a module adds to the app's Settings.
 @MainActor public protocol SettingsSection: AnyObject {
     func section() -> AnyView
-    /// The tab of the Mac's Settings window it stands in; with the general settings unless it says.
-    var settingsGroup: SettingsGroup { get }
+    /// The part of Settings it stands in (a page of its own on every device);
+    /// with the general settings unless it says.
+    var settingsPart: SettingsPart { get }
 }
 
 extension SettingsSection {
-    public var settingsGroup: SettingsGroup { .general }
+    public var settingsPart: SettingsPart { .general }
 }
 
-/// The groups of the Mac's Settings window, a tab each, in their order.
-public enum SettingsGroup: CaseIterable, Hashable, Sendable {
-    case general, accounts, notifications, signature, calendar, privacy, commandLine, advanced
+/// The parts of Settings, in their order and the same on every device: a row of the phone's list each,
+/// a row of the Mac window's sidebar, opening the part's own page.
+public enum SettingsPart: CaseIterable, Hashable, Sendable {
+    case general, accounts, devices, commandLine, advanced, help, about
 }

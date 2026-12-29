@@ -107,13 +107,7 @@ struct WorkBar: View {
                     if reduceMotion {
                         Capsule().fill(Theme.accent.opacity(0.6)).frame(width: width)
                     } else {
-                        TimelineView(.animation) { timeline in
-                            let seconds = timeline.date.timeIntervalSinceReferenceDate
-                            let along = seconds.truncatingRemainder(dividingBy: 1.4) / 1.4
-                            Capsule().fill(Theme.accent)
-                                .frame(width: width * 0.3)
-                                .offset(x: width * (along * 1.3 - 0.3))
-                        }
+                        RunningSegment()
                     }
                 }
             }

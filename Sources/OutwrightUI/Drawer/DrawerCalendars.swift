@@ -88,7 +88,7 @@ struct DrawerCalendars: View {
     }
 
     private func calendarRow(_ cal: CalendarRow) -> some View {
-        Button { toggle(cal) } label: {
+        Button { model.toggle(calendar: cal.id) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 row(
                     Text(verbatim: cal.name), color: cal.colorValue,
@@ -161,13 +161,5 @@ struct DrawerCalendars: View {
         case 6: "Pink"
         default: "Olive"
         }
-    }
-
-    /// Ticking the last unticked calendar is the same as all; unticking every one shows all again.
-    private func toggle(_ cal: CalendarRow) {
-        let every = Set(model.everyCalendar.map(\.id))
-        var shown = model.shownCalendars ?? every
-        if shown.contains(cal.id) { shown.remove(cal.id) } else { shown.insert(cal.id) }
-        model.shownCalendars = (shown.isEmpty || shown == every) ? nil : shown
     }
 }

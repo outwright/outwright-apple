@@ -6,7 +6,8 @@ import SwiftUI
 
 /// "Sign in again" for an account that signs in in the browser whose sign-in is gone: the engine
 /// signs it in again with its provider (`accounts.signin`), as when adding it; on success its sync
-/// resumes. Not shown when the build lacks the provider.
+/// resumes. An account on the owner's own server that signs in on its page signs in there again.
+/// One never signed in on this device just says "Sign in". Not shown when the build lacks the provider.
 struct SignInAgainButton: View {
     let app: AppModel
     let account: EngineAccount
@@ -14,12 +15,14 @@ struct SignInAgainButton: View {
     @State private var failure: String?
 
     var body: some View {
-        if app.setup.provider(of: account) != nil {
+        if let provider = app.setup.signInAgainProvider(of: account) {
             Group {
                 if isSigningIn {
                     ProgressView()
                 } else {
-                    Button { signIn() } label: { Text(ui: "Sign in again") }
+                    Button { signIn(with: provider) } label: {
+                        Text(ui: app.setup.signsInFirst(account.id) ? "Sign in" : "Sign in again")
+                    }
                         .font(.subheadline.weight(.semibold))
                         .accessibilityIdentifier("problem.signInAgain")
                 }
@@ -35,12 +38,12 @@ struct SignInAgainButton: View {
         }
     }
 
-    private func signIn() {
+    private func signIn(with provider: String) {
         isSigningIn = true
         Task {
             defer { isSigningIn = false }
             do throws(ProviderSignInError) {
-                _ = try await app.setup.signIn(email: account.address, provider: account.provider)
+                _ = try await app.setup.signIn(email: account.address, provider: provider)
             } catch {
                 if case let .failed(text) = error { failure = text }
                 return

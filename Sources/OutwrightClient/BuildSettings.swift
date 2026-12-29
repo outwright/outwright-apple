@@ -14,10 +14,10 @@ public struct BuildSettings: Sendable, Equatable {
     public var appGroup: String?
     /// The test hooks' class names; only the end-to-end build names any.
     public var launchHooks: [String]
-    /// The keychain service the App Attest key's id is kept under (`OutwrightAttestService`): the
-    /// build's own, so a build keeps the key its relay knows; one of the app's own when unset.
+    /// The keychain service the questionnaire's codes are kept under (`OutwrightAttestService`): the
+    /// build's own, so a build keeps what it kept before; one of the app's own when unset.
     public var attestService: String
-    /// The App Attest key's service in a build that sets none.
+    /// That service in a build that sets none.
     static let ownAttestService = "app.outwright.engine.attest"
 
     /// Every Outwright value the build set, by Info.plist key.

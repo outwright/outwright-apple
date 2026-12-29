@@ -36,6 +36,10 @@ public struct ThreadItem: Identifiable, Sendable {
     public var isLoading = false
     /// The body could not be fetched or read.
     public var failed = false
+    /// The message as the engine holds it while its body is fetched: its row, no body.
+    public var held: MailMessage?
+    /// The body could not be fetched or read; the row stays shown.
+    public var bodyFailed = false
     /// The owner chose Download pictures for this message.
     public var allowsRemote = false
     /// The header is opened to its recipients.
@@ -70,9 +74,11 @@ public final class ThreadModel {
     public private(set) var deleteNeedsConfirmation = false
     /// The address of the account the conversation is in.
     /// The account's own and extra addresses, lowercased: mail from or to them is the owner's.
-    @ObservationIgnored private var ownerAddresses: Set<String> = []
-    /// What the model does now, one thing after another.
+    @ObservationIgnored private(set) var ownerAddresses: Set<String> = []
+    /// What the model does now, one thing after another; beside it, an unsubscribe (`leaving`).
     @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored var leaving: Task<Void, Never>?
+    public internal(set) var unsubscribing: [String: UnsubscribeState] = [:]  // ThreadModel+Unsubscribe
 
     /// `seed` is the message's row as the list shows it: its header shows at once, open, while the
     /// conversation and the text are read.
@@ -108,6 +114,7 @@ public final class ThreadModel {
             await current.value
             if work == current { break }
         }
+        await leaving?.value
     }
 
     /// Asked to open and not open yet (the engine did not answer, or the body is not read): the next
@@ -142,17 +149,11 @@ public final class ThreadModel {
     /// The messages of the thread, from the folders that belong with the one it was opened in.
     @discardableResult
     func loadRows() async -> MailRow? {
-        let hidden = pending.hidden
-        let opened = opened
+        let (hidden, opened) = (pending.hidden, opened)
         let read = await app.onEngineResult { client throws(ClientError) in try await client.rows([opened]) }
-        let found: [MailRow]
-        switch read {
-        case .success(let rows):
-            found = rows
-        case .failure(let error):
-            // Asked before the engine answers or while it is suspended: it reads again when it does.
+        guard case .success(let found) = read else {
             // Cancelled (the conversation left), the engine's error is no failure.
-            if !app.engineAnswersLater(error), !Task.isCancelled { failed = true }
+            if !Task.isCancelled { failed = true }
             return nil
         }
         guard let row = found.first, !hidden.contains(row.id) else {
@@ -214,7 +215,7 @@ public final class ThreadModel {
     }
 
     public func recipients(of item: ThreadItem) -> RecipientLine {
-        let all = (item.content?.to ?? item.row.to) + (item.content?.cc ?? [])
+        let all = (item.content?.to ?? item.held?.to ?? item.row.to) + (item.content?.cc ?? item.held?.cc ?? [])
         if all.contains(where: { ownerAddresses.contains($0.email.lowercased()) }) {
             return .you
         }
@@ -227,13 +228,14 @@ public final class ThreadModel {
         guard items.indices.contains(index), items[index].content == nil, !items[index].isLoading else { return }
         let id = items[index].id
         items[index].isLoading = true
+        items[index].bodyFailed = false
         let read = await read(id)
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         // Loading until the text is read, so it never shows blank in between.
         items[index].isLoading = false
         guard let read else {
             // Cancelled (the conversation left), the engine's error is no failure: read when opened again.
-            if !Task.isCancelled { items[index].failed = true }
+            if !Task.isCancelled { items[index].bodyFailed = true }
             return
         }
         // Reading the body may have given the message its own subject (an encrypted mail's, opened).
@@ -241,6 +243,7 @@ public final class ThreadModel {
         if id == opened { subject = read.message.subject }
         items[index].content = read.content
         items[index].failed = false
+        items[index].bodyFailed = false
         if read.message.picturesAllowed { allowListedPictures(id) }
         await addPictures(read.pictures, to: id, for: read.content.source)
     }
@@ -280,6 +283,33 @@ public final class ThreadModel {
     /// Not junk: the conversation of Junk goes to the Inbox, reported as not junk.
     public func notJunk() { report(.notJunk) }
 
+    /// Block sender is offered: the conversation is not in Junk and has a sender who is not the owner.
+    public var canBlockSender: Bool { blockable(nil) != nil }
+
+    /// Block sender is offered on this message of the conversation.
+    public func canBlockSender(of message: MailRow) -> Bool { blockable(message) != nil }
+
+    /// Blocks the sender of `message` (the newest message the owner did not send when nil): their
+    /// messages of the conversation go to Junk after the undo window, and their mail after it too.
+    public func blockSender(of message: MailRow? = nil) {
+        guard let target = blockable(message) else { return }
+        let address = target.from.email.lowercased()
+        let theirs = inFolder.filter { $0.from.email.lowercased() == address }
+        stage(
+            { _ in UndoText.blocked(target.senderName) }, { .block($0) }, messages: theirs.isEmpty ? [target] : theirs)
+    }
+
+    /// The message whose sender Block sender blocks: `message`, else the newest the owner did not
+    /// send; nil in Junk, for the owner's own mail and for a From with no address.
+    private func blockable(_ message: MailRow?) -> MailRow? {
+        guard !isInJunk else { return nil }
+        let isTheirs = { (row: MailRow) in
+            !row.from.email.isEmpty && !self.ownerAddresses.contains(row.from.email.lowercased())
+        }
+        if let message { return isTheirs(message) ? message : nil }
+        return inFolder.last(where: isTheirs)
+    }
+
     public func move(to folder: String) {
         let name = app.engineFolders.first { $0.id == folder }.map(FolderNames.name) ?? ""
         stage({ UndoText.moved($0, to: name) }, { .move($0, folder: folder) })
@@ -304,8 +334,8 @@ public final class ThreadModel {
     }
 
     /// A move or delete of the conversation waits out the undo window and leaves the view at once.
-    private func stage(_ text: (Int) -> String, _ change: ([String]) -> MailChange) {
-        let messages = inFolder
+    private func stage(_ text: (Int) -> String, _ change: ([String]) -> MailChange, messages: [MailRow]? = nil) {
+        let messages = messages ?? inFolder
         guard !messages.isEmpty else { return }
         failed = false
         let unread = Dictionary(messages.filter(\.unread).map { ($0.folder, 1) }, uniquingKeysWith: +)

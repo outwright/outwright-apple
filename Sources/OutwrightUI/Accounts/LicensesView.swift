@@ -1,32 +1,51 @@
 // SPDX-FileCopyrightText: Outwright contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import Foundation
+public import Foundation
 import SwiftUI
 
-/// The licence texts of the libraries the app is made of (the Go engine's modules, Go itself,
-/// and the upgrade's GRDB), kept in this module's bundle, as their licences ask of a binary.
-enum AppLicenses {
-    struct Entry: Identifiable {
-        let name: String
-        let text: String
-        var id: String { name }
+/// A library's licence text, as Settings' Licences shows it: its name is the file's, without
+/// `.txt`.
+public struct LicenceText: Identifiable, Equatable, Sendable {
+    public let name: String
+    public let text: String
+    public var id: String { name }
+
+    public init(name: String, text: String) {
+        self.name = name
+        self.text = text
     }
 
-    /// Each text with its name (the file's, without `.txt`), by name.
-    static func all() -> [Entry] {
-        let urls = Bundle.module.urls(forResourcesWithExtension: "txt", subdirectory: "Licenses") ?? []
+    /// The texts a bundle keeps in its `Licenses` folder, by name: a module's, for `Modules.licences`.
+    public static func all(in bundle: Bundle) -> [LicenceText] {
+        let urls = bundle.urls(forResourcesWithExtension: "txt", subdirectory: "Licenses") ?? []
         return urls.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { url in
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
-            return Entry(name: url.deletingPathExtension().lastPathComponent, text: text)
+            return LicenceText(name: url.deletingPathExtension().lastPathComponent, text: text)
         }
     }
 }
 
-/// Settings' Licences: each library's licence text, one to a page.
+/// The licence texts of the libraries the app is made of (the Go engine's modules, Go itself,
+/// and the upgrade's GRDB), kept in this module's bundle, as their licences ask of a binary.
+enum AppLicenses {
+    /// Each text with its name, by name.
+    static func all() -> [LicenceText] { LicenceText.all(in: .module) }
+
+    /// The app's texts and those the build's modules add (`Modules.licences`), by name, each name
+    /// once.
+    static func all(adding added: [LicenceText]) -> [LicenceText] {
+        var seen: Set<String> = []
+        return (all() + added).filter { seen.insert($0.name).inserted }.sorted { $0.name < $1.name }
+    }
+}
+
+/// Settings' Licences: each library's licence text, one to a page: the app's and its modules'.
 struct LicensesView: View {
+    let added: [LicenceText]
+
     var body: some View {
-        List(AppLicenses.all()) { entry in
+        List(AppLicenses.all(adding: added)) { entry in
             NavigationLink {
                 ScrollView { Text(verbatim: entry.text).font(.footnote.monospaced()).padding() }
                     .navigationTitle(Text(verbatim: entry.name))

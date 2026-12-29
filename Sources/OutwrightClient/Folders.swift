@@ -18,10 +18,15 @@ public struct MailFolder: Sendable, Hashable, Identifiable, Decodable {
     public var kind: MailFolderKind
     public var unread: Int
     public var favorite: Bool
+    /// How the folder is synced; nil when the engine says not (or in a way this app does not know).
+    public var sync: MailFolderSync?
+    /// Whether its new mail alerts as the Inbox's does.
+    public var alerts: Bool
 
     public init(
         id: String, account: String, name: String, path: String? = nil, parent: String? = nil,
-        kind: MailFolderKind = .other, unread: Int = 0, favorite: Bool = false
+        kind: MailFolderKind = .other, unread: Int = 0, favorite: Bool = false, sync: MailFolderSync? = nil,
+        alerts: Bool = false
     ) {
         self.id = id
         self.account = account
@@ -31,9 +36,11 @@ public struct MailFolder: Sendable, Hashable, Identifiable, Decodable {
         self.kind = kind
         self.unread = unread
         self.favorite = favorite
+        self.sync = sync
+        self.alerts = alerts
     }
 
-    enum CodingKeys: String, CodingKey { case id, account, name, path, parent, kind, unread, favorite }
+    enum CodingKeys: String, CodingKey { case id, account, name, path, parent, kind, unread, favorite, sync, alerts }
 
     public init(from decoder: any Decoder) throws {
         let folder = try decoder.container(keyedBy: CodingKeys.self)
@@ -46,7 +53,17 @@ public struct MailFolder: Sendable, Hashable, Identifiable, Decodable {
         kind = MailFolderKind(rawValue: try folder.decodeIfPresent(String.self, forKey: .kind) ?? "") ?? .other
         unread = max(0, try folder.decodeIfPresent(Int.self, forKey: .unread) ?? 0)
         favorite = try folder.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        sync = MailFolderSync(rawValue: try folder.decodeIfPresent(String.self, forKey: .sync) ?? "")
+        alerts = try folder.decodeIfPresent(Bool.self, forKey: .alerts) ?? false
     }
+}
+
+/// How a folder is synced (`mail.folder_sync`'s modes): kept up to date, synced when opened, or not
+/// synced (reached by a search on the server).
+public enum MailFolderSync: String, Sendable, Hashable, CaseIterable {
+    case kept
+    case onOpen = "on_open"
+    case none
 }
 
 private struct Folders: Decodable, Sendable {
@@ -63,6 +80,18 @@ extension EngineClient {
     @discardableResult
     public func setFavorite(_ folder: String, _ favorite: Bool) async throws(ClientError) -> MailFolder {
         try await call("mail.favorite", ["folder": folder, "on": favorite ? "yes" : "no"], as: MailFolder.self).value
+    }
+
+    /// Sets how the folder is synced and whether its new mail alerts, either or both
+    /// (`mail.folder_sync`); the folder as it is then.
+    @discardableResult
+    public func setFolderSync(
+        _ folder: String, mode: MailFolderSync? = nil, alerts: Bool? = nil
+    ) async throws(ClientError) -> MailFolder {
+        var params = ["folder": folder]
+        if let mode { params["mode"] = mode.rawValue }
+        if let alerts { params["alerts"] = alerts ? "yes" : "no" }
+        return try await call("mail.folder_sync", params, as: MailFolder.self).value
     }
 
     /// Makes a folder in the account, at the top or under `parent` (`mail.folder_create`).

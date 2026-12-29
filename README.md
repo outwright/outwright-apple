@@ -7,8 +7,8 @@ to your mail server. It follows a familiar Outlook-style workflow, without sendi
 through anyone else's servers.
 Website: [outwright.app](https://outwright.app).
 
-**The beta starts after New Year.** To join, sign up on [outwright.app](https://outwright.app/ios#join) and install it
-straight away with TestFlight. You get the last alpha version, and the beta arrives as an update. It is a beta: expect rough edges, and keep another way to
+**Beta.** To join, sign up on [outwright.app](https://outwright.app/ios#join) and install it
+straight away with TestFlight. It is a beta: expect rough edges, and keep another way to
 reach your mail while you try it. What each release brings is in
 [RELEASE_NOTES_IOS.md](RELEASE_NOTES_IOS.md) for iPhone and iPad and
 [RELEASE_NOTES_MAC.md](RELEASE_NOTES_MAC.md) for the Mac.
@@ -17,29 +17,23 @@ reach your mail while you try it. What each release brings is in
 `brew install -y outwright/tap/outwright`, or from the installer (a `.pkg`) on this repository's
 [releases](../../releases).
 
-## What works today
+## What works in the beta
 
-- **Accounts:** as many as you have, each with its own inbox, and All inboxes for all of them
-  at once.
-- **Microsoft 365 and Outlook.com:** mail, calendar and contacts, the app talking to Microsoft
-  directly, without passing through our servers. In the TestFlight and App Store app only, for
-  now; a build of your own does not have it yet.
-- **Gmail and Google Workspace:** mail, calendar and contacts with an app password you make at
-  Google, the app talking to Google directly. Gmail's labels are folders, and All Mail is the
-  archive.
-- **Mail:** [JMAP](STANDARDS.md#mail-jmap) or [IMAP](STANDARDS.md#mail-imap), and SMTP to send: read, write, search, folders, and older mail fetched as you scroll. A server that offers JMAP is used over JMAP by itself; Use JMAP in the account's server settings keeps it on IMAP. Mail in Inbox, Sent and Archive is downloaded ahead, as far back as you keep mail, so it opens at once.
-- **What the app is doing:** a ring on an account's icon while Outwright syncs, downloads ahead, searches the server or sends your changes. Tap the icon of the account you are in, or click the ring on the Mac, for the details and when the account was last checked.
-- **Calendar:** [CalDAV](STANDARDS.md#calendars): agenda, day, three-day and month views;
-  events created, edited and deleted on your server. You can also subscribe to a published
-  calendar (an ICS link, `webcal:` too), shown beside your own.
-- **Invitations:** respond to invitations directly from the message, and the meeting appears in
-  your calendar. Meeting invitations are sent to your guests, by mail when your server does not
-  send them.
-- **Contacts:** [CardDAV](STANDARDS.md#contacts): your address books, edited on your server,
-  and suggestions as you write.
-- **Encrypted mail:** OpenPGP, signed and encrypted, with Proton Mail users and anyone else
-  with a key. In the TestFlight and App Store app only (see below).
+- **Encrypted mail:** OpenPGP, signed and encrypted, with anyone who has a key. In the TestFlight and App Store app only (see below).
+- **Outwright Vault:** your OpenPGP keys, which can't be remembered, backed up with your accounts and calendars and kept in sync on every device, in an encrypted vault in your main mailbox: post-quantum, with AES-256, ML-KEM-1024 with X25519 for the keys that open it, and every change to who opens it signed with P-256 and ML-DSA-87. Each device has keys of its own, a removed device is cut off, and a printed security sheet brings everything back. In the TestFlight and App Store app only; free with up to two devices, any number with Plus.
+- **Mail:** [JMAP](STANDARDS.md#mail-jmap) or [IMAP](STANDARDS.md#mail-imap), and SMTP to send: read, write, search, folders, and older mail fetched as you scroll. Where the server offers JMAP, the app uses it. User selectable to use IMAP. Mail in Inbox, Sent and Archive is downloaded ahead, as far back as you keep mail, so it opens at once.
+- **Microsoft 365 and Outlook.com:** mail, calendar and contacts, the app talking to Microsoft directly, without passing through our servers. In the TestFlight and App Store app only, for now; a build of your own does not have it yet.
+- **Gmail and Google Workspace:** mail, calendar and contacts with an app password you make at Google, the app talking to Google directly. Gmail's labels are folders, and All Mail is the archive.
 - **New mail:** notifications, if you turn them on: [as mail arrives](STANDARDS.md#push) on Stalwart, on Dovecot with [our script](https://outwright.app/push/dovecot), on Microsoft accounts, and on any other IMAP server through [a small program of your own](https://outwright.app/push/worker); otherwise when iOS lets the app check, which can be late. While the app is open, and on the Mac whenever it runs, new mail shows as it arrives: over JMAP where the server offers it, by IDLE on others.
+- **Accounts:** as many as you have, each with its own inbox, and All inboxes for all of them at once. Sign in on your own server's page, with no password typed into the app, where the server offers it. Turn an account off on one device while your other devices keep it, or reset it to download its mail, calendars and contacts again from the server.
+- **Formatted mail:** fonts, sizes, colours, headings, lists, alignment, links and pictures in the text, also in replies and forwards.
+- **Everyday mail:** undo send; unsubscribe in one tap (one-click, RFC 8058, or `List-Unsubscribe`); block a sender, filtered on the server by Sieve where it can; automatic replies (Sieve vacation, JMAP VacationResponse, Graph); per-folder sync and new-mail alerts.
+- **Calendar:** [CalDAV](STANDARDS.md#calendars): agenda, day, three-day and month views; events created, edited and deleted on your server. You can also subscribe to a published calendar (an ICS link, `webcal:` too), shown beside your own.
+- **Invitations:** respond to invitations directly from the message, and the meeting appears in your calendar. Meeting invitations are sent to your guests, by mail when your server does not send them.
+- **Meetings:** join from the event, propose a new time, forward a meeting.
+- **Contacts:** [CardDAV](STANDARDS.md#contacts): your address books, edited on your server, and suggestions as you write.
+- **App lock:** Face ID or the passcode each time the app opens (iPhone and iPad).
+- **What the app is doing:** a ring on an account's icon while Outwright syncs, downloads ahead, searches the server or sends your changes. Tap the icon of the account you are in, or click the ring on the Mac, for the details and when the account was last checked.
 
 The TestFlight and App Store app offers optional usage statistics: account/service types and available
 software versions, screen and action counts, and app/build/iOS versions. Nothing is sent before you
@@ -173,4 +167,4 @@ By opening a pull request you license your contribution under the same terms as 
 
 Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
-The Outwright icon is not covered by that licence: it is copyright Agiletto AB, free to use in a build you make for yourself and not to be redistributed, as [LICENSES/LicenseRef-outwright-icons.txt](LICENSES/LicenseRef-outwright-icons.txt) says.
+The Outwright icons, the app's and those in its interface, are not covered by that licence: they are copyright Agiletto AB, free to use in a build you make for yourself and not to be redistributed, as [LICENSES/LicenseRef-outwright-icons.txt](LICENSES/LicenseRef-outwright-icons.txt) says.

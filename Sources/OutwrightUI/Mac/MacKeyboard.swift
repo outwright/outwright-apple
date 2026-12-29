@@ -88,4 +88,48 @@ extension FocusedValues {
     /// The mail list of the Mac window in front.
     @Entry public var macListKeys: MacListKeys?
 }
+
+extension MacKeyboard {
+    /// The row after or before `shown` among `rows`: nil at the ends, and for a row no longer there.
+    public static func neighbour(_ key: MacKey, of shown: String, in rows: [String]) -> String? {
+        guard rows.contains(shown) else { return nil }
+        if case .select(let row) = handle(key, in: MacKeyState(rows: rows, selection: [shown], searching: false)) {
+            return row
+        }
+        return nil
+    }
+}
+
+extension AppModel {
+    /// Next or Previous Message in a message's own window: the window shows the row after or before
+    /// its message in the main window's list, and stays as it is at either end.
+    public func showNeighbour(_ key: MacKey, inMessageWindow id: UUID) {
+        guard let index = messageWindows.firstIndex(where: { $0.id == id }),
+            let shown = messageWindows[index].message,
+            let next = MacKeyboard.neighbour(key, of: shown, in: mailListed?() ?? [])
+        else { return }
+        messageWindows[index] = MessageRequest(id: id, message: next, account: messageWindows[index].account)
+    }
+
+    /// Next or Previous Message over search's results: the message found after or before the one
+    /// open beside them (the first or the last while none is).
+    public func showNeighbourResult(_ key: MacKey, of search: SearchModel) {
+        let found = search.results.compactMap { $0.message?.id }
+        let next: String?
+        if let shown = searchSelection, found.contains(shown) {
+            next = MacKeyboard.neighbour(key, of: shown, in: found)
+        } else {
+            next = key == .previous ? found.last : found.first
+        }
+        guard let next else { return }
+        search.opened(next)
+        openSearchResult(next)
+    }
+
+    /// Search (⌘F) from a message's own window: the main window's search field.
+    public func searchInMainWindow() {
+        searchWaits = true
+        mainWindowRequests &+= 1
+    }
+}
 #endif
