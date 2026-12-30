@@ -178,6 +178,26 @@ import Testing
             #expect(app.sending == nil)
             #expect(await world.commands("sync.refresh").last?.params == ["area": "mail", "account": anna])
         }
+        try await step("what a module shows in the phone's Settings reaches the app, so a row that opens one of its screens is there") {
+            #if os(macOS)
+                // An app of its own: a sheet an earlier step left asked for would stand in the way.
+                let world = try await MailWorld.make { mail in _ = await mail.addAccount("anna@example.org") }
+                defer { world.close() }
+                let app = world.app
+                let shown = ReachingBanner()
+                app.modules.settingsBanners = [shown]
+                let window = NSWindow(
+                    contentRect: NSRect(x: 0, y: 0, width: 400, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = NSHostingView(rootView: RootView(app: app))
+                window.contentView?.layoutSubtreeIfNeeded()
+                app.isShowingSettings = true
+                try await waitUntil("Settings drawn") { shown.reached != nil }
+                #expect(shown.reached == true)
+                app.isShowingSettings = false
+                window.close()
+            #endif
+        }
         try await step("a page asked for in the Mac's Settings opens in place, its ask taken, and ‹ goes back from it") {
             #if os(macOS)
                 let navigator = SettingsNavigator()
@@ -446,6 +466,22 @@ import Testing
             _ = RootView(app: world.app)
             await settled(RootScreens(app: world.app))
             #expect(await world.engine.commands.count == asked + making)
+        }
+    }
+}
+
+/// A module's line in Settings: whether the app was there for it as it was drawn; nil until it was.
+@MainActor private final class ReachingBanner: SettingsBanner {
+    var reached: Bool?
+
+    func banner() -> AnyView { AnyView(Reaching(banner: self)) }
+
+    private struct Reaching: View {
+        let banner: ReachingBanner
+        @Environment(AppModel.self) private var app: AppModel?
+
+        var body: some View {
+            Color.clear.frame(height: 1).onAppear { banner.reached = app != nil }
         }
     }
 }

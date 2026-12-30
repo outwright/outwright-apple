@@ -197,8 +197,6 @@ public struct RootView: View {
             path = carried.path
             inbox.selected = carried.selected
         }
-        // Screens' own sheets close through it when a tapped reminder needs the room (`closesForEvents`).
-        .environment(app)
         .sheet(
             item: $app.eventToShow, onDismiss: { app.openPending() },
             content: { EventDetailsView(app: app, request: $0).sheetSize(.card) })
@@ -265,6 +263,10 @@ public struct RootView: View {
         .sheet(
             isPresented: Bindable(app.setup).isBringingSetup, onDismiss: { app.openPending() },
             content: { NavigationStack { ReceiveSetupView(app: app, cancellable: true) }.sheetSize(.form) })
+        // Below every sheet: one attached after it does not get the app. Modules' rows in Settings open
+        // the app's screens with it, and screens' own sheets close through it when a tapped reminder
+        // needs the room (`closesForEvents`).
+        .environment(app)
         // A setup file opened from AirDrop, Files or a mail; a mailto link another app opened.
         .onOpenURL { url in
             if url.isFileURL {

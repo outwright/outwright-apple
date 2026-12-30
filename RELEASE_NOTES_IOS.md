@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.4.1 (2026-12-30)
+
+- Add another device is back in Settings › Vault & Devices on iPhone and iPad.
+
 ## 0.4.0 (2026-12-29)
 
 This is the first beta release of Outwright for iOS and iPadOS.
